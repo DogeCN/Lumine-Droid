@@ -3,7 +3,9 @@ package core
 import (
 	"encoding/json"
 	"os"
+	"sort"
 	"strings"
+	"sync/atomic"
 
 	"github.com/lzpls/enimul/internal/addrtrie"
 	"github.com/lzpls/enimul/internal/dial"
@@ -12,7 +14,18 @@ import (
 	"github.com/cespare/xxhash/v2"
 )
 
+var globalBlockUDP443 atomic.Bool
+
+// ShouldBlockUDP443 resolves a rule override against the global default.
+func ShouldBlockUDP443(p Policy) bool {
+	if !p.BlockUDP443.IsUnset() {
+		return p.BlockUDP443.IsTrue()
+	}
+	return globalBlockUDP443.Load()
+}
+
 type Config struct {
+	BlockUDP443      bool               `json:"block_udp_443"`
 	LogLevel         log.Level          `json:"log_level"`
 	LogOutput        string             `json:"log_output"`
 	Socks5Addr       string             `json:"socks5_address"`
@@ -74,11 +87,52 @@ func LoadConfig(filePath string) (string, string, error) {
 	}
 
 	domainMatcher = addrtrie.NewDomainMatcher[*Policy]()
+	type entry struct {
+		pattern, source string
+		policy          Policy
+	}
+	var entries []entry
 	for patterns, policy := range conf.DomainPolicies {
 		for elem := range strings.SplitSeq(patterns, ";") {
 			for _, pattern := range expandPattern(elem) {
-				domainMatcher.Add(pattern, &policy)
+				entries = append(entries, entry{pattern, patterns, policy})
 			}
+		}
+	}
+	// Lower priority inserts first; exact patterns win shared exact slots.
+	sort.Slice(entries, func(i, j int) bool {
+		a, b := entries[i], entries[j]
+		ra, rb := !strings.HasPrefix(a.pattern, "*"), !strings.HasPrefix(b.pattern, "*")
+		if ra != rb {
+			return !ra
+		}
+		if len(a.pattern) != len(b.pattern) {
+			return len(a.pattern) < len(b.pattern)
+		}
+		if a.pattern != b.pattern {
+			return a.pattern < b.pattern
+		}
+		return a.source < b.source
+	})
+	slots := make(map[string]string)
+	for _, e := range entries {
+		name := strings.TrimPrefix(strings.TrimPrefix(e.pattern, "*"), ".")
+		kinds := []string{"exact"}
+		if strings.HasPrefix(e.pattern, "*.") {
+			kinds = []string{"wild"}
+		} else if strings.HasPrefix(e.pattern, "*") {
+			kinds = []string{"exact", "wild"}
+		}
+		for _, kind := range kinds {
+			slot := kind + ":" + name
+			if old, ok := slots[slot]; ok {
+				newLogger("[config] ").Warn("domain slot conflict ", slot, ": ", old, " overwritten by ", e.source)
+			}
+			slots[slot] = e.source
+		}
+		policy := e.policy
+		if err := domainMatcher.Add(e.pattern, &policy); err != nil {
+			return "", "", err
 		}
 	}
 
@@ -108,6 +162,7 @@ func LoadConfig(filePath string) (string, string, error) {
 		return "", "", err
 	}
 
+	globalBlockUDP443.Store(conf.BlockUDP443)
 	return conf.Socks5Addr, conf.HttpAddr, nil
 }
 

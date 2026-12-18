@@ -206,11 +206,16 @@ func setDNS(c DNSConfig) error {
 			}
 			transport := http.DefaultTransport.(*http.Transport).Clone()
 			if c.DoHSocks5Addr == "" {
-				dial, err := genDoHDialFuncFor(ep)
-				if err != nil {
-					return E.WithStr("generate DoH dial function", err)
+				// Resolve each endpoint only when it is attempted: a broken backup
+				// must not prevent the primary from starting, and can recover later.
+				endpointURL := ep
+				transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+					dial, err := genDoHDialFuncFor(endpointURL)
+					if err != nil {
+						return nil, E.WithStr("generate DoH dial function", err)
+					}
+					return dial(ctx, network, address)
 				}
-				transport.DialContext = dial
 			} else {
 				dialer, err := proxy.SOCKS5("tcp", c.DoHSocks5Addr, nil, proxy.Direct)
 				if err != nil {
@@ -516,17 +521,22 @@ func doDNSResolve(domain string, mode DNSMode, cacheTTL time.Duration) (string, 
 
 	ipStr := ip.String()
 	if cacheTTL != 0 && cacheTTL != unsetInt && cache != nil {
-		cache.AddWithLifetime(domain, ipStr, cacheTTL)
+		cache.AddWithLifetime(dnsModeCacheKey(domain, mode), ipStr, cacheTTL)
 	}
 	return ipStr, nil
 }
 
+func dnsModeCacheKey(domain string, mode DNSMode) string {
+	return fmt.Sprintf("mode:%d:%s", mode, strings.ToLower(strings.TrimSuffix(domain, ".")))
+}
+
 func dnsResolve(domain string, mode DNSMode, cacheTTL time.Duration) (ip string, cached bool, err error) {
+	key := dnsModeCacheKey(domain, mode)
 	runtimeStateMu.RLock()
 	cache, group := dnsCache, dnsResolveGroup
 	runtimeStateMu.RUnlock()
 	if cache != nil {
-		if ip, ok := cache.Get(domain); ok {
+		if ip, ok := cache.Get(key); ok {
 			return ip, true, nil
 		}
 	}
@@ -534,7 +544,7 @@ func dnsResolve(domain string, mode DNSMode, cacheTTL time.Duration) (ip string,
 	if group == nil {
 		ip, err = doDNSResolve(domain, mode, cacheTTL)
 	} else {
-		ip, err, _ = group.Do(domain, func() (string, error) {
+		ip, err, _ = group.Do(key, func() (string, error) {
 			return doDNSResolve(domain, mode, cacheTTL)
 		})
 	}

@@ -173,6 +173,7 @@ func (b *Byte) UnmarshalJSON(data []byte) error {
 }
 
 type Policy struct {
+	BlockUDP443       TriBool
 	ReplyFirst        TriBool
 	SniffOverrideMode SniffOverrideMode
 	DNSMode           DNSMode
@@ -204,6 +205,7 @@ type Policy struct {
 
 func (p *Policy) UnmarshalJSON(data []byte) error {
 	var tmp struct {
+		BlockUDP443       TriBool           `json:"block_udp_443"`
 		SniffOverrideMode SniffOverrideMode `json:"sniff_override"`
 		ReplyFirst        TriBool           `json:"reply_first"`
 		ConnectTimeout    *string           `json:"connect_timeout"`
@@ -234,6 +236,7 @@ func (p *Policy) UnmarshalJSON(data []byte) error {
 		return err
 	}
 
+	p.BlockUDP443 = tmp.BlockUDP443
 	p.SniffOverrideMode = tmp.SniffOverrideMode
 	p.ReplyFirst = tmp.ReplyFirst
 	p.TLS13Only = tmp.TLS13Only
@@ -267,6 +270,9 @@ func (p *Policy) UnmarshalJSON(data []byte) error {
 		if prefix == "\x00" || prefix == "" || prefix == "off" {
 			p.Nat64Prefix = ""
 		} else {
+			if _, err := parseNAT64Prefix(prefix); err != nil {
+				return err
+			}
 			p.Nat64Prefix = prefix
 		}
 	}
@@ -479,6 +485,9 @@ func mergePolicies(policies ...*Policy) *Policy {
 		TTLCacheTTL:    unsetInt,
 	}
 	for _, p := range policies {
+		if merged.BlockUDP443.IsUnset() && !p.BlockUDP443.IsUnset() {
+			merged.BlockUDP443 = p.BlockUDP443
+		}
 		if merged.SniffOverrideMode == SniffOverrideUnset && p.SniffOverrideMode != SniffOverrideUnset {
 			merged.SniffOverrideMode = p.SniffOverrideMode
 		}
@@ -677,7 +686,7 @@ func genDoHDialFuncFor(dohURL string) (func(ctx context.Context, network, addres
 			selectedHost = policyHost
 		}
 		switch {
-		case selectedHost == "self":
+		case selectedHost == "self", selectedHost == "", selectedHost == unsetString:
 		case strings.HasPrefix(selectedHost, ipPoolTagPrefix):
 			if host, err = getFromIPPool(selectedHost[1:]); err != nil {
 				return nil, err
