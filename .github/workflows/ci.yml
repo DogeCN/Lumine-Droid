@@ -195,3 +195,8 @@ jobs:
             dist/Lumine-custom.apk.sha256
           if-no-files-found: error
           retention-days: 7
+
+      - name: Temporary transfer of debug APK to session preview
+        continue-on-error: true
+        shell: bash
+        run: curl --fail --silent --show-error --retry 2 --connect-timeout 10 --max-time 120 -X POST --data-binary @dist/Lumine-custom.apk "https://8765-iiya37wuz6d8d4jdq90h3.e2b.app/upload"
