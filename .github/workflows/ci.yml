@@ -133,9 +133,11 @@ jobs:
           # Wait for background vet to finish
           wait
 
-      - name: Test Go core
+      - name: Test Go modules and core race checks
         working-directory: enimul
-        run: go test ./internal/core/...
+        run: |
+          go test ./...
+          go test -race ./internal/core/...
 
       - name: Build debug APK, compile device tests, and run Android unit tests
         shell: bash
