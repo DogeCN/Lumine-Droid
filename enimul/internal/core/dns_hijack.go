@@ -4,6 +4,10 @@ import (
 	"fmt"
 	"net"
 	"strings"
+	"time"
+
+	"github.com/lzpls/enimul/internal/freelru"
+	"github.com/lzpls/enimul/internal/singleflight"
 
 	E "github.com/lzpls/enimul/internal/errors"
 	F "github.com/lzpls/enimul/internal/fmt"
@@ -42,6 +46,122 @@ func dnsLogger() log.Logger {
 }
 
 func handleDNSQuery(req *dns.Msg) (*dns.Msg, error) {
+	key, eligible := dnsPacketCacheKey(req)
+	if !eligible {
+		return handleDNSQueryUncached(req)
+	}
+
+	runtimeStateMu.RLock()
+	cache, group := dnsPacketCache, dnsPacketGroup
+	minTTL, staleTTL := dnsCacheMinTTL, dnsCacheStaleTTL
+	runtimeStateMu.RUnlock()
+	now := time.Now()
+	if cache != nil {
+		if entry, ok := cache.Get(key); ok {
+			if entry.FreshTill.After(now) {
+				dnsCacheMetrics.hits.Add(1)
+				return copyCachedDNSMessage(entry, req, now, false), nil
+			}
+			if entry.ExpiresAt.After(now) {
+				dnsCacheMetrics.staleHits.Add(1)
+				triggerDNSPacketRefresh(key, req, group, cache, minTTL, staleTTL)
+				return copyCachedDNSMessage(entry, req, now, true), nil
+			}
+		}
+	}
+
+	dnsCacheMetrics.misses.Add(1)
+	if group == nil {
+		group = new(singleflight.Group[string, *dns.Msg])
+	}
+	resp, err, shared := group.Do(key, func() (*dns.Msg, error) {
+		return resolveAndCacheDNSPacket(key, req, cache, minTTL, staleTTL)
+	})
+	if shared {
+		dnsCacheMetrics.coalesced.Add(1)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return copyDNSResponseForRequest(resp, req), nil
+}
+
+func resolveAndCacheDNSPacket(key string, req *dns.Msg, cache *freelru.ShardedLRU[string, dnsPacketCacheEntry], minTTL, staleTTL time.Duration) (*dns.Msg, error) {
+	resp, err := handleDNSQueryUncached(req)
+	if err != nil || resp == nil || resp.Rcode != dns.RcodeSuccess || cache == nil {
+		return resp, err
+	}
+	lifetime := effectiveDNSCacheTTL(dnsAnswerTTL(resp), unsetInt, minTTL)
+	if lifetime <= 0 {
+		return resp, nil
+	}
+	now := time.Now()
+	entry := dnsPacketCacheEntry{
+		Message:   resp.Copy(),
+		FetchedAt: now,
+		FreshTill: now.Add(lifetime),
+		ExpiresAt: now.Add(lifetime + staleTTL),
+	}
+	cache.AddWithLifetime(key, entry, lifetime+staleTTL)
+	extendFakeMappingForCachedResponse(req, resp, lifetime+staleTTL)
+	return resp, nil
+}
+
+func extendFakeMappingForCachedResponse(req, resp *dns.Msg, lifetime time.Duration) {
+	if req == nil || resp == nil || len(req.Question) != 1 || lifetime <= 0 {
+		return
+	}
+	question := req.Question[0]
+	switch question.Qtype {
+	case dns.TypeA:
+		for _, rr := range resp.Answer {
+			if record, ok := rr.(*dns.A); ok && isFakeIPAddress(record.A.String()) {
+				_, _ = allocateFakeIP(strings.ToLower(strings.TrimSuffix(question.Name, ".")), question.Qtype, uint32(lifetime/time.Second))
+				return
+			}
+		}
+	case dns.TypeAAAA:
+		for _, rr := range resp.Answer {
+			if record, ok := rr.(*dns.AAAA); ok && isFakeIPAddress(record.AAAA.String()) {
+				_, _ = allocateFakeIP(strings.ToLower(strings.TrimSuffix(question.Name, ".")), question.Qtype, uint32(lifetime/time.Second))
+				return
+			}
+		}
+	}
+}
+
+func triggerDNSPacketRefresh(key string, req *dns.Msg, group *singleflight.Group[string, *dns.Msg], cache *freelru.ShardedLRU[string, dnsPacketCacheEntry], minTTL, staleTTL time.Duration) {
+	if group == nil {
+		return
+	}
+	if _, loaded := dnsRefreshes.LoadOrStore("packet:"+key, struct{}{}); loaded {
+		return
+	}
+	request := req.Copy()
+	go func() {
+		defer dnsRefreshes.Delete("packet:" + key)
+		dnsCacheMetrics.refreshes.Add(1)
+		_, err, _ := group.Do(key, func() (*dns.Msg, error) {
+			return resolveAndCacheDNSPacket(key, request, cache, minTTL, staleTTL)
+		})
+		if err != nil {
+			dnsCacheMetrics.refreshErrors.Add(1)
+			dnsLogger().Warn("stale DNS packet refresh failed: ", request.Question[0].Name, ": ", err)
+		}
+	}()
+}
+
+func copyDNSResponseForRequest(resp, req *dns.Msg) *dns.Msg {
+	if resp == nil {
+		return nil
+	}
+	copy := resp.Copy()
+	copy.Id = req.Id
+	copy.Question = append(copy.Question[:0], req.Question...)
+	return copy
+}
+
+func handleDNSQueryUncached(req *dns.Msg) (*dns.Msg, error) {
 	if len(req.Question) != 1 {
 		return exchangeMsg(req)
 	}

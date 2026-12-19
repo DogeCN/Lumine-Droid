@@ -204,6 +204,27 @@ func GetStats() string {
 	return lumine.SnapshotStats().JSON()
 }
 
+// TestDNSUpstream runs a real example.com A query using the selected transport.
+func TestDNSUpstream(upstreamType, addr string) string {
+	result := struct {
+		OK    bool   `json:"ok"`
+		RTTMS int64  `json:"rtt_ms"`
+		Error string `json:"error,omitempty"`
+	}{}
+	rtt, err := lumine.ProbeDNSUpstream(lumine.DNSUpstream{Type: upstreamType, Addr: addr})
+	if err != nil {
+		result.Error = err.Error()
+	} else {
+		result.OK = true
+		result.RTTMS = rtt.Milliseconds()
+	}
+	data, marshalErr := json.Marshal(result)
+	if marshalErr != nil {
+		return `{"ok":false,"error":"failed to serialize probe result"}`
+	}
+	return string(data)
+}
+
 func OnNetworkChanged() string {
 	return onNetworkChanged(lumine.ResetRuntimeState)
 }

@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -30,28 +31,42 @@ type DNSClient interface {
 }
 
 var (
-	dnsAddr         string
-	dnsClient       DNSClient
-	httpClient      *http.Client
-	dnsExchange     func(req *dns.Msg) (resp *dns.Msg, err error)
-	dnsExchanges    []func(req *dns.Msg) (resp *dns.Msg, err error)
-	dnsExchangeIdx  atomic.Int64
-	dnsCache        *freelru.ShardedLRU[string, string]
-	dnsResolveGroup *singleflight.Group[string, string]
-	edns0SubnetOpt  *dns.OPT
-	lastDNSConfig   DNSConfig
+	dnsAddr          string
+	dnsClient        DNSClient
+	httpClient       *http.Client
+	dnsExchange      func(req *dns.Msg) (resp *dns.Msg, err error)
+	dnsExchanges     []func(req *dns.Msg) (resp *dns.Msg, err error)
+	dnsExchangeIdx   atomic.Int64
+	dnsCache         *freelru.ShardedLRU[string, string] // short-lived bootstrap host cache
+	dnsResolveCache  *freelru.ShardedLRU[string, dnsResolveCacheEntry]
+	dnsPacketCache   *freelru.ShardedLRU[string, dnsPacketCacheEntry]
+	dnsResolveGroup  *singleflight.Group[string, dnsResolveResult]
+	dnsPacketGroup   *singleflight.Group[string, *dns.Msg]
+	dnsRefreshes     sync.Map
+	edns0SubnetOpt   *dns.OPT
+	lastDNSConfig    DNSConfig
+	dnsCacheMinTTL   time.Duration
+	dnsCacheStaleTTL time.Duration
 )
 
 var runtimeStateMu sync.RWMutex
 
+type DNSUpstream struct {
+	Type string `json:"type"`
+	Addr string `json:"addr"`
+}
+
 type DNSConfig struct {
-	Type          string   `json:"type"`
-	Addr          string   `json:"addr"`
-	Resolvers     []string `json:"resolvers,omitempty"`
-	SingleFlight  bool     `json:"singleflight"`
-	DisableCache  bool     `json:"disable_cache"`
-	CacheCapacity uint32   `json:"cache_capacity"`
-	EDNS0Subnet   string   `json:"edns0_subnet"`
+	Type          string        `json:"type"`
+	Addr          string        `json:"addr"`
+	Resolvers     []string      `json:"resolvers,omitempty"`
+	Upstreams     []DNSUpstream `json:"upstreams,omitempty"`
+	SingleFlight  bool          `json:"singleflight"`
+	DisableCache  bool          `json:"disable_cache"`
+	CacheCapacity uint32        `json:"cache_capacity"`
+	CacheMinTTL   string        `json:"cache_min_ttl,omitempty"`
+	CacheStaleTTL string        `json:"cache_stale_ttl,omitempty"`
+	EDNS0Subnet   string        `json:"edns0_subnet"`
 
 	UDPSize       uint16 `json:"udp_size"`
 	ClientTimeout string `json:"client_timeout"`
@@ -85,7 +100,13 @@ func exchangeMsg(req *dns.Msg) (resp *dns.Msg, err error) {
 	var lastErr error
 	for i := 0; i < len(exchanges); i++ {
 		idx := (start + i) % len(exchanges)
-		resp, err = exchanges[idx](req)
+		resp, err = exchanges[idx](req.Copy())
+		if err == nil && resp == nil {
+			err = E.New("DNS upstream returned an empty response")
+		}
+		if err == nil && (resp.Rcode == dns.RcodeServerFailure || resp.Rcode == dns.RcodeRefused) {
+			err = E.New("DNS upstream returned rcode: " + dns.RcodeToString[resp.Rcode])
+		}
 		if err == nil {
 			dnsExchangeIdx.Store(int64(idx))
 			return resp, nil
@@ -97,206 +118,74 @@ func exchangeMsg(req *dns.Msg) (resp *dns.Msg, err error) {
 }
 
 func setDNS(c DNSConfig) error {
-	if c.Addr == "" {
-		return E.New("dns.addr cannot be empty")
+	upstreams, err := normalizeDNSUpstreams(c)
+	if err != nil {
+		return err
+	}
+	clientTimeout, err := parseDNSDuration(c.ClientTimeout, 5*time.Second, "dns.client_timeout")
+	if err != nil {
+		return err
+	}
+	if clientTimeout <= 0 {
+		return E.New("dns.client_timeout must be greater than 0")
+	}
+	minTTL, err := parseDNSDuration(c.CacheMinTTL, defaultDNSCacheMinTTL, "dns.cache_min_ttl")
+	if err != nil || minTTL < 0 {
+		if err == nil {
+			err = E.New("dns.cache_min_ttl must not be negative")
+		}
+		return err
+	}
+	staleTTL, err := parseDNSDuration(c.CacheStaleTTL, defaultDNSCacheStaleTTL, "dns.cache_stale_ttl")
+	if err != nil || staleTTL < 0 {
+		if err == nil {
+			err = E.New("dns.cache_stale_ttl must not be negative")
+		}
+		return err
 	}
 
-	endpoints := []string{c.Addr}
-	for _, r := range c.Resolvers {
-		r = strings.TrimSpace(r)
-		if r != "" && r != c.Addr {
-			endpoints = append(endpoints, r)
-		}
+	capacity := c.CacheCapacity
+	if capacity == 0 {
+		capacity = 4096
 	}
 
-	var (
-		client    DNSClient
-		hClient   *http.Client
-		exchanges = make([]func(*dns.Msg) (*dns.Msg, error), 0, len(endpoints))
-	)
-
-	switch c.Type {
-	case "", "udp": // default
-		var err error
-		cli := dns.Client{}
-		if c.UDPSize > 0 {
-			cli.UDPSize = c.UDPSize
+	exchanges := make([]func(*dns.Msg) (*dns.Msg, error), 0, len(upstreams))
+	var primaryClient DNSClient
+	var primaryHTTPClient *http.Client
+	for i, upstream := range upstreams {
+		exchange, client, hClient, buildErr := buildDNSUpstreamExchange(upstream, c, clientTimeout)
+		if buildErr != nil {
+			return E.WithStr(fmt.Sprintf("dns.upstreams[%d] (%s)", i, upstream.Type), buildErr)
 		}
-		if c.ClientTimeout != "" {
-			timeout, err := time.ParseDuration(c.ClientTimeout)
-			if err != nil {
-				return E.WithStr("invalid dns.client_timeout", err)
-			}
-			if timeout <= 0 {
-				return E.New("dns.client_timeout must be greater than 0")
-			}
-			cli.Timeout = timeout
+		exchanges = append(exchanges, exchange)
+		if i == 0 {
+			primaryClient, primaryHTTPClient = client, hClient
 		}
-		var exClient DNSClient = &cli
-		if c.WaitTimeout != "" || c.MinRTT != "" {
-			var waitTimeout, minRTT time.Duration
-			if c.WaitTimeout != "" {
-				waitTimeout, err = time.ParseDuration(c.WaitTimeout)
-				if err != nil {
-					return E.WithStr("invalid dns.wait_timeout", err)
-				}
-				if waitTimeout <= 0 {
-					return E.New("dns.wait_timeout must be greater than 0")
-				}
-			}
-			if c.MinRTT != "" {
-				minRTT, err = time.ParseDuration(c.MinRTT)
-				if err != nil {
-					return E.WithStr("invalid dns.min_rtt", err)
-				}
-				if minRTT <= 0 {
-					return E.New("dns.min_rtt must be greater than 0")
-				}
-			}
-			exClient = &antiHijackDNSClient{
-				Client:      cli,
-				waitTimeout: waitTimeout,
-				minRTT:      minRTT,
-			}
-		}
-		client = exClient
-		for _, ep := range endpoints {
-			if _, err := netip.ParseAddrPort(ep); err != nil {
-				return E.WithStr("invalid dns.addr", err)
-			}
-			addr := ep
-			exchanges = append(exchanges, func(req *dns.Msg) (*dns.Msg, error) {
-				resp, _, err := exClient.Exchange(req, addr)
-				return resp, err
-			})
-		}
-	case "tcp":
-		cli := &dns.Client{Net: "tcp"}
-		client = cli
-		for _, ep := range endpoints {
-			if _, err := netip.ParseAddrPort(ep); err != nil {
-				return E.WithStr("invalid dns.addr", err)
-			}
-			addr := ep
-			exchanges = append(exchanges, func(req *dns.Msg) (*dns.Msg, error) {
-				resp, _, err := cli.Exchange(req, addr)
-				return resp, err
-			})
-		}
-	case "tls":
-		cli := &dns.Client{Net: "tcp-tls"}
-		client = cli
-		for _, ep := range endpoints {
-			if _, err := netip.ParseAddrPort(ep); err != nil {
-				return E.WithStr("invalid dns.addr", err)
-			}
-			addr := ep
-			exchanges = append(exchanges, func(req *dns.Msg) (*dns.Msg, error) {
-				resp, _, err := cli.Exchange(req, addr)
-				return resp, err
-			})
-		}
-	case "https":
-		if !isValidHTTPSURL(c.Addr) {
-			return E.New("invalid dns.addr")
-		}
-		for _, ep := range endpoints {
-			if !isValidHTTPSURL(ep) {
-				return E.New("invalid dns resolver url: " + ep)
-			}
-			transport := http.DefaultTransport.(*http.Transport).Clone()
-			if c.DoHSocks5Addr == "" {
-				// Resolve each endpoint only when it is attempted: a broken backup
-				// must not prevent the primary from starting, and can recover later.
-				endpointURL := ep
-				transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
-					dial, err := genDoHDialFuncFor(endpointURL)
-					if err != nil {
-						return nil, E.WithStr("generate DoH dial function", err)
-					}
-					return dial(ctx, network, address)
-				}
-			} else {
-				dialer, err := proxy.SOCKS5("tcp", c.DoHSocks5Addr, nil, proxy.Direct)
-				if err != nil {
-					return E.WithStr("create socks5 dialer", err)
-				}
-				transport.DialContext = func(_ context.Context, network, addr string) (net.Conn, error) {
-					return dialer.Dial(network, addr)
-				}
-			}
-			hc := &http.Client{Transport: transport}
-			endpoint := ep
-			exchanges = append(exchanges, func(req *dns.Msg) (*dns.Msg, error) {
-				wire, err := req.Pack()
-				if err != nil {
-					return nil, E.WithStr("pack dns request", err)
-				}
-				queryURL := endpoint + "?dns=" + base64.RawURLEncoding.EncodeToString(wire)
-				httpReq, err := http.NewRequest(http.MethodGet, queryURL, nil)
-				if err != nil {
-					return nil, E.WithStr("build http request", err)
-				}
-				httpReq.Header.Set("Accept", "application/dns-message")
-				httpResp, err := hc.Do(httpReq)
-				if err != nil {
-					return nil, E.WithStr("http request", err)
-				}
-				defer httpResp.Body.Close()
-				if httpResp.StatusCode != http.StatusOK {
-					return nil, E.New("bad http status: " + httpResp.Status)
-				}
-				respWire, err := io.ReadAll(httpResp.Body)
-				if err != nil {
-					return nil, E.WithStr("read http body", err)
-				}
-				resp := new(dns.Msg)
-				if err = resp.Unpack(respWire); err != nil {
-					return nil, E.WithStr("unpack dns response", err)
-				}
-				return resp, nil
-			})
-		}
-		hClient = &http.Client{Transport: http.DefaultTransport.(*http.Transport).Clone()}
-	case "quic":
-		for _, ep := range endpoints {
-			if _, _, err := net.SplitHostPort(ep); err != nil {
-				ep = net.JoinHostPort(ep, "853")
-			}
-			dq := newDoQClient(ep)
-			exchanges = append(exchanges, func(req *dns.Msg) (*dns.Msg, error) {
-				return dq.exchange(req)
-			})
-		}
-	default:
-		return E.NewAny("unknown dns.type: ", c.Type)
-	}
-
-	var group *singleflight.Group[string, string]
-	if c.SingleFlight {
-		group = new(singleflight.Group[string, string])
 	}
 
 	var cache, ipCache *freelru.ShardedLRU[string, string]
+	var typedResolveCache *freelru.ShardedLRU[string, dnsResolveCacheEntry]
+	var typedPacketCache *freelru.ShardedLRU[string, dnsPacketCacheEntry]
 	if !c.DisableCache {
-		capacity := c.CacheCapacity
-		if capacity == 0 {
-			capacity = 4096
-		}
-		var err error
 		if cache, err = freelru.NewSharded[string, string](capacity, hashStringXXHASH); err != nil {
-			return E.WithStr("init DNS cache", err)
+			return err
 		}
 		if ipCache, err = freelru.NewSharded[string, string](capacity, hashStringXXHASH); err != nil {
-			return E.WithStr("init ip-domain cache", err)
+			return err
+		}
+		if typedResolveCache, err = freelru.NewSharded[string, dnsResolveCacheEntry](capacity, hashStringXXHASH); err != nil {
+			return err
+		}
+		if typedPacketCache, err = freelru.NewSharded[string, dnsPacketCacheEntry](capacity, hashStringXXHASH); err != nil {
+			return err
 		}
 	}
 
 	var edns0 *dns.OPT
 	if c.EDNS0Subnet != "" {
-		prefix, err := netip.ParsePrefix(c.EDNS0Subnet)
-		if err != nil {
-			return fmt.Errorf("invalid edns0_subnet %s: %w", c.EDNS0Subnet, err)
+		prefix, parseErr := netip.ParsePrefix(c.EDNS0Subnet)
+		if parseErr != nil {
+			return fmt.Errorf("invalid edns0_subnet %s: %w", c.EDNS0Subnet, parseErr)
 		}
 		family := uint16(1)
 		if prefix.Addr().Unmap().Is6() {
@@ -314,29 +203,261 @@ func setDNS(c DNSConfig) error {
 		}
 	}
 
+	c.Upstreams = upstreams
+	c.Type, c.Addr = upstreams[0].Type, upstreams[0].Addr
+	c.Resolvers = nil
+	for _, upstream := range upstreams[1:] {
+		if upstream.Type == c.Type {
+			c.Resolvers = append(c.Resolvers, upstream.Addr)
+		}
+	}
+
 	runtimeStateMu.Lock()
 	lastDNSConfig = c
-	dnsAddr = c.Addr
-	dnsClient = client
-	httpClient = hClient
+	dnsAddr = upstreams[0].Addr
+	dnsClient = primaryClient
+	httpClient = primaryHTTPClient
 	dnsExchanges = exchanges
 	if len(exchanges) > 0 {
 		dnsExchange = exchanges[0]
 	} else {
 		dnsExchange = nil
 	}
-	dnsResolveGroup = group
+	// Coalescing is always enabled; the legacy singleflight flag remains accepted.
+	dnsResolveGroup = new(singleflight.Group[string, dnsResolveResult])
+	dnsPacketGroup = new(singleflight.Group[string, *dns.Msg])
 	dnsCache = cache
+	dnsResolveCache = typedResolveCache
+	dnsPacketCache = typedPacketCache
 	ipDomainCache = ipCache
+	dnsCacheMinTTL = minTTL
+	dnsCacheStaleTTL = staleTTL
 	edns0SubnetOpt = edns0
 	runtimeStateMu.Unlock()
-
+	if err != nil {
+		return err
+	}
 	return nil
+}
+
+func parseDNSDuration(raw string, fallback time.Duration, field string) (time.Duration, error) {
+	if strings.TrimSpace(raw) == "" {
+		return fallback, nil
+	}
+	duration, err := time.ParseDuration(strings.TrimSpace(raw))
+	if err != nil {
+		return 0, E.WithStr("invalid "+field, err)
+	}
+	return duration, nil
+}
+
+func normalizeDNSUpstreams(c DNSConfig) ([]DNSUpstream, error) {
+	var upstreams []DNSUpstream
+	if len(c.Upstreams) > 0 {
+		upstreams = append(upstreams, c.Upstreams...)
+	} else {
+		legacyType := strings.ToLower(strings.TrimSpace(c.Type))
+		if legacyType == "" {
+			legacyType = "udp"
+		}
+		primaryAddr := strings.TrimSpace(c.Addr)
+		if primaryAddr != "" {
+			upstreams = append(upstreams, DNSUpstream{Type: legacyType, Addr: primaryAddr})
+		}
+		for _, addr := range c.Resolvers {
+			addr = strings.TrimSpace(addr)
+			if addr != "" && addr != primaryAddr {
+				upstreams = append(upstreams, DNSUpstream{Type: legacyType, Addr: addr})
+			}
+		}
+	}
+	if len(upstreams) == 0 {
+		return nil, E.New("dns.addr cannot be empty")
+	}
+	for i := range upstreams {
+		upstreams[i].Type = strings.ToLower(strings.TrimSpace(upstreams[i].Type))
+		upstreams[i].Addr = strings.TrimSpace(upstreams[i].Addr)
+		if upstreams[i].Type == "" {
+			upstreams[i].Type = strings.ToLower(strings.TrimSpace(c.Type))
+		}
+		if upstreams[i].Type == "" {
+			upstreams[i].Type = "udp"
+		}
+		if upstreams[i].Addr == "" {
+			return nil, E.New(fmt.Sprintf("dns.upstreams[%d].addr cannot be empty", i))
+		}
+	}
+	return upstreams, nil
+}
+
+func buildDNSUpstreamExchange(upstream DNSUpstream, c DNSConfig, timeout time.Duration) (func(*dns.Msg) (*dns.Msg, error), DNSClient, *http.Client, error) {
+	addr := upstream.Addr
+	switch upstream.Type {
+	case "", "udp":
+		if _, err := netip.ParseAddrPort(addr); err != nil {
+			return nil, nil, nil, E.WithStr("invalid UDP dns address", err)
+		}
+		cli := &dns.Client{Timeout: timeout}
+		if c.UDPSize > 0 {
+			cli.UDPSize = c.UDPSize
+		}
+		var exClient DNSClient = cli
+		if c.WaitTimeout != "" || c.MinRTT != "" {
+			var waitTimeout, minRTT time.Duration
+			var err error
+			if waitTimeout, err = parseDNSDuration(c.WaitTimeout, 0, "dns.wait_timeout"); err != nil {
+				return nil, nil, nil, err
+			}
+			if minRTT, err = parseDNSDuration(c.MinRTT, 0, "dns.min_rtt"); err != nil {
+				return nil, nil, nil, err
+			}
+			if waitTimeout < 0 || minRTT < 0 {
+				return nil, nil, nil, E.New("dns.wait_timeout and dns.min_rtt must not be negative")
+			}
+			exClient = &antiHijackDNSClient{Client: *cli, waitTimeout: waitTimeout, minRTT: minRTT}
+		}
+		return func(req *dns.Msg) (*dns.Msg, error) {
+			resp, _, err := exClient.Exchange(req, addr)
+			return resp, err
+		}, exClient, nil, nil
+
+	case "tcp":
+		if _, err := netip.ParseAddrPort(addr); err != nil {
+			return nil, nil, nil, E.WithStr("invalid TCP DNS address (expected IP:port)", err)
+		}
+		cli := &dns.Client{Net: "tcp", Timeout: timeout}
+		return func(req *dns.Msg) (*dns.Msg, error) {
+			resp, _, err := cli.Exchange(req, addr)
+			return resp, err
+		}, cli, nil, nil
+
+	case "tls":
+		host, port, err := net.SplitHostPort(addr)
+		if err != nil {
+			bareHost := strings.Trim(addr, "[]")
+			if strings.Contains(bareHost, ":") && net.ParseIP(bareHost) == nil {
+				return nil, nil, nil, E.New("invalid TLS DNS address (expected hostname[:port] or IP[:port])")
+			}
+			host, port = bareHost, "853"
+			addr = net.JoinHostPort(host, port)
+		}
+		if strings.TrimSpace(host) == "" {
+			return nil, nil, nil, E.New("invalid TLS DNS address (expected hostname[:port] or IP[:port])")
+		}
+		portNumber, err := strconv.Atoi(port)
+		if err != nil || portNumber < 1 || portNumber > 65535 {
+			return nil, nil, nil, E.New("invalid TLS DNS port")
+		}
+		serverName := strings.Trim(host, "[]")
+		cli := &dns.Client{Net: "tcp-tls", Timeout: timeout, TLSConfig: &tls.Config{ServerName: serverName, MinVersion: tls.VersionTLS12}}
+		return func(req *dns.Msg) (*dns.Msg, error) {
+			resp, _, err := cli.Exchange(req, addr)
+			return resp, err
+		}, cli, nil, nil
+
+	case "https":
+		if !isValidHTTPSURL(addr) {
+			return nil, nil, nil, E.New("invalid DoH URL")
+		}
+		transport := http.DefaultTransport.(*http.Transport).Clone()
+		if c.DoHSocks5Addr == "" {
+			endpointURL := addr
+			transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+				dial, err := genDoHDialFuncFor(endpointURL)
+				if err != nil {
+					return nil, E.WithStr("generate DoH dial function", err)
+				}
+				return dial(ctx, network, address)
+			}
+		} else {
+			dialer, err := proxy.SOCKS5("tcp", c.DoHSocks5Addr, nil, proxy.Direct)
+			if err != nil {
+				return nil, nil, nil, E.WithStr("create DoH SOCKS5 dialer", err)
+			}
+			transport.DialContext = func(_ context.Context, network, target string) (net.Conn, error) {
+				return dialer.Dial(network, target)
+			}
+		}
+		hc := &http.Client{Transport: transport, Timeout: timeout}
+		endpoint := addr
+		exchange := func(req *dns.Msg) (*dns.Msg, error) {
+			wire, err := req.Pack()
+			if err != nil {
+				return nil, E.WithStr("pack DNS request", err)
+			}
+			separator := "?"
+			if strings.Contains(endpoint, "?") {
+				separator = "&"
+			}
+			queryURL := endpoint + separator + "dns=" + base64.RawURLEncoding.EncodeToString(wire)
+			httpReq, err := http.NewRequest(http.MethodGet, queryURL, nil)
+			if err != nil {
+				return nil, E.WithStr("build DoH request", err)
+			}
+			httpReq.Header.Set("Accept", "application/dns-message")
+			httpResp, err := hc.Do(httpReq)
+			if err != nil {
+				return nil, E.WithStr("DoH request", err)
+			}
+			defer httpResp.Body.Close()
+			if httpResp.StatusCode != http.StatusOK {
+				return nil, E.New("bad DoH status: " + httpResp.Status)
+			}
+			respWire, err := io.ReadAll(httpResp.Body)
+			if err != nil {
+				return nil, E.WithStr("read DoH response", err)
+			}
+			resp := new(dns.Msg)
+			if err := resp.Unpack(respWire); err != nil {
+				return nil, E.WithStr("unpack DoH response", err)
+			}
+			return resp, nil
+		}
+		return exchange, nil, hc, nil
+
+	case "quic":
+		endpoint := addr
+		if _, _, err := net.SplitHostPort(endpoint); err != nil {
+			endpoint = net.JoinHostPort(endpoint, "853")
+		}
+		client := newDoQClient(endpoint)
+		return func(req *dns.Msg) (*dns.Msg, error) { return client.exchange(req) }, nil, nil, nil
+
+	default:
+		return nil, nil, nil, E.New("unknown dns.type: " + upstream.Type)
+	}
 }
 
 func isValidHTTPSURL(s string) bool {
 	u, err := url.Parse(s)
 	return err == nil && u.Scheme == "https" && u.Host != ""
+}
+
+// ProbeDNSUpstream performs an actual protocol-level A lookup against one DNS node.
+func ProbeDNSUpstream(upstream DNSUpstream) (time.Duration, error) {
+	upstreams, err := normalizeDNSUpstreams(DNSConfig{Upstreams: []DNSUpstream{upstream}})
+	if err != nil {
+		return 0, err
+	}
+	timeout := 5 * time.Second
+	exchange, _, _, err := buildDNSUpstreamExchange(upstreams[0], DNSConfig{UDPSize: 1232}, timeout)
+	if err != nil {
+		return 0, err
+	}
+	request := new(dns.Msg)
+	request.SetQuestion("example.com.", dns.TypeA)
+	started := time.Now()
+	response, err := exchange(request)
+	if err != nil {
+		return 0, err
+	}
+	if response.Rcode != dns.RcodeSuccess {
+		return 0, E.New("DNS probe returned rcode: " + dns.RcodeToString[response.Rcode])
+	}
+	if pickFirstARecord(response.Answer) == nil {
+		return 0, E.New("DNS probe returned no A answer")
+	}
+	return time.Since(started), nil
 }
 
 type DNSMode uint8
@@ -456,74 +577,65 @@ func pickFirstAAAARecord(answer []dns.RR) net.IP {
 	return nil
 }
 
-func doDNSResolve(domain string, mode DNSMode, cacheTTL time.Duration) (string, error) {
-	msg := new(dns.Msg)
+func doDNSResolve(domain string, mode DNSMode) (string, time.Duration, error) {
+	var firstType, secondType uint16
 	switch mode {
-	case DNSModePreferIPv4, DNSModeIPv4Only:
-		msg.SetQuestion(domain+".", dns.TypeA)
-	case DNSModePreferIPv6, DNSModeIPv6Only:
-		msg.SetQuestion(domain+".", dns.TypeAAAA)
-	}
-	runtimeStateMu.RLock()
-	edns0, cache := edns0SubnetOpt, dnsCache
-	runtimeStateMu.RUnlock()
-	if edns0 != nil {
-		msg.Extra = []dns.RR{edns0}
-	}
-
-	resp, err := exchangeMsg(msg)
-	if err != nil {
-		return "", E.WithStr("dns exchange", err)
-	}
-	if resp.Rcode != dns.RcodeSuccess {
-		return "", E.New("bad rcode: " + dns.RcodeToString[resp.Rcode])
-	}
-
-	var ip net.IP
-	switch mode {
-	case DNSModeIPv4Only:
-		if ip = pickFirstARecord(resp.Answer); ip == nil {
-			return "", E.New("A record not found")
-		}
-	case DNSModeIPv6Only:
-		if ip = pickFirstAAAARecord(resp.Answer); ip == nil {
-			return "", E.New("AAAA record not found")
-		}
 	case DNSModePreferIPv4:
-		if ip = pickFirstARecord(resp.Answer); ip == nil {
-			msg.SetQuestion(domain+".", dns.TypeAAAA)
-			resp, err2 := exchangeMsg(msg)
-			if err2 != nil {
-				return "", E.WithStr("dns exchange", E.Join(err, err2))
-			}
-			if resp.Rcode != dns.RcodeSuccess {
-				return "", E.New("bad rcode: " + dns.RcodeToString[resp.Rcode])
-			}
-			if ip = pickFirstAAAARecord(resp.Answer); ip == nil {
-				return "", E.New("record not found")
-			}
-		}
+		firstType, secondType = dns.TypeA, dns.TypeAAAA
+	case DNSModeIPv4Only:
+		firstType = dns.TypeA
 	case DNSModePreferIPv6:
-		if ip = pickFirstAAAARecord(resp.Answer); ip == nil {
-			msg.SetQuestion(domain+".", dns.TypeA)
-			resp, err2 := exchangeMsg(msg)
-			if err2 != nil {
-				return "", E.WithStr("dns exchange", E.Join(err, err2))
-			}
-			if resp.Rcode != dns.RcodeSuccess {
-				return "", E.New("bad rcode: " + dns.RcodeToString[resp.Rcode])
-			}
-			if ip = pickFirstARecord(resp.Answer); ip == nil {
-				return "", E.New("record not found")
-			}
-		}
+		firstType, secondType = dns.TypeAAAA, dns.TypeA
+	case DNSModeIPv6Only:
+		firstType = dns.TypeAAAA
+	default:
+		return "", 0, E.New("unsupported DNS resolution mode")
 	}
 
-	ipStr := ip.String()
-	if cacheTTL != 0 && cacheTTL != unsetInt && cache != nil {
-		cache.AddWithLifetime(dnsModeCacheKey(domain, mode), ipStr, cacheTTL)
+	runtimeStateMu.RLock()
+	edns0 := edns0SubnetOpt
+	runtimeStateMu.RUnlock()
+	query := func(qtype uint16) (*dns.Msg, error) {
+		msg := new(dns.Msg)
+		msg.SetQuestion(dns.Fqdn(domain), qtype)
+		if edns0 != nil {
+			msg.Extra = []dns.RR{edns0}
+		}
+		resp, err := exchangeMsg(msg)
+		if err != nil {
+			return nil, E.WithStr("dns exchange", err)
+		}
+		if resp.Rcode != dns.RcodeSuccess {
+			return nil, E.New("bad rcode: " + dns.RcodeToString[resp.Rcode])
+		}
+		return resp, nil
 	}
-	return ipStr, nil
+
+	resp, err := query(firstType)
+	if err != nil {
+		return "", 0, err
+	}
+	var ip net.IP
+	if firstType == dns.TypeA {
+		ip = pickFirstARecord(resp.Answer)
+	} else {
+		ip = pickFirstAAAARecord(resp.Answer)
+	}
+	if ip == nil && secondType != 0 {
+		resp, err = query(secondType)
+		if err != nil {
+			return "", 0, err
+		}
+		if secondType == dns.TypeA {
+			ip = pickFirstARecord(resp.Answer)
+		} else {
+			ip = pickFirstAAAARecord(resp.Answer)
+		}
+	}
+	if ip == nil {
+		return "", 0, E.New("DNS record not found")
+	}
+	return ip.String(), dnsAnswerTTL(resp), nil
 }
 
 func dnsModeCacheKey(domain string, mode DNSMode) string {
@@ -531,25 +643,77 @@ func dnsModeCacheKey(domain string, mode DNSMode) string {
 }
 
 func dnsResolve(domain string, mode DNSMode, cacheTTL time.Duration) (ip string, cached bool, err error) {
-	key := dnsModeCacheKey(domain, mode)
+	key := dnsResolveCacheKey(domain, mode, cacheTTL)
 	runtimeStateMu.RLock()
-	cache, group := dnsCache, dnsResolveGroup
+	cache, group := dnsResolveCache, dnsResolveGroup
+	minTTL, staleTTL := dnsCacheMinTTL, dnsCacheStaleTTL
 	runtimeStateMu.RUnlock()
+	now := time.Now()
 	if cache != nil {
-		if ip, ok := cache.Get(key); ok {
-			return ip, true, nil
+		if entry, ok := cache.Get(key); ok {
+			if entry.FreshTill.After(now) {
+				dnsCacheMetrics.hits.Add(1)
+				return entry.IP, true, nil
+			}
+			if entry.ExpiresAt.After(now) {
+				dnsCacheMetrics.staleHits.Add(1)
+				triggerDNSResolveRefresh(key, domain, mode, cacheTTL, group, cache, minTTL, staleTTL)
+				return entry.IP, true, nil
+			}
 		}
 	}
 
+	dnsCacheMetrics.misses.Add(1)
 	if group == nil {
-		ip, err = doDNSResolve(domain, mode, cacheTTL)
-	} else {
-		ip, err, _ = group.Do(key, func() (string, error) {
-			return doDNSResolve(domain, mode, cacheTTL)
-		})
+		group = new(singleflight.Group[string, dnsResolveResult])
 	}
+	result, err, shared := group.Do(key, func() (dnsResolveResult, error) {
+		return resolveAndCacheDNS(key, domain, mode, cacheTTL, cache, minTTL, staleTTL)
+	})
+	if shared {
+		dnsCacheMetrics.coalesced.Add(1)
+	}
+	return result.IP, false, err
+}
 
-	return
+func resolveAndCacheDNS(key, domain string, mode DNSMode, policyTTL time.Duration, cache *freelru.ShardedLRU[string, dnsResolveCacheEntry], minTTL, staleTTL time.Duration) (dnsResolveResult, error) {
+	ip, recordTTL, err := doDNSResolve(domain, mode)
+	if err != nil {
+		return dnsResolveResult{}, err
+	}
+	result := dnsResolveResult{IP: ip, TTL: recordTTL}
+	lifetime := effectiveDNSCacheTTL(recordTTL, policyTTL, minTTL)
+	if cache != nil && lifetime > 0 {
+		now := time.Now()
+		entry := dnsResolveCacheEntry{
+			IP:        ip,
+			FetchedAt: now,
+			FreshTill: now.Add(lifetime),
+			ExpiresAt: now.Add(lifetime + staleTTL),
+		}
+		cache.AddWithLifetime(key, entry, lifetime+staleTTL)
+	}
+	return result, nil
+}
+
+func triggerDNSResolveRefresh(key, domain string, mode DNSMode, policyTTL time.Duration, group *singleflight.Group[string, dnsResolveResult], cache *freelru.ShardedLRU[string, dnsResolveCacheEntry], minTTL, staleTTL time.Duration) {
+	if group == nil {
+		return
+	}
+	if _, loaded := dnsRefreshes.LoadOrStore("resolve:"+key, struct{}{}); loaded {
+		return
+	}
+	go func() {
+		defer dnsRefreshes.Delete("resolve:" + key)
+		dnsCacheMetrics.refreshes.Add(1)
+		_, err, _ := group.Do(key, func() (dnsResolveResult, error) {
+			return resolveAndCacheDNS(key, domain, mode, policyTTL, cache, minTTL, staleTTL)
+		})
+		if err != nil {
+			dnsCacheMetrics.refreshErrors.Add(1)
+			newLogger("[DNS] ").Warn("stale refresh failed: ", domain, " mode=", mode.String(), ": ", err)
+		}
+	}()
 }
 
 // Modified from github.com/miekg/dns.Client

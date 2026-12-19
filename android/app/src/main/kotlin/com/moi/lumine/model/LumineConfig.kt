@@ -58,10 +58,19 @@ data class IPPool(
 )
 
 @JsonClass(generateAdapter = true)
+data class DnsUpstream(
+    @Json(name = "type") val type: String,
+    @Json(name = "addr") val addr: String
+)
+
+@JsonClass(generateAdapter = true)
 data class DnsConfig(
     @Json(name = "type") val type: String = "https",
     @Json(name = "addr") val addr: String = "https://xwfpeb16ii.cloudflare-gateway.com/dns-query",
     @Json(name = "resolvers") val resolvers: List<String>? = null,
+    @Json(name = "upstreams") val upstreams: List<DnsUpstream>? = null,
+    @Json(name = "cache_min_ttl") val cacheMinTtl: String = "30s",
+    @Json(name = "cache_stale_ttl") val cacheStaleTtl: String = "2m",
     @Json(name = "client_timeout") val clientTimeout: String = "5s",
     @Json(name = "wait_timeout") val waitTimeout: String = "400ms",
     @Json(name = "min_rtt") val minRtt: String = "",
@@ -71,7 +80,24 @@ data class DnsConfig(
     @Json(name = "cache_capacity") val cacheCapacity: Int = 4096,
     @Json(name = "edns0_subnet") val edns0Subnet: String = "",
     @Json(name = "doh_socks5_addr") val dohSocks5Addr: String = ""
-)
+) {
+    /** New structured nodes take precedence; legacy configs inherit the old global type. */
+    fun effectiveUpstreams(): List<DnsUpstream> = upstreams?.takeIf { it.isNotEmpty() }
+        ?: (listOf(DnsUpstream(type, addr)) + (resolvers ?: emptyList()).map { DnsUpstream(type, it) })
+
+    /** Keep old clients working with a homogeneous subset while new clients use upstreams. */
+    fun withUpstreams(nodes: List<DnsUpstream>): DnsConfig {
+        val cleaned = nodes.filter { it.addr.isNotBlank() }
+        if (cleaned.isEmpty()) return copy(upstreams = emptyList(), resolvers = null)
+        val primary = cleaned.first()
+        return copy(
+            type = primary.type,
+            addr = primary.addr,
+            resolvers = cleaned.drop(1).filter { it.type == primary.type }.map { it.addr }.ifEmpty { null },
+            upstreams = cleaned
+        )
+    }
+}
 
 @JsonClass(generateAdapter = true)
 data class TtlProbingConfig(

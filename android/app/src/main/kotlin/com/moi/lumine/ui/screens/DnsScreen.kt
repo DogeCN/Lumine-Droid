@@ -2,6 +2,7 @@ package com.moi.lumine.ui.screens
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -23,6 +24,8 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -30,7 +33,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -48,10 +50,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
+import com.moi.lumine.model.DnsUpstream
 import com.moi.lumine.ui.ConfigViewModel
 import com.moi.lumine.ui.components.SectionHeader
-import java.net.InetSocketAddress
-import java.net.Socket
+import mobile.Mobile
+import org.json.JSONObject
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -64,14 +67,11 @@ fun DnsScreen(navController: NavController, viewModel: ConfigViewModel) {
     val typeOptions = listOf(
         "https" to "DoH (HTTPS)",
         "quic" to "DoQ (QUIC)",
-        "tcp" to "TCP",
         "tls" to "DoT (TLS)",
+        "tcp" to "TCP",
         "udp" to "UDP"
     )
-    var type by remember { mutableStateOf(config.dns.type) }
-    var nodes by remember {
-        mutableStateOf(listOf(config.dns.addr) + (config.dns.resolvers ?: emptyList()))
-    }
+    var nodes by remember { mutableStateOf(config.dns.effectiveUpstreams()) }
     var editingIdx by remember { mutableStateOf<Int?>(null) }
     var showAdd by remember { mutableStateOf(false) }
     var deletingIdx by remember { mutableStateOf<Int?>(null) }
@@ -80,29 +80,32 @@ fun DnsScreen(navController: NavController, viewModel: ConfigViewModel) {
     var notice by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
 
-    LaunchedEffect(config.dns.addr, config.dns.resolvers, config.dns.type) {
-        type = config.dns.type
-        nodes = listOf(config.dns.addr) + (config.dns.resolvers ?: emptyList())
+    LaunchedEffect(config.dns) {
+        nodes = config.dns.effectiveUpstreams()
     }
 
-    fun persist(nextType: String, list: List<String>) {
+    fun persist(list: List<DnsUpstream>) {
         if (list.isEmpty()) return
-        val updated = config.copy(
-            dns = config.dns.copy(type = nextType, addr = list.first(), resolvers = list.drop(1).ifEmpty { null })
-        )
-        viewModel.updateConfig(updated)
+        viewModel.updateConfig(config.copy(dns = config.dns.withUpstreams(list)))
         viewModel.saveConfig()
         notice = "DNS 节点已更新"
     }
 
-    fun testAll(list: List<String>, nextType: String) {
+    fun testAll(list: List<DnsUpstream>) {
         testing = true
         scope.launch {
             val out = mutableMapOf<Int, String>()
-            for ((i, node) in list.withIndex()) {
-                val (host, port) = parseNode(node, nextType)
-                val rtt = withContext(Dispatchers.IO) { tcpRtt(host, port) }
-                out[i] = if (rtt != null) "${rtt}ms" else "不可达"
+            for ((i, upstream) in list.withIndex()) {
+                out[i] = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val result = JSONObject(Mobile.testDNSUpstream(upstream.type, upstream.addr))
+                        if (result.optBoolean("ok")) {
+                            "DNS 查询成功 · ${result.optLong("rtt_ms")}ms"
+                        } else {
+                            "失败：${result.optString("error", "无响应")}".take(180)
+                        }
+                    }.getOrElse { "失败：${it.message ?: "探测错误"}".take(180) }
+                }
             }
             results = out
             testing = false
@@ -128,29 +131,12 @@ fun DnsScreen(navController: NavController, viewModel: ConfigViewModel) {
         ) {
             item {
                 Text(
-                    text = "第一个节点为主节点，其余为备用节点；解析失败会自动切换到下一个可用节点。",
+                    text = "每个节点可独立选择传输类型。主节点失败或超时后会按顺序切换备用节点。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            item { SectionHeader(text = "传输类型") }
-            item {
-                typeOptions.forEach { (id, label) ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable {
-                                type = id
-                                persist(id, nodes)
-                            },
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        RadioButton(selected = type == id, onClick = null)
-                        Text(label, style = MaterialTheme.typography.bodyLarge)
-                    }
-                }
-            }
-            item { SectionHeader(text = "DNS 节点") }
+            item { SectionHeader(text = "DNS 节点（协议 · 地址）") }
             if (nodes.isEmpty()) {
                 item {
                     Text("暂无 DNS 节点", style = MaterialTheme.typography.bodyMedium,
@@ -176,21 +162,21 @@ fun DnsScreen(navController: NavController, viewModel: ConfigViewModel) {
                     }
                     Spacer(modifier = Modifier.width(14.dp))
                     Column(modifier = Modifier.weight(1f)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                if (i == 0) "主节点" else "备用 ${i}",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(nodes[i], style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1)
-                        }
+                        Text(
+                            "${if (i == 0) "主节点" else "备用 $i"} · ${typeOptions.firstOrNull { it.first == nodes[i].type }?.second ?: nodes[i].type}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            nodes[i].addr,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1
+                        )
                         val st = results[i]
                         if (st != null) {
                             Text(st, style = MaterialTheme.typography.bodySmall,
-                                color = if (st == "不可达") MaterialTheme.colorScheme.error
+                                color = if (st.startsWith("失败")) MaterialTheme.colorScheme.error
                                 else MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
@@ -200,7 +186,7 @@ fun DnsScreen(navController: NavController, viewModel: ConfigViewModel) {
                             val v = list.removeAt(i)
                             list.add(i - 1, v)
                             nodes = list
-                            persist(type, list)
+                            persist(list)
                         }) {
                             Icon(Icons.Default.KeyboardArrowUp, contentDescription = "上移")
                         }
@@ -211,7 +197,7 @@ fun DnsScreen(navController: NavController, viewModel: ConfigViewModel) {
                             val v = list.removeAt(i)
                             list.add(i + 1, v)
                             nodes = list
-                            persist(type, list)
+                            persist(list)
                         }) {
                             Icon(Icons.Default.KeyboardArrowDown, contentDescription = "下移")
                         }
@@ -233,7 +219,7 @@ fun DnsScreen(navController: NavController, viewModel: ConfigViewModel) {
                         Text("添加节点")
                     }
                     OutlinedButton(
-                        onClick = { testAll(nodes, type) },
+                        onClick = { testAll(nodes) },
                         enabled = nodes.isNotEmpty() && !testing,
                         modifier = Modifier.weight(1f)
                     ) { Text(if (testing) "测试中..." else "全部测试") }
@@ -249,13 +235,13 @@ fun DnsScreen(navController: NavController, viewModel: ConfigViewModel) {
     if (showAdd) {
         NodeDialog(
             title = "添加 DNS 节点",
-            initial = "",
+            initial = DnsUpstream("https", ""),
             presets = DNS_PRESETS,
             onDismiss = { showAdd = false },
             onConfirm = { v ->
                 val list = nodes + v
                 nodes = list
-                persist(type, list)
+                persist(list)
                 showAdd = false
             }
         )
@@ -263,14 +249,14 @@ fun DnsScreen(navController: NavController, viewModel: ConfigViewModel) {
     editingIdx?.let { idx ->
         NodeDialog(
             title = "编辑 DNS 节点",
-            initial = nodes.getOrElse(idx) { "" },
+            initial = nodes.getOrElse(idx) { DnsUpstream("https", "") },
             presets = DNS_PRESETS,
             onDismiss = { editingIdx = null },
             onConfirm = { v ->
                 val list = nodes.toMutableList()
                 if (idx < list.size) list[idx] = v
                 nodes = list
-                persist(type, list)
+                persist(list)
                 editingIdx = null
             }
         )
@@ -287,7 +273,7 @@ fun DnsScreen(navController: NavController, viewModel: ConfigViewModel) {
                         list.removeAt(idx)
                         if (list.isNotEmpty()) {
                             nodes = list
-                            persist(type, list)
+                            persist(list)
                         } else {
                             notice = "至少需要保留一个 DNS 节点"
                         }
@@ -303,91 +289,102 @@ fun DnsScreen(navController: NavController, viewModel: ConfigViewModel) {
 @Composable
 private fun NodeDialog(
     title: String,
-    initial: String,
-    presets: List<Pair<String, String>>,
+    initial: DnsUpstream,
+    presets: List<DnsPreset>,
     onDismiss: () -> Unit,
-    onConfirm: (value: String) -> Unit
+    onConfirm: (DnsUpstream) -> Unit
 ) {
-    var value by remember { mutableStateOf(initial) }
+    var value by remember { mutableStateOf(initial.addr) }
+    var type by remember { mutableStateOf(initial.type) }
+    var typeMenuExpanded by remember { mutableStateOf(false) }
+    val typeOptions = listOf(
+        "https" to "DoH (HTTPS)",
+        "quic" to "DoQ (QUIC)",
+        "tls" to "DoT (TLS)",
+        "tcp" to "TCP",
+        "udp" to "UDP"
+    )
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = {
             Column {
+                Box {
+                    TextButton(onClick = { typeMenuExpanded = true }) {
+                        Text("传输类型：${typeOptions.firstOrNull { it.first == type }?.second ?: type}")
+                    }
+                    DropdownMenu(
+                        expanded = typeMenuExpanded,
+                        onDismissRequest = { typeMenuExpanded = false }
+                    ) {
+                        typeOptions.forEach { (id, label) ->
+                            DropdownMenuItem(
+                                text = { Text(label) },
+                                onClick = {
+                                    type = id
+                                    typeMenuExpanded = false
+                                }
+                            )
+                        }
+                    }
+                }
                 OutlinedTextField(
                     value = value,
                     onValueChange = { value = it },
-                    label = { Text("DoH URL / 服务器地址") },
-                    placeholder = { Text("https://dns.example.com/dns-query  或  1.1.1.1:853") },
+                    label = { Text("节点地址") },
+                    placeholder = {
+                        Text(when (type) {
+                            "https" -> "https://dns.example/dns-query"
+                            "quic" -> "dns.example:853"
+                            "tls" -> "dns.example:853 或 1.1.1.1:853"
+                            else -> "1.1.1.1:53"
+                        })
+                    },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
                 Text(
-                    text = "QUIC/TLS 端点省略端口时默认 853；DoH 需完整 URL。",
+                    text = "HTTPS 填完整 URL；TLS/QUIC 默认端口 853；UDP/TCP 需填 IP:端口。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 6.dp)
                 )
                 Text(
-                    text = "常用服务商",
+                    text = "常用服务商（选择后会自动设置传输类型）",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.padding(top = 10.dp)
                 )
-                presets.forEach { (label, preset) ->
+                presets.forEach { preset ->
                     Text(
-                        text = "· $label",
+                        text = "· ${preset.label}",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.primary,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { value = preset }
+                            .clickable {
+                                type = preset.upstream.type
+                                value = preset.upstream.addr
+                            }
                             .padding(vertical = 3.dp)
                     )
                 }
-                Text(
-                    text = "提示：IIJ DoQ 节点需在传输类型中选择 QUIC；Cloudflare Gateway 与 IIJ (DoH) 需选择 DoH (HTTPS)。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 4.dp)
-                )
             }
         },
         confirmButton = {
-            TextButton(onClick = { onConfirm(value.trim()) }, enabled = value.isNotBlank()) { Text("保存") }
+            TextButton(
+                onClick = { onConfirm(DnsUpstream(type, value.trim())) },
+                enabled = value.isNotBlank()
+            ) { Text("保存") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
     )
 }
 
-private val DNS_PRESETS: List<Pair<String, String>> = listOf(
-    "Cloudflare Gateway (DoH)" to "https://xwfpeb16ii.cloudflare-gateway.com/dns-query",
-    "IIJ (DoH)" to "https://public.dns.iij.jp/dns-query",
-    "IIJ DoQ (QUIC, DoQ)" to "public.dns.iij.jp:853"
+private data class DnsPreset(val label: String, val upstream: DnsUpstream)
+
+private val DNS_PRESETS = listOf(
+    DnsPreset("Cloudflare Gateway (DoH)", DnsUpstream("https", "https://xwfpeb16ii.cloudflare-gateway.com/dns-query")),
+    DnsPreset("IIJ (DoH)", DnsUpstream("https", "https://public.dns.iij.jp/dns-query")),
+    DnsPreset("IIJ (DoT)", DnsUpstream("tls", "public.dns.iij.jp:853"))
 )
-
-private fun parseNode(node: String, type: String): Pair<String, Int> {
-    val raw = node.trim()
-    val host = raw.substringAfter("://").substringBefore("/")
-    if (host.contains(":")) {
-        val h = host.substringBeforeLast(":")
-        val p = host.substringAfterLast(":")
-        p.toIntOrNull()?.let { return h to it }
-    }
-    val defaultPort = if (type == "https") 443 else 853
-    return host to defaultPort
-}
-
-private suspend fun tcpRtt(host: String, port: Int): Long? {
-    return try {
-        withContext(Dispatchers.IO) {
-            val start = System.nanoTime()
-            Socket().use { s ->
-                s.connect(InetSocketAddress(host, port), 3000)
-                (System.nanoTime() - start) / 1_000_000
-            }
-        }
-    } catch (e: Exception) {
-        null
-    }
-}

@@ -2,11 +2,11 @@ package core
 
 import (
 	"errors"
-	"github.com/lzpls/enimul/internal/freelru"
 	"net"
 	"testing"
 	"time"
 
+	"github.com/lzpls/enimul/internal/freelru"
 	"github.com/miekg/dns"
 )
 
@@ -84,22 +84,22 @@ func TestHijackedDNSUsesFailover(t *testing.T) {
 }
 
 func TestDNSCacheIsolatesModes(t *testing.T) {
-	oldCache, oldGroup := dnsCache, dnsResolveGroup
-	t.Cleanup(func() { dnsCache = oldCache; dnsResolveGroup = oldGroup })
-	cache, err := freelru.NewSharded[string, string](16, hashStringXXHASH)
+	oldCache, oldGroup := dnsResolveCache, dnsResolveGroup
+	t.Cleanup(func() { dnsResolveCache = oldCache; dnsResolveGroup = oldGroup })
+	cache, err := freelru.NewSharded[string, dnsResolveCacheEntry](16, hashStringXXHASH)
 	if err != nil {
 		t.Fatal(err)
 	}
-	dnsCache = cache
+	dnsResolveCache = cache
 	dnsResolveGroup = nil
 	withDNSExchanges(t, []func(*dns.Msg) (*dns.Msg, error){func(req *dns.Msg) (*dns.Msg, error) {
 		r := new(dns.Msg)
 		r.SetReply(req)
 		switch req.Question[0].Qtype {
 		case dns.TypeA:
-			r.Answer = []dns.RR{&dns.A{Hdr: dns.RR_Header{Name: req.Question[0].Name, Rrtype: dns.TypeA, Class: dns.ClassINET}, A: net.ParseIP("192.0.2.1")}}
+			r.Answer = []dns.RR{&dns.A{Hdr: dns.RR_Header{Name: req.Question[0].Name, Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: 60}, A: net.ParseIP("192.0.2.1")}}
 		case dns.TypeAAAA:
-			r.Answer = []dns.RR{&dns.AAAA{Hdr: dns.RR_Header{Name: req.Question[0].Name, Rrtype: dns.TypeAAAA, Class: dns.ClassINET}, AAAA: net.ParseIP("2001:db8::1")}}
+			r.Answer = []dns.RR{&dns.AAAA{Hdr: dns.RR_Header{Name: req.Question[0].Name, Rrtype: dns.TypeAAAA, Class: dns.ClassINET, Ttl: 60}, AAAA: net.ParseIP("2001:db8::1")}}
 		}
 		return r, nil
 	}})
