@@ -10,13 +10,15 @@
 | P1 | 划掉任务时主动停止 VPN；重启闹钟时钟基准错误 | **已修改，待设备验证**：移除主动停止，重启调度改为匹配 elapsedRealtime 的非精确唤醒闹钟。系统可能延迟调度或限制后台启动。 |
 | P1 | 默认 Google 通配规则将推送域名指向固定地址，日志显示 5228 超时 | **待解决**：需验证替代路由及不同网络环境，不能盲目更改已有用户配置或假设直连可用。 |
 | P1 | 网络能力回调反复重置核心，前沿去抖可能丢失最终状态 | **已修改，待设备验证**：根据默认网络身份和当前网络丢失触发重置，忽略旧网络迟到的丢失事件；补网络身份跟踪单元测试。仍需实测网络切换及同网络链路变化场景。 |
-| P2 | 大量规则导致重复复制、筛选或主线程计算 | **已修改，待设备性能回归**：批量复制及 UI 搜索等优化；新增大配置设备测试。 |
+| P1 | 真机访问 arena.ai 被 Cloudflare 拦截（拦截页） | **已修改，待设备验证**：arena.ai/`*.arena.ai` 规则携带 `nat64_prefix`，拨号源 IP 变成 NAT64 网关出口，被 arena 的 WAF 拦截；`cdn.rpnet.cc` 是 Cloudflare 优选域名（仅切换边缘节点、不改源 IP），其重定向保留。已从默认配置移除这两条规则的 `nat64_prefix`，保留 tls-rf；新增 Go 审计与 PlanRequest 回归测试。设备侧三种生效方式与 L1–L3 排查阶梯见 [lean-config-test.md](lean-config-test.md)。 |
+| P2 | 大量规则导致重复复制、筛选或主线程计算 | **已修改，待设备性能回归**：批量复制及 UI 搜索等优化；新增大配置设备测试。#4/#6 后真机反馈卡顿依旧，已备 [config_lean.json](config_lean.json)（7 条规则对照默认 777 条）隔离"规则数量/拆分"变量，A/B 结果待真机回填（步骤与判读矩阵见 [lean-config-test.md](lean-config-test.md)）。 |
 | P2 | Android 测试未在 CI 执行，跨层和设备覆盖不足 | **部分修复**：CI 加入 Go 核心测试和 Android JVM 单元测试；独立工作流在 Android 35 x86_64 模拟器运行仪器测试。真机和其他系统版本覆盖仍不足。 |
 | P2 | 多套保活恢复方式重叠，后台启动受系统限制，界面承诺恢复时间过于确定 | **部分修复**：移除不可靠时间承诺；多个恢复机制仍需明确职责并在不同系统上验证后再合并。 |
 
 ## 验证与限制
 
 - Android 仪器测试覆盖大配置、禁用规则、`port`、未知字段拒绝覆盖和写入失败回滚，并已在 GitHub Actions Android 35 x86_64 模拟器运行通过；不等于真机验证。
+- 默认配置 arena.ai 修复、PlanRequest 原生出口行为与精简配置约束由 `config_lean_arena_test.go` 覆盖，随 CI 的 Go 测试执行；真机 A/B（卡顿隔离、arena.ai L1–L3）尚未开始，结果回填 [lean-config-test.md](lean-config-test.md)。
 - 默认网络身份跟踪 JVM 单元测试及 Android debug 构建已在 GitHub Actions CI 通过。
 - Go 核心测试及 DNS 测速 race 测试在本地通过；Android 改动不在这些测试范围内。
 - 本地 Kotlin/Go 语法解析及 `git diff --check` 不等于编译或运行测试。真机步骤见 [device-verification.md](device-verification.md)。

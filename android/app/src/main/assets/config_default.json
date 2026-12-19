@@ -760,12 +760,10 @@
       "host": "107.189.8.227"
     },
     "arena.ai": {
-      "mode": "tls-rf",
-      "nat64_prefix": "2001:67c:2960:6464::"
+      "mode": "tls-rf"
     },
     "*.arena.ai": {
-      "mode": "tls-rf",
-      "nat64_prefix": "2001:67c:2960:6464::"
+      "mode": "tls-rf"
     },
     "arxiv.org": {
       "mode": "direct",
