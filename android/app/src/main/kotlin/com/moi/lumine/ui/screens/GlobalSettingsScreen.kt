@@ -41,6 +41,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
 import com.moi.lumine.network.NetworkMonitor
+import com.moi.lumine.model.DnsUpstream
 import com.moi.lumine.model.IPPool
 import com.moi.lumine.ui.ConfigViewModel
 import com.moi.lumine.ui.components.RadioOptionRow
@@ -73,10 +74,8 @@ fun GlobalSettingsScreen(navController: NavController, viewModel: ConfigViewMode
     val config by viewModel.currentConfig.collectAsState()
     val networkStatus by NetworkMonitor.status.collectAsState()
 
-    var dnsAddr by remember { mutableStateOf(config.dns.addr) }
-    var dnsType by remember { mutableStateOf(config.dns.type) }
-    var dnsResolvers by remember {
-        mutableStateOf((config.dns.resolvers ?: emptyList()).joinToString(" "))
+    var dnsUpstreamsText by remember {
+        mutableStateOf(config.dns.effectiveUpstreams().joinToString("\n") { "${it.type}|${it.addr}" })
     }
     var logLevel by remember { mutableStateOf(config.logLevel) }
     var defaultMode by remember { mutableStateOf(config.defaultPolicy.mode ?: "tls-rf") }
@@ -87,10 +86,8 @@ fun GlobalSettingsScreen(navController: NavController, viewModel: ConfigViewMode
 
     val context = LocalContext.current
 
-    LaunchedEffect(config.dns.addr, config.dns.type, config.dns.resolvers, config.logLevel, config.defaultPolicy.mode) {
-        dnsAddr = config.dns.addr
-        dnsType = config.dns.type
-        dnsResolvers = (config.dns.resolvers ?: emptyList()).joinToString(" ")
+    LaunchedEffect(config.dns, config.logLevel, config.defaultPolicy.mode) {
+        dnsUpstreamsText = config.dns.effectiveUpstreams().joinToString("\n") { "${it.type}|${it.addr}" }
         logLevel = config.logLevel
         defaultMode = config.defaultPolicy.mode ?: "tls-rf"
     }
@@ -105,8 +102,15 @@ fun GlobalSettingsScreen(navController: NavController, viewModel: ConfigViewMode
                 val tcp = json.optLong("tcp_conns", 0L)
                 val udp = json.optLong("udp_conns", 0L)
                 val uptime = json.optLong("uptime_ms", 0L)
+                val dnsHits = json.optLong("dns_cache_hits", 0L)
+                val dnsStale = json.optLong("dns_cache_stale_hits", 0L)
+                val dnsMisses = json.optLong("dns_cache_misses", 0L)
+                val dnsRefreshes = json.optLong("dns_cache_refreshes", 0L)
+                val dnsRefreshErrors = json.optLong("dns_cache_refresh_errors", 0L)
+                val dnsCoalesced = json.optLong("dns_cache_coalesced", 0L)
                 statsLine =
-                    "↓ ${formatBytesSafe(down)}  ↑ ${formatBytesSafe(up)}  阻断 $blocked  TCP $tcp / UDP $udp  运行 ${formatUptime(uptime)}"
+                    "↓ ${formatBytesSafe(down)}  ↑ ${formatBytesSafe(up)}  阻断 $blocked  TCP $tcp / UDP $udp  运行 ${formatUptime(uptime)}\n" +
+                    "DNS 缓存：命中 $dnsHits / stale $dnsStale / miss $dnsMisses · 刷新 $dnsRefreshes（失败 $dnsRefreshErrors）· 合并 $dnsCoalesced"
             }
             runCatching {
                 val dir = File(context.filesDir, "logs")
@@ -145,16 +149,18 @@ fun GlobalSettingsScreen(navController: NavController, viewModel: ConfigViewMode
                 },
                 actions = {
                     IconButton(onClick = {
-                        val resolverList = dnsResolvers
-                            .split(',', '，', ' ', '\n')
-                            .map { it.trim() }
-                            .filter { it.isNotBlank() }
+                        val parsedUpstreams = dnsUpstreamsText.lineSequence()
+                            .mapNotNull { line ->
+                                val separator = line.indexOf('|')
+                                if (separator <= 0) null else {
+                                    val type = line.substring(0, separator).trim()
+                                    val addr = line.substring(separator + 1).trim()
+                                    if (type.isBlank() || addr.isBlank()) null else DnsUpstream(type, addr)
+                                }
+                            }
+                            .toList()
                         val updatedConfig = config.copy(
-                            dns = config.dns.copy(
-                                type = dnsType,
-                                addr = dnsAddr,
-                                resolvers = resolverList.ifEmpty { null }
-                            ),
+                            dns = if (parsedUpstreams.isEmpty()) config.dns else config.dns.withUpstreams(parsedUpstreams),
                             logLevel = logLevel,
                             defaultPolicy = config.defaultPolicy.copy(mode = defaultMode)
                         )
@@ -189,54 +195,14 @@ fun GlobalSettingsScreen(navController: NavController, viewModel: ConfigViewMode
                 modifier = Modifier.padding(top = 8.dp, bottom = 8.dp)
             )
 
-            Text(
-                text = "DNS 传输类型",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Column(verticalArrangement = Arrangement.spacedBy(0.dp)) {
-                val dnsTypes = listOf("https", "quic", "udp", "tcp", "tls")
-                dnsTypes.forEach { t ->
-                    RadioOptionRow(
-                        label = t,
-                        selected = (dnsType == t),
-                        onClick = { dnsType = t }
-                    )
-                }
-            }
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(
-                text = if (dnsType == "quic") {
-                    "quic = DoQ（RFC 9250，标准证书校验，默认端口 853）"
-                } else if (dnsType == "https") {
-                    "https = DoH（默认端口 443）"
-                } else {
-                    "其余类型地址须为 ip:port"
-                },
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-
             OutlinedTextField(
-                value = dnsAddr,
-                onValueChange = { dnsAddr = it },
-                label = { Text("上游 DNS") },
+                value = dnsUpstreamsText,
+                onValueChange = { dnsUpstreamsText = it },
+                label = { Text("DNS 上游节点（每行 type|addr）") },
                 modifier = Modifier.fillMaxWidth(),
-                placeholder = { Text("https://... 或 1.1.1.1:53") },
+                minLines = 3,
                 supportingText = {
-                    Text("DNS 解析使用的上游服务器地址")
-                }
-            )
-
-            Spacer(modifier = Modifier.height(8.dp))
-            OutlinedTextField(
-                value = dnsResolvers,
-                onValueChange = { dnsResolvers = it },
-                label = { Text("备用 DNS 节点 (resolvers)") },
-                modifier = Modifier.fillMaxWidth(),
-                placeholder = { Text("https://public.dns.iij.jp/dns-query 1.1.1.1:53 …") },
-                supportingText = {
-                    Text("同类型多端点自动故障切换（粘住健康节点），空格/逗号分隔。")
+                    Text("首行为主节点，后续为备用。type 支持 https、quic、tls、tcp、udp；例：tls|public.dns.iij.jp:853")
                 }
             )
 

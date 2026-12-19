@@ -19,12 +19,18 @@ type sessionStatsState struct {
 var sessionStats sessionStatsState
 
 type StatsSnapshot struct {
-	Down     uint64 `json:"down"`
-	Up       uint64 `json:"up"`
-	Blocked  uint64 `json:"blocked"`
-	TCPConns uint64 `json:"tcp_conns"`
-	UDPConns uint64 `json:"udp_conns"`
-	UptimeMs int64  `json:"uptime_ms"`
+	Down                  uint64 `json:"down"`
+	Up                    uint64 `json:"up"`
+	Blocked               uint64 `json:"blocked"`
+	TCPConns              uint64 `json:"tcp_conns"`
+	UDPConns              uint64 `json:"udp_conns"`
+	UptimeMs              int64  `json:"uptime_ms"`
+	DNSCacheHits          uint64 `json:"dns_cache_hits"`
+	DNSCacheStale         uint64 `json:"dns_cache_stale_hits"`
+	DNSCacheMiss          uint64 `json:"dns_cache_misses"`
+	DNSCacheRefreshes     uint64 `json:"dns_cache_refreshes"`
+	DNSCacheRefreshErrors uint64 `json:"dns_cache_refresh_errors"`
+	DNSCacheCoalesced     uint64 `json:"dns_cache_coalesced"`
 }
 
 func ResetStats() {
@@ -33,6 +39,7 @@ func ResetStats() {
 	sessionStats.blocked.Store(0)
 	sessionStats.tcpConns.Store(0)
 	sessionStats.udpConns.Store(0)
+	resetDNSCacheStats()
 	sessionStats.started.Store(time.Now().UnixMilli())
 }
 
@@ -66,13 +73,20 @@ func SnapshotStats() StatsSnapshot {
 	if started > 0 {
 		uptime = time.Now().UnixMilli() - started
 	}
+	dnsCache := DNSCacheStatsSnapshot()
 	return StatsSnapshot{
-		Down:     sessionStats.down.Load(),
-		Up:       sessionStats.up.Load(),
-		Blocked:  sessionStats.blocked.Load(),
-		TCPConns: sessionStats.tcpConns.Load(),
-		UDPConns: sessionStats.udpConns.Load(),
-		UptimeMs: uptime,
+		Down:                  sessionStats.down.Load(),
+		Up:                    sessionStats.up.Load(),
+		Blocked:               sessionStats.blocked.Load(),
+		TCPConns:              sessionStats.tcpConns.Load(),
+		UDPConns:              sessionStats.udpConns.Load(),
+		UptimeMs:              uptime,
+		DNSCacheHits:          dnsCache.Hits,
+		DNSCacheStale:         dnsCache.StaleHits,
+		DNSCacheMiss:          dnsCache.Misses,
+		DNSCacheRefreshes:     dnsCache.Refreshes,
+		DNSCacheRefreshErrors: dnsCache.RefreshErrors,
+		DNSCacheCoalesced:     dnsCache.Coalesced,
 	}
 }
 
