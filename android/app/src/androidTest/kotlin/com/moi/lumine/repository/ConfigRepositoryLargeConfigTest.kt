@@ -68,13 +68,23 @@ class ConfigRepositoryLargeConfigTest {
     }
 
     @Test fun failedWriteReportsErrorAndRollsBackDisabledSnapshot() = runBlocking {
-        val invalidName = "missing-directory/config"
+        // AtomicFile may create missing directories, so use a regular file as
+        // the parent to guarantee that opening the temporary file fails.
+        val blocker = File(context.filesDir, "${name}_not_a_directory")
+        blocker.writeText("block")
+        val invalidName = "${blocker.name}/config"
         val config = LumineConfig(domainPolicies = mapOf("host.example" to Policy(port = 443)))
         try {
-            repository.setRuleEnabled(invalidName, config, "host.example", false)
-            org.junit.Assert.fail("save should have failed")
-        } catch (expected: java.io.IOException) {
-            assertEquals(emptySet<String>(), repository.disabledRuleKeys(invalidName))
+            try {
+                repository.setRuleEnabled(invalidName, config, "host.example", false)
+                org.junit.Assert.fail("save should have failed")
+            } catch (expected: java.io.IOException) {
+                assertEquals(emptySet<String>(), repository.disabledRuleKeys(invalidName))
+            }
+        } finally {
+            blocker.delete()
+            context.getSharedPreferences("lumine_prefs", Context.MODE_PRIVATE)
+                .edit().remove("disabled_rules_$invalidName").commit()
         }
     }
 
