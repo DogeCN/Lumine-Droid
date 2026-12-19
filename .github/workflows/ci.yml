@@ -4,10 +4,6 @@ on:
   push:
   workflow_dispatch:
 
-# Temporary permission for transferring the public test build as an unreferenced blob.
-permissions:
-  contents: write
-
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
@@ -199,18 +195,3 @@ jobs:
             dist/Lumine-custom.apk.sha256
           if-no-files-found: error
           retention-days: 7
-
-      - name: Temporary transfer of debug APK through GitHub API
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          python3 - <<'PYCODE'
-          import base64, json, os
-          with open('dist/Lumine-custom.apk', 'rb') as source, open(os.environ['RUNNER_TEMP'] + '/lumine-blob.json', 'w') as out:
-              json.dump({'encoding': 'base64', 'content': base64.b64encode(source.read()).decode('ascii')}, out)
-          PYCODE
-          blob=$(gh api --method POST "repos/$GITHUB_REPOSITORY/git/blobs" --input "$RUNNER_TEMP/lumine-blob.json" --jq .sha)
-          echo "::notice::Temporary APK Git blob: $blob"
-          echo "::notice::APK SHA-256: $(sha256sum dist/Lumine-custom.apk | cut -d' ' -f1)"
-          rm -f "$RUNNER_TEMP/lumine-blob.json"
