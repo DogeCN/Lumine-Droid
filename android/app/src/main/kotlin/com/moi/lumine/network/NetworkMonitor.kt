@@ -4,7 +4,6 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.LinkProperties
 import android.net.Network
-import android.net.NetworkCapabilities
 import android.util.Log
 import com.moi.lumine.model.DnsConfig
 import com.moi.lumine.model.LumineConfig
@@ -17,6 +16,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.net.HttpURLConnection
@@ -35,7 +36,6 @@ data class NetworkStatus(
 
 object NetworkMonitor {
     private const val TAG = "NetworkMonitor"
-    private const val CHANGE_DEBOUNCE_MS = 500L
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val _status = MutableStateFlow(NetworkStatus())
@@ -44,7 +44,7 @@ object NetworkMonitor {
     private var manager: ConnectivityManager? = null
     private var callback: ConnectivityManager.NetworkCallback? = null
     private val registered = AtomicBoolean(false)
-    private var lastChangeAt = 0L
+    private val defaultNetwork = DefaultNetworkTracker<Network>()
     private var detectJob: Job? = null
 
     fun start(context: Context) {
@@ -54,24 +54,24 @@ object NetworkMonitor {
         manager = cm
         val cb = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
-                handleEvent(app, cm, network, "网络可用")
+                if (defaultNetwork.available(network)) handleEvent(app, cm, network, "网络可用")
             }
 
             override fun onLost(network: Network) {
-                handleEvent(app, cm, null, "网络丢失")
+                if (defaultNetwork.lost(network)) handleEvent(app, cm, null, "网络丢失")
             }
 
-            override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
-                if (capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) {
-                    handleEvent(app, cm, network, "网络已切换")
-                }
+            override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+                // Link properties can arrive after onAvailable, or change on the
+                // same Network. Refresh status without clearing the Go caches.
+                if (defaultNetwork.isCurrent(network)) scheduleDetection(app, cm, network, "网络属性已更新")
             }
         }
         if (!registered.compareAndSet(false, true)) return
         callback = cb
         runCatching { cm.registerDefaultNetworkCallback(cb) }
             .onSuccess {
-                scope.launch { detect(app, cm, cm.activeNetwork, null) }
+                scheduleDetection(app, cm, cm.activeNetwork, null)
             }
             .onFailure {
                 registered.set(false)
@@ -83,7 +83,7 @@ object NetworkMonitor {
 
     fun refresh(context: Context) {
         val cm = manager ?: context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
-        scope.launch { detect(context.applicationContext, cm, cm.activeNetwork, "手动刷新") }
+        scheduleDetection(context.applicationContext, cm, cm.activeNetwork, "手动刷新")
     }
 
     fun stop() {
@@ -92,19 +92,23 @@ object NetworkMonitor {
         if (registered.compareAndSet(true, false)) {
             cb?.let { runCatching { manager?.unregisterNetworkCallback(it) } }
             manager = null
+            defaultNetwork.clear()
+            detectJob?.cancel()
         }
     }
 
     private fun handleEvent(app: Context, cm: ConnectivityManager, network: Network?, label: String) {
-        val now = System.currentTimeMillis()
-        if (now - lastChangeAt < CHANGE_DEBOUNCE_MS) return
-        lastChangeAt = now
         runCatching { mobile.Mobile.onNetworkChanged() }
             .onSuccess { error ->
                 if (error.isBlank()) Log.i(TAG, "$label: engine caches cleared")
                 else Log.w(TAG, "$label: onNetworkChanged failed: $error")
             }
             .onFailure { Log.w(TAG, "$label: onNetworkChanged failed", it) }
+        scheduleDetection(app, cm, network, label)
+    }
+
+    @Synchronized
+    private fun scheduleDetection(app: Context, cm: ConnectivityManager, network: Network?, label: String?) {
         detectJob?.cancel()
         detectJob = scope.launch { detect(app, cm, network, label) }
     }
@@ -120,9 +124,9 @@ object NetworkMonitor {
         val linkProps = target?.let { cm.getLinkProperties(it) }
         val v6 = ipv6Available(linkProps)
         // K12: load actual user DNS config instead of default LumineConfig()
-        val dnsConfig = loadActiveDnsConfig(app)
-        val prefix = if (v6 != true) detectNat64Prefix(dnsConfig) else null
+        val prefix = if (v6 != true) detectNat64Prefix(loadActiveDnsConfig(app)) else null
         val hasDefault = cm.activeNetwork != null
+        currentCoroutineContext().ensureActive()
         val status = NetworkStatus(
             ipv6Available = v6,
             nat64Prefix = prefix,
@@ -156,7 +160,7 @@ object NetworkMonitor {
         return try {
             val repo = ConfigRepository(app)
             val selectedName = repo.getSelectedConfigName()
-            repo.loadConfig(selectedName)?.dns ?: LumineConfig().dns
+            repo.loadDnsConfig(selectedName) ?: LumineConfig().dns
         } catch (e: Exception) {
             Log.w(TAG, "loadActiveDnsConfig failed, using default", e)
             LumineConfig().dns

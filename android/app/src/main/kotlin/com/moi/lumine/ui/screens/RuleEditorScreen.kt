@@ -164,23 +164,7 @@ fun RuleEditorScreen(navController: NavController, viewModel: ConfigViewModel, t
                             oob = oob,
                             waitForAck = waitForAck
                         )
-                        val updatedConfig = if (type == "domain") {
-                            val newPolicies = if (newKey != ruleKey) {
-                                config.domainPolicies - ruleKey + (newKey to updatedPolicy)
-                            } else {
-                                config.domainPolicies + (ruleKey to updatedPolicy)
-                            }
-                            config.copy(domainPolicies = newPolicies)
-                        } else {
-                            val newPolicies = if (newKey != ruleKey) {
-                                config.ipPolicies - ruleKey + (newKey to updatedPolicy)
-                            } else {
-                                config.ipPolicies + (ruleKey to updatedPolicy)
-                            }
-                            config.copy(ipPolicies = newPolicies)
-                        }
-                        viewModel.updateConfig(updatedConfig)
-                        viewModel.saveConfig()
+                        viewModel.saveRule(type, ruleKey, newKey, updatedPolicy)
                         navController.popBackStack()
                     }) {
                         Icon(Icons.Default.Save, contentDescription = "Save")

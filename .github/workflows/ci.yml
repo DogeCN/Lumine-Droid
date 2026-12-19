@@ -133,14 +133,18 @@ jobs:
           # Wait for background vet to finish
           wait
 
-      - name: Build debug APK
+      - name: Test Go core
+        working-directory: enimul
+        run: go test ./internal/core/...
+
+      - name: Build debug APK, compile device tests, and run Android unit tests
         shell: bash
         working-directory: android
         env:
           ABI_FILTER: arm64-v8a
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug -x test -x connectedAndroidTest
+          ./gradlew assembleDebug assembleDebugAndroidTest testDebugUnitTest
 
       - name: Verify and stage custom APK
         id: verify

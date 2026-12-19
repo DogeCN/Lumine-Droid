@@ -135,6 +135,7 @@ data class Policy(
     @Json(name = "ttl_cache_ttl") val ttlCacheTtl: String? = null,
     @Json(name = "host") val host: String? = null,
     @Json(name = "map_to") val mapTo: String? = null,
+    @Json(name = "port") val port: Int? = null,
     /** Optional NAT64 translation prefix; serialized unchanged, including a possible CIDR suffix. */
     @Json(name = "nat64_prefix") val nat64Prefix: String? = null
 )
