@@ -8,23 +8,29 @@ import com.moi.lumine.RuntimeLogSnapshot
 import com.moi.lumine.VpnRuntimeState
 import com.moi.lumine.VpnStatus
 import com.moi.lumine.model.LumineConfig
+import com.moi.lumine.model.Policy
 import com.moi.lumine.repository.ExportedLogFile
 import com.moi.lumine.model.SubscriptionProfile
 import com.moi.lumine.repository.ConfigRepository
 import com.moi.lumine.repository.DownloadPhase
 import com.moi.lumine.repository.DownloadStatus
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.mapLatest
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-data class RuleListState(
+class RuleListState(
     val domainRules: List<String> = emptyList(),
     val ipRules: List<String> = emptyList()
 )
@@ -32,27 +38,65 @@ data class RuleListState(
 class ConfigViewModel(application: Application) : AndroidViewModel(application) {
     private val repository = ConfigRepository(application)
 
+    private var configLoadJob: Job? = null
+    private var loadedConfigName: String? = null
+    private val _configError = MutableStateFlow<String?>(null)
+    val configError: StateFlow<String?> = _configError
+
+    fun dismissConfigError() { _configError.value = null }
+
+    private suspend fun reportConfigFailure(block: suspend () -> Unit) {
+        try {
+            block()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            _configError.value = "配置保存失败：${e.message ?: "未知错误"}。请检查配置和存储状态后重试。"
+        }
+    }
+
     private val _currentConfig = MutableStateFlow(LumineConfig())
     val currentConfig: StateFlow<LumineConfig> = _currentConfig
 
     private val _ruleSearchQuery = MutableStateFlow("")
+    val ruleSearchQuery: StateFlow<String> = _ruleSearchQuery
+
+    // These indexes are accessed only by the serial mapLatest transform below.
+    private var indexedDomainPolicies: Map<String, Policy>? = null
+    private var indexedIpPolicies: Map<String, Policy>? = null
+    private var sortedDomainKeys: List<String> = emptyList()
+    private var sortedIpKeys: List<String> = emptyList()
+
+    val homeWorkMode: StateFlow<String?> = _currentConfig
+        .map { it.defaultPolicy.mode }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, _currentConfig.value.defaultPolicy.mode)
     @OptIn(ExperimentalCoroutinesApi::class)
     val ruleListState: StateFlow<RuleListState> = combine(_currentConfig, _ruleSearchQuery) { config, query ->
         config to query
     }.mapLatest { (config, query) ->
         withContext(Dispatchers.Default) {
+            if (indexedDomainPolicies !== config.domainPolicies) {
+                sortedDomainKeys = config.domainPolicies.keys.sorted()
+                indexedDomainPolicies = config.domainPolicies
+            }
+            if (indexedIpPolicies !== config.ipPolicies) {
+                sortedIpKeys = config.ipPolicies.keys.sorted()
+                indexedIpPolicies = config.ipPolicies
+            }
             val normalizedQuery = query.trim()
+            fun filterKeys(keys: List<String>): List<String> {
+                if (normalizedQuery.isEmpty()) return keys
+                val matches = ArrayList<String>()
+                keys.forEachIndexed { index, key ->
+                    if (index % 256 == 0) ensureActive()
+                    if (key.contains(normalizedQuery, ignoreCase = true)) matches.add(key)
+                }
+                return matches
+            }
             RuleListState(
-                domainRules = config.domainPolicies.keys
-                    .asSequence()
-                    .filter { it.contains(normalizedQuery, ignoreCase = true) }
-                    .sorted()
-                    .toList(),
-                ipRules = config.ipPolicies.keys
-                    .asSequence()
-                    .filter { it.contains(normalizedQuery, ignoreCase = true) }
-                    .sorted()
-                    .toList()
+                domainRules = filterKeys(sortedDomainKeys),
+                ipRules = filterKeys(sortedIpKeys)
             )
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), RuleListState())
@@ -173,7 +217,7 @@ class ConfigViewModel(application: Application) : AndroidViewModel(application) 
 
     fun refreshConfigList() {
         viewModelScope.launch {
-            val configs = repository.listConfigs()
+            val configs = withContext(Dispatchers.IO) { repository.listConfigs() }
             _configList.value = configs
         }
     }
@@ -188,53 +232,114 @@ class ConfigViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun loadConfig(name: String) {
-        viewModelScope.launch {
-            val config = repository.loadConfig(name)
-            if (config != null) {
-                _currentConfig.value = config
-                if (_selectedConfigName.value != name) {
+        configLoadJob?.cancel()
+        configLoadJob = viewModelScope.launch {
+            try {
+                val config = repository.loadConfig(name)
+                if (config != null) {
+                    val disabled = repository.disabledRuleKeys(name)
+                    coroutineContext.ensureActive()
+                    _currentConfig.value = config
+                    loadedConfigName = name
                     _selectedConfigName.value = name
                     repository.setSelectedConfigName(name)
+                    updateSelectedConfigDisplayName()
+                    _disabledRuleKeys.value = disabled
+                } else {
+                    _configError.value = "无法读取配置 $name：文件无效或含当前版本不支持的字段。原文件未修改。"
                 }
-                updateSelectedConfigDisplayName()
-                _disabledRuleKeys.value = repository.disabledRuleKeys(_selectedConfigName.value)
-            } else if (name != "config") {
-                applyConfig("config")
-                _subscriptionMessage.value = "配置 $name 不存在，已回退到默认配置"
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _configError.value = "无法读取配置 $name：${e.message ?: "未知错误"}。原文件未修改。"
             }
         }
     }
 
+    private fun configIsLoaded(): Boolean {
+        if (loadedConfigName == _selectedConfigName.value) return true
+        _configError.value = "配置尚未成功加载，已阻止保存以保护原文件。"
+        return false
+    }
+
     fun saveConfig() {
-        viewModelScope.launch {
-            repository.saveConfig(_selectedConfigName.value, _currentConfig.value)
-        }
+        if (!configIsLoaded()) return
+        val name = _selectedConfigName.value
+        val config = _currentConfig.value
+        viewModelScope.launch { reportConfigFailure { repository.saveConfig(name, config) } }
     }
 
     fun updateConfig(updated: LumineConfig) {
         _currentConfig.value = updated
     }
 
-    fun setRuleEnabled(key: String, enabled: Boolean) {
+    // Copying a large policy map on the Compose thread blocks navigation and
+    // animations. Rebase if another edit completes while the copy is running.
+    fun saveRule(type: String, oldKey: String, newKey: String, policy: Policy) {
+        if (!configIsLoaded()) return
+        val name = _selectedConfigName.value
+        val original = _currentConfig.value
         viewModelScope.launch {
-            repository.setRuleEnabled(_selectedConfigName.value, _currentConfig.value, key, enabled)
-            _disabledRuleKeys.value = repository.disabledRuleKeys(_selectedConfigName.value)
-            loadConfig(_selectedConfigName.value)
+            var base = original
+            while (true) {
+                val updated = withContext(Dispatchers.Default) {
+                    if (type == "domain") {
+                        val rules = base.domainPolicies.toMutableMap()
+                        if (oldKey != newKey) rules.remove(oldKey)
+                        rules[newKey] = policy
+                        base.copy(domainPolicies = rules)
+                    } else {
+                        val rules = base.ipPolicies.toMutableMap()
+                        if (oldKey != newKey) rules.remove(oldKey)
+                        rules[newKey] = policy
+                        base.copy(ipPolicies = rules)
+                    }
+                }
+                if (_selectedConfigName.value != name) {
+                    _configError.value = "配置已切换，本次规则修改未保存，请重新编辑。"
+                    return@launch
+                }
+                if (_currentConfig.value !== base) {
+                    base = _currentConfig.value
+                    continue
+                }
+                _currentConfig.value = updated
+                reportConfigFailure { repository.saveConfig(name, updated) }
+                return@launch
+            }
+        }
+    }
+
+    fun setRuleEnabled(key: String, enabled: Boolean) {
+        if (!configIsLoaded()) return
+        val name = _selectedConfigName.value
+        val config = _currentConfig.value
+        viewModelScope.launch {
+            reportConfigFailure {
+                repository.setRuleEnabled(name, config, key, enabled)
+                val disabled = repository.disabledRuleKeys(name)
+                if (_selectedConfigName.value == name) _disabledRuleKeys.value = disabled
+            }
         }
     }
 
     fun deleteRule(key: String) {
+        if (!configIsLoaded()) return
+        val name = _selectedConfigName.value
+        val config = _currentConfig.value
         viewModelScope.launch {
-            val updated = repository.deleteRule(_selectedConfigName.value, _currentConfig.value, key)
-            _currentConfig.value = updated
-            _disabledRuleKeys.value = repository.disabledRuleKeys(_selectedConfigName.value)
+            reportConfigFailure {
+                val updated = repository.deleteRule(name, config, key)
+                val disabled = repository.disabledRuleKeys(name)
+                if (_selectedConfigName.value == name && _currentConfig.value === config) {
+                    _currentConfig.value = updated
+                    _disabledRuleKeys.value = disabled
+                }
+            }
         }
     }
 
     fun applyConfig(name: String) {
-        _selectedConfigName.value = name
-        repository.setSelectedConfigName(name)
-        updateSelectedConfigDisplayName()
         loadConfig(name)
     }
 

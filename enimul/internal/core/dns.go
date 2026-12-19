@@ -291,6 +291,12 @@ func normalizeDNSUpstreams(c DNSConfig) ([]DNSUpstream, error) {
 }
 
 func buildDNSUpstreamExchange(upstream DNSUpstream, c DNSConfig, timeout time.Duration) (func(*dns.Msg) (*dns.Msg, error), DNSClient, *http.Client, error) {
+	return buildDNSUpstreamExchangeWithMode(upstream, c, timeout, false)
+}
+
+// A standalone probe must not depend on the engine's global policy matchers
+// or dialers: they do not exist before the VPN starts and can be reconfigured.
+func buildDNSUpstreamExchangeWithMode(upstream DNSUpstream, c DNSConfig, timeout time.Duration, standalone bool) (func(*dns.Msg) (*dns.Msg, error), DNSClient, *http.Client, error) {
 	addr := upstream.Addr
 	switch upstream.Type {
 	case "", "udp":
@@ -360,7 +366,9 @@ func buildDNSUpstreamExchange(upstream DNSUpstream, c DNSConfig, timeout time.Du
 			return nil, nil, nil, E.New("invalid DoH URL")
 		}
 		transport := http.DefaultTransport.(*http.Transport).Clone()
-		if c.DoHSocks5Addr == "" {
+		if standalone {
+			transport.DialContext = (&net.Dialer{Timeout: timeout}).DialContext
+		} else if c.DoHSocks5Addr == "" {
 			endpointURL := addr
 			transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
 				dial, err := genDoHDialFuncFor(endpointURL)
@@ -440,9 +448,12 @@ func ProbeDNSUpstream(upstream DNSUpstream) (time.Duration, error) {
 		return 0, err
 	}
 	timeout := 5 * time.Second
-	exchange, _, _, err := buildDNSUpstreamExchange(upstreams[0], DNSConfig{UDPSize: 1232}, timeout)
+	exchange, _, httpClient, err := buildDNSUpstreamExchangeWithMode(upstreams[0], DNSConfig{UDPSize: 1232}, timeout, true)
 	if err != nil {
 		return 0, err
+	}
+	if httpClient != nil {
+		defer httpClient.CloseIdleConnections()
 	}
 	request := new(dns.Msg)
 	request.SetQuestion("example.com.", dns.TypeA)
@@ -450,6 +461,9 @@ func ProbeDNSUpstream(upstream DNSUpstream) (time.Duration, error) {
 	response, err := exchange(request)
 	if err != nil {
 		return 0, err
+	}
+	if response == nil {
+		return 0, E.New("DNS probe returned an empty response")
 	}
 	if response.Rcode != dns.RcodeSuccess {
 		return 0, E.New("DNS probe returned rcode: " + dns.RcodeToString[response.Rcode])

@@ -306,20 +306,9 @@ class LumineVpnService : VpnService() {
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         super.onTaskRemoved(rootIntent)
-        if (KeepAlive.shouldRun(this)) {
-            KeepAlive.scheduleAll(this)
-            stopWatchdog()
-            stopLogPump()
-            serviceScope.launch {
-                performCoreShutdownIfNeeded()
-            }
-            runCatching {
-                stopForeground(STOP_FOREGROUND_REMOVE)
-            }
-            stopSelf()
-            VpnRuntimeState.setActive(false)
-            VpnRuntimeState.setStatus("idle", "点此启动服务")
-        }
+        // Removing the activity task is not a request to disconnect the VPN.
+        // Keep the foreground service and core alive; recovery is only a fallback.
+        if (KeepAlive.shouldRun(this)) KeepAlive.scheduleAll(this)
     }
 
     override fun onDestroy() {

@@ -1,0 +1,129 @@
+name: Android instrumentation
+
+on:
+  push:
+  workflow_dispatch:
+
+concurrency:
+  group: android-instrumentation-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  emulator:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      ANDROID_API_LEVEL: '37.2'
+      ANDROID_BUILD_TOOLS: '36.0.0'
+      ANDROID_NDK_VERSION: '30.0.14904198'
+      GOMOBILE_ANDROID_API: '24'
+      GOMOBILE_VERSION: 'v0.0.0-20261011034528-197770444867'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: enimul/go.mod
+          cache-dependency-path: |
+            enimul/go.sum
+            tun2socks/go.sum
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '26'
+          cache: gradle
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools'
+      - name: Install SDK and NDK
+        shell: bash
+        run: |
+          set +o pipefail
+          yes | sdkmanager --licenses >/dev/null
+          set -o pipefail
+          sdkmanager "platforms;android-${ANDROID_API_LEVEL}" \
+            "build-tools;${ANDROID_BUILD_TOOLS}" "ndk;${ANDROID_NDK_VERSION}"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/${ANDROID_NDK_VERSION}" >> "$GITHUB_ENV"
+          echo "NDK_HOME=$ANDROID_HOME/ndk/${ANDROID_NDK_VERSION}" >> "$GITHUB_ENV"
+      - name: Prepare repositories
+        shell: bash
+        run: |
+          bash scripts/probe-repos.sh
+          mkdir -p ~/.gradle/init.d
+          cp scripts/repo-order.init.gradle ~/.gradle/init.d/
+      - name: Build x86_64 Go mobile library
+        working-directory: enimul
+        shell: bash
+        env:
+          GOFLAGS: -mod=mod
+        run: |
+          export PATH="$(go env GOPATH)/bin:$PATH"
+          go install golang.org/x/mobile/cmd/gomobile@${GOMOBILE_VERSION}
+          gomobile init
+          mkdir -p ../android/app/libs
+          gomobile bind -target=android/amd64 -androidapi "${GOMOBILE_ANDROID_API}" \
+            -o ../android/app/libs/LumineCore.aar -ldflags="-s -w -buildid=" -trimpath ./mobile
+      - name: Enable KVM
+        shell: bash
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Run instrumentation tests
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          working-directory: android
+          script: |
+            mkdir -p app/build/reports/device-log
+            chmod +x gradlew
+            ./gradlew -PABI_FILTER=x86_64 connectedDebugAndroidTest --stacktrace > app/build/reports/device-log/gradle.txt 2>&1
+            status=$?
+            cat app/build/reports/device-log/gradle.txt
+            adb logcat -d > app/build/reports/device-log/logcat.txt || true
+            exit $status
+      - name: Annotate instrumentation failures
+        if: always()
+        shell: bash
+        run: |
+          python3 - <<'PYCODE'
+          import glob, sys, xml.etree.ElementTree as ET
+          def emit(message):
+              message = message.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
+              print('::error::' + message[:12000])
+          reports = glob.glob('android/app/build/outputs/androidTest-results/connected/**/*.xml', recursive=True)
+          count = skipped = failures = 0
+          for path in reports:
+              root = ET.parse(path).getroot()
+              for case in root.iter('testcase'):
+                  count += 1
+                  if case.find('skipped') is not None:
+                      skipped += 1
+                  for kind in ('failure', 'error'):
+                      for failure in case.findall(kind):
+                          failures += 1
+                          emit((case.get('classname', '') + '.' + case.get('name', '') + ': ' + (failure.text or failure.get('message', '')))[:10000])
+          if not reports:
+              paths = glob.glob('android/app/build/reports/device-log/gradle.txt')
+              if paths:
+                  with open(paths[0], errors='replace') as f:
+                      lines = f.readlines()
+                  emit('No test XML. Gradle output tail:\n' + ''.join(lines[-45:]))
+              else:
+                  emit('No instrumentation test XML produced')
+          print(f'::notice::Instrumented test cases: {count}; skipped: {skipped}; failures: {failures}')
+          if count == 0 or count == skipped or failures:
+              sys.exit(1)
+          PYCODE
+      - name: Upload device test results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: android-instrumentation-results
+          path: |
+            android/app/build/reports/androidTests/
+            android/app/build/outputs/androidTest-results/
+            android/app/build/reports/device-log/
+          if-no-files-found: warn
+          retention-days: 7

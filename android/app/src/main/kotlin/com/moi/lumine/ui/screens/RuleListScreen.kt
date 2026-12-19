@@ -56,7 +56,7 @@ fun RuleListScreen(navController: NavController, viewModel: ConfigViewModel) {
     val selectedConfig by viewModel.selectedConfigDisplayName.collectAsState()
     val disabledRules by viewModel.disabledRuleKeys.collectAsState()
     val ruleList by viewModel.ruleListState.collectAsState()
-    var searchText by remember { mutableStateOf("") }
+    val searchText by viewModel.ruleSearchQuery.collectAsState()
     var showCreateDialog by remember { mutableStateOf(false) }
 
     val domainRules = ruleList.domainRules
@@ -95,10 +95,7 @@ fun RuleListScreen(navController: NavController, viewModel: ConfigViewModel) {
         ) {
             TextField(
                 value = searchText,
-                onValueChange = {
-                    searchText = it
-                    viewModel.setRuleSearchQuery(it)
-                },
+                onValueChange = viewModel::setRuleSearchQuery,
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 8.dp),

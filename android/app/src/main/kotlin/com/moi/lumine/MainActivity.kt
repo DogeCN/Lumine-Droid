@@ -69,6 +69,15 @@ fun MainContainer(requestVpnPermission: Boolean = false) {
     val navController = rememberNavController()
     val viewModel: ConfigViewModel = viewModel()
     val vpnStatus by viewModel.vpnStatus.collectAsState()
+    val configError by viewModel.configError.collectAsState()
+    configError?.let { message ->
+        AlertDialog(
+            onDismissRequest = viewModel::dismissConfigError,
+            title = { Text("配置操作失败") },
+            text = { Text(message) },
+            confirmButton = { TextButton(onClick = viewModel::dismissConfigError) { Text("确定") } }
+        )
+    }
     var toggleLocked by rememberSaveable { mutableStateOf(false) }
     var lastToggleAt by rememberSaveable { mutableLongStateOf(0L) }
 
