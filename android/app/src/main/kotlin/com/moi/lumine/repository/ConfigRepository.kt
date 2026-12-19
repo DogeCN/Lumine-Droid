@@ -44,48 +44,50 @@ class ConfigRepository(private val context: Context) {
         }
     }
 
-    fun disabledRuleKeys(name: String): Set<String> {
+    suspend fun disabledRuleKeys(name: String): Set<String> = withContext(Dispatchers.IO) {
         val snap = loadDisabledSnapshots(name)
         val out = mutableSetOf<String>()
         val it = snap.keys()
         while (it.hasNext()) out.add(it.next())
-        return out
+        out
     }
 
-    suspend fun setRuleEnabled(name: String, config: LumineConfig, key: String, enabled: Boolean) {
-        val snap = loadDisabledSnapshots(name)
-        val inDomain = config.domainPolicies.containsKey(key)
-        val inIp = config.ipPolicies.containsKey(key)
-        if (!inDomain && !inIp) return
-        if (enabled) {
-            snap.remove(key)
-        } else {
-            val policy = when {
-                inDomain -> config.domainPolicies[key]
-                else -> config.ipPolicies[key]
-            } ?: return
-            val entry = JSONObject()
-            entry.put("t", if (inDomain) "d" else "i")
-            entry.put("p", policyAdapter.toJson(policy))
-            snap.put(key, entry)
-        }
-        prefs.edit().putString(disabledPrefKey(name), snap.toString()).apply()
-        saveConfig(name, config)
-    }
-
-    suspend fun deleteRule(name: String, config: LumineConfig, key: String): LumineConfig {
-        val snap = loadDisabledSnapshots(name)
-        if (snap.has(key)) {
-            snap.remove(key)
+    suspend fun setRuleEnabled(name: String, config: LumineConfig, key: String, enabled: Boolean) =
+        withContext(Dispatchers.IO) {
+            val snap = loadDisabledSnapshots(name)
+            val inDomain = config.domainPolicies.containsKey(key)
+            val inIp = config.ipPolicies.containsKey(key)
+            if (!inDomain && !inIp) return@withContext
+            if (enabled) {
+                snap.remove(key)
+            } else {
+                val policy = when {
+                    inDomain -> config.domainPolicies[key]
+                    else -> config.ipPolicies[key]
+                } ?: return@withContext
+                val entry = JSONObject()
+                entry.put("t", if (inDomain) "d" else "i")
+                entry.put("p", policyAdapter.toJson(policy))
+                snap.put(key, entry)
+            }
             prefs.edit().putString(disabledPrefKey(name), snap.toString()).apply()
+            saveConfig(name, config)
         }
-        val updated = config.copy(
-            domainPolicies = config.domainPolicies - key,
-            ipPolicies = config.ipPolicies - key
-        )
-        saveConfig(name, updated)
-        return updated
-    }
+
+    suspend fun deleteRule(name: String, config: LumineConfig, key: String): LumineConfig =
+        withContext(Dispatchers.IO) {
+            val snap = loadDisabledSnapshots(name)
+            if (snap.has(key)) {
+                snap.remove(key)
+                prefs.edit().putString(disabledPrefKey(name), snap.toString()).apply()
+            }
+            val updated = config.copy(
+                domainPolicies = config.domainPolicies - key,
+                ipPolicies = config.ipPolicies - key
+            )
+            saveConfig(name, updated)
+            updated
+        }
 
     private fun stripDisabled(config: LumineConfig, name: String): LumineConfig {
         val snap = loadDisabledSnapshots(name)
