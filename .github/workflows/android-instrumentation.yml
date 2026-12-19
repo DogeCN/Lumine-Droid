@@ -78,10 +78,34 @@ jobs:
           script: |
             mkdir -p app/build/reports/device-log
             chmod +x gradlew
-            ./gradlew -PABI_FILTER=x86_64 connectedDebugAndroidTest --stacktrace
+            ./gradlew -PABI_FILTER=x86_64 connectedDebugAndroidTest --stacktrace > app/build/reports/device-log/gradle.txt 2>&1
             status=$?
+            cat app/build/reports/device-log/gradle.txt
             adb logcat -d > app/build/reports/device-log/logcat.txt || true
             exit $status
+      - name: Annotate instrumentation failures
+        if: always()
+        shell: bash
+        run: |
+          python3 - <<'PYCODE'
+          import glob, xml.etree.ElementTree as ET
+          def emit(message):
+              message = message.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
+              print('::error::' + message[:12000])
+          reports = glob.glob('android/app/build/outputs/androidTest-results/connected/**/*.xml', recursive=True)
+          for path in reports:
+              root = ET.parse(path).getroot()
+              for case in root.iter('testcase'):
+                  for kind in ('failure', 'error'):
+                      for failure in case.findall(kind):
+                          emit((case.get('classname', '') + '.' + case.get('name', '') + ': ' + (failure.text or failure.get('message', '')))[:10000])
+          if not reports:
+              paths = glob.glob('android/app/build/reports/device-log/gradle.txt')
+              if paths:
+                  with open(paths[0], errors='replace') as f:
+                      lines = f.readlines()
+                  emit('No test XML. Gradle output tail:\n' + ''.join(lines[-45:]))
+          PYCODE
       - name: Upload device test results
         if: always()
         uses: actions/upload-artifact@v7
