@@ -13,15 +13,49 @@ import com.moi.lumine.model.SubscriptionProfile
 import com.moi.lumine.repository.ConfigRepository
 import com.moi.lumine.repository.DownloadPhase
 import com.moi.lumine.repository.DownloadStatus
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.mapLatest
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+data class RuleListState(
+    val domainRules: List<String> = emptyList(),
+    val ipRules: List<String> = emptyList()
+)
 
 class ConfigViewModel(application: Application) : AndroidViewModel(application) {
     private val repository = ConfigRepository(application)
 
     private val _currentConfig = MutableStateFlow(LumineConfig())
     val currentConfig: StateFlow<LumineConfig> = _currentConfig
+
+    private val _ruleSearchQuery = MutableStateFlow("")
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val ruleListState: StateFlow<RuleListState> = combine(_currentConfig, _ruleSearchQuery) { config, query ->
+        config to query
+    }.mapLatest { (config, query) ->
+        withContext(Dispatchers.Default) {
+            val normalizedQuery = query.trim()
+            RuleListState(
+                domainRules = config.domainPolicies.keys
+                    .asSequence()
+                    .filter { it.contains(normalizedQuery, ignoreCase = true) }
+                    .sorted()
+                    .toList(),
+                ipRules = config.ipPolicies.keys
+                    .asSequence()
+                    .filter { it.contains(normalizedQuery, ignoreCase = true) }
+                    .sorted()
+                    .toList()
+            )
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), RuleListState())
 
     private val _configList = MutableStateFlow<List<String>>(emptyList())
     val configList: StateFlow<List<String>> = _configList
@@ -127,6 +161,10 @@ class ConfigViewModel(application: Application) : AndroidViewModel(application) 
 
     fun setEditingRule(key: String?) {
         _editingRuleKey.value = key
+    }
+
+    fun setRuleSearchQuery(query: String) {
+        _ruleSearchQuery.value = query
     }
 
     fun consumeSubscriptionMessage() {

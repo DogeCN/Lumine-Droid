@@ -43,6 +43,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
+import com.moi.lumine.model.Policy
 import com.moi.lumine.ui.ConfigViewModel
 import com.moi.lumine.ui.Screen
 import com.moi.lumine.ui.components.RadioOptionRow
@@ -54,19 +55,12 @@ fun RuleListScreen(navController: NavController, viewModel: ConfigViewModel) {
     val config by viewModel.currentConfig.collectAsState()
     val selectedConfig by viewModel.selectedConfigDisplayName.collectAsState()
     val disabledRules by viewModel.disabledRuleKeys.collectAsState()
+    val ruleList by viewModel.ruleListState.collectAsState()
     var searchText by remember { mutableStateOf("") }
     var showCreateDialog by remember { mutableStateOf(false) }
 
-    val domainRules = remember(config.domainPolicies, searchText) {
-        config.domainPolicies.keys
-            .filter { it.contains(searchText, ignoreCase = true) }
-            .sorted()
-    }
-    val ipRules = remember(config.ipPolicies, searchText) {
-        config.ipPolicies.keys
-            .filter { it.contains(searchText, ignoreCase = true) }
-            .sorted()
-    }
+    val domainRules = ruleList.domainRules
+    val ipRules = ruleList.ipRules
 
     Scaffold(
         topBar = {
@@ -101,7 +95,10 @@ fun RuleListScreen(navController: NavController, viewModel: ConfigViewModel) {
         ) {
             TextField(
                 value = searchText,
-                onValueChange = { searchText = it },
+                onValueChange = {
+                    searchText = it
+                    viewModel.setRuleSearchQuery(it)
+                },
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 8.dp),
@@ -113,7 +110,7 @@ fun RuleListScreen(navController: NavController, viewModel: ConfigViewModel) {
 
             LazyColumn(modifier = Modifier.weight(1f)) {
                 if (domainRules.isEmpty() && ipRules.isEmpty()) {
-                    item {
+                    item(key = "empty-results") {
                         Text(
                             text = "未找到结果",
                             style = MaterialTheme.typography.bodyMedium,
@@ -122,16 +119,19 @@ fun RuleListScreen(navController: NavController, viewModel: ConfigViewModel) {
                         )
                     }
                 }
-                item {
+                item(key = "domain-section") {
                     SectionHeader(
                         text = "域名规则 (${domainRules.size})",
                         modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 4.dp)
                     )
                 }
-                items(items = domainRules, key = { it }) { key ->
+                items(items = domainRules, key = { "domain:$it" }) { key ->
                     RuleItem(
                         key = key,
                         type = "domain",
+                        policy = config.domainPolicies[key] ?: Policy(),
+                        defaultPolicy = config.defaultPolicy,
+                        globalBlockUdp443 = config.blockUdp443,
                         enabled = key !in disabledRules,
                         onToggle = { enabled -> viewModel.setRuleEnabled(key, enabled) },
                         onClick = {
@@ -141,16 +141,19 @@ fun RuleListScreen(navController: NavController, viewModel: ConfigViewModel) {
                     )
                 }
 
-                item {
+                item(key = "ip-section") {
                     SectionHeader(
                         text = "IP 规则 (${ipRules.size})",
                         modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 4.dp)
                     )
                 }
-                items(items = ipRules, key = { it }) { key ->
+                items(items = ipRules, key = { "ip:$it" }) { key ->
                     RuleItem(
                         key = key,
                         type = "ip",
+                        policy = config.ipPolicies[key] ?: Policy(),
+                        defaultPolicy = config.defaultPolicy,
+                        globalBlockUdp443 = config.blockUdp443,
                         enabled = key !in disabledRules,
                         onToggle = { enabled -> viewModel.setRuleEnabled(key, enabled) },
                         onClick = {
@@ -229,9 +232,28 @@ private fun CreateRuleDialog(
 }
 
 @Composable
+private fun PolicyBadge(label: String) {
+    Surface(
+        shape = MaterialTheme.shapes.small,
+        color = MaterialTheme.colorScheme.tertiaryContainer
+    ) {
+        Text(
+            text = label,
+            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onTertiaryContainer,
+            maxLines = 1
+        )
+    }
+}
+
+@Composable
 fun RuleItem(
     key: String,
     type: String,
+    policy: Policy,
+    defaultPolicy: Policy,
+    globalBlockUdp443: Boolean?,
     enabled: Boolean,
     onToggle: (Boolean) -> Unit,
     onClick: () -> Unit
@@ -247,11 +269,29 @@ fun RuleItem(
             )
         },
         supportingContent = {
-            Text(
-                text = if (isDomain) "域名规则" else "IP/CIDR",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            Column {
+                Text(
+                    text = if (isDomain) "域名规则" else "IP/CIDR",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1
+                )
+                val effectiveNat64 = policy.nat64Prefix ?: defaultPolicy.nat64Prefix
+                val effectiveMode = policy.mode ?: defaultPolicy.mode
+                val effectiveBlockUdp443 = policy.blockUdp443
+                    ?: defaultPolicy.blockUdp443
+                    ?: globalBlockUdp443
+                if (!effectiveNat64.isNullOrBlank() || effectiveMode == "tls-rf" || effectiveBlockUdp443 == true) {
+                    Row(
+                        horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (!effectiveNat64.isNullOrBlank()) PolicyBadge("NAT64")
+                        if (effectiveMode == "tls-rf") PolicyBadge("TLS-RF")
+                        if (effectiveBlockUdp443 == true) PolicyBadge("Block UDP 443")
+                    }
+                }
+            }
         },
         leadingContent = {
             Surface(

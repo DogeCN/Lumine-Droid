@@ -83,9 +83,11 @@ data class TtlProbingConfig(
 
 @JsonClass(generateAdapter = true)
 data class Policy(
+    /** Null inherits the configured default; true/false explicitly overrides it for this policy. */
     @Json(name = "block_udp_443") val blockUdp443: Boolean? = null,
     @Json(name = "reply_first") val replyFirst: Boolean? = null,
     @Json(name = "sniff_override") val sniffOverride: String? = null,
+    /** prefer_ipv4, ipv4_only, prefer_ipv6, or ipv6_only; NAT64 makes resolution effectively ipv4_only. */
     @Json(name = "dns_mode") val dnsMode: String? = null,
     @Json(name = "dns_cache_ttl") val dnsCacheTtl: String? = null,
     @Json(name = "connect_timeout") val connectTimeout: String? = null,
@@ -107,5 +109,6 @@ data class Policy(
     @Json(name = "ttl_cache_ttl") val ttlCacheTtl: String? = null,
     @Json(name = "host") val host: String? = null,
     @Json(name = "map_to") val mapTo: String? = null,
+    /** Optional NAT64 translation prefix; serialized unchanged, including a possible CIDR suffix. */
     @Json(name = "nat64_prefix") val nat64Prefix: String? = null
 )

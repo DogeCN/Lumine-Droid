@@ -2,6 +2,7 @@ package com.moi.lumine.ui.screens
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -15,18 +16,21 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -103,6 +107,10 @@ fun RuleEditorScreen(navController: NavController, viewModel: ConfigViewModel, t
     var dnsMode by remember(ruleKey, initialPolicy) {
         mutableStateOf(initialPolicy.dnsMode ?: "")
     }
+    var dnsModeMenuExpanded by remember(ruleKey) { mutableStateOf(false) }
+    var blockUdp443 by remember(ruleKey, initialPolicy) {
+        mutableStateOf(initialPolicy.blockUdp443)
+    }
     var numRecordsText by remember(ruleKey, initialPolicy) {
         mutableStateOf(initialPolicy.numRecords?.toString() ?: "")
     }
@@ -144,6 +152,7 @@ fun RuleEditorScreen(navController: NavController, viewModel: ConfigViewModel, t
                             host = sanitizeHost(host).ifEmpty { null },
                             mapTo = mapTo.ifEmpty { null },
                             dnsMode = dnsMode.ifEmpty { null },
+                            blockUdp443 = blockUdp443,
                             tls13Only = tls13Only,
                             nat64Prefix = if (nat64Enabled && nat64Prefix.isNotBlank()) {
                                 nat64Prefix.trim()
@@ -274,40 +283,53 @@ fun RuleEditorScreen(navController: NavController, viewModel: ConfigViewModel, t
                 Spacer(modifier = Modifier.height(4.dp))
                 val dnsOptions = listOf(
                     "" to "默认",
-                    "prefer_ipv4" to "IPv4 优先",
-                    "prefer_ipv6" to "IPv6 优先",
-                    "ipv4_only" to "仅 IPv4",
-                    "ipv6_only" to "仅 IPv6"
+                    "prefer_ipv4" to "IPv4 优先 (prefer_ipv4)",
+                    "ipv4_only" to "仅 IPv4 (ipv4_only)",
+                    "prefer_ipv6" to "IPv6 优先 (prefer_ipv6)",
+                    "ipv6_only" to "仅 IPv6 (ipv6_only)"
                 )
-                dnsOptions.forEach { (id, label) ->
-                    val v6Only = id == "prefer_ipv6" || id == "ipv6_only"
-                    val dDisabled = v6Only && !ipv6Available
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable(enabled = !dDisabled) { dnsMode = id }
-                            .padding(start = 4.dp, end = 16.dp, top = 2.dp, bottom = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                val selectedDnsLabel = dnsOptions.firstOrNull { it.first == dnsMode }?.second
+                    ?: "自定义：$dnsMode"
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    OutlinedButton(
+                        onClick = { dnsModeMenuExpanded = true },
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        RadioButton(selected = dnsMode == id, onClick = null, enabled = !dDisabled)
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Column {
-                            Text(
-                                text = label,
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = if (dDisabled) MaterialTheme.colorScheme.onSurfaceVariant
-                                else MaterialTheme.colorScheme.onSurface
+                        Text(
+                            text = "DNS Mode: $selectedDnsLabel",
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1
+                        )
+                        Icon(Icons.Default.ArrowDropDown, contentDescription = "选择 DNS Mode")
+                    }
+                    DropdownMenu(
+                        expanded = dnsModeMenuExpanded,
+                        onDismissRequest = { dnsModeMenuExpanded = false }
+                    ) {
+                        dnsOptions.forEach { (id, label) ->
+                            val requiresIpv6 = id == "prefer_ipv6" || id == "ipv6_only"
+                            DropdownMenuItem(
+                                text = { Text(label) },
+                                enabled = !requiresIpv6 || ipv6Available,
+                                onClick = {
+                                    dnsMode = id
+                                    dnsModeMenuExpanded = false
+                                }
                             )
-                            if (dDisabled) {
-                                Text(
-                                    text = "纯 IPv4 网络：IPv6 相关功能已禁用",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
                         }
                     }
                 }
+                Text(
+                    text = if (nat64Enabled && nat64Prefix.isNotBlank()) {
+                        "已配置 NAT64：底层 DNS 解析会自动收敛为 ipv4_only。保存的 DNS Mode 仍保留，以便关闭 NAT64 后恢复。"
+                    } else if (!ipv6Available) {
+                        "当前网络不可用 IPv6；IPv6 模式仍可保存，但暂时无法使用。"
+                    } else {
+                        "选择此规则的 DNS 地址族策略。"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
                 Spacer(modifier = Modifier.height(8.dp))
                 Row(
                     modifier = Modifier
@@ -365,6 +387,42 @@ fun RuleEditorScreen(navController: NavController, viewModel: ConfigViewModel, t
                         )
                     }
                 )
+                TextButton(
+                    onClick = { nat64Prefix = DEFAULT_NAT64_PREFIX },
+                    enabled = nat64Enabled
+                ) {
+                    Text("填入默认前缀 $DEFAULT_NAT64_PREFIX")
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { blockUdp443 = blockUdp443 != true }
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Checkbox(checked = blockUdp443 == true, onCheckedChange = null)
+                    Column {
+                        Text(
+                            text = "Block UDP 443 (QUIC)",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = if (blockUdp443 == null) {
+                                "当前沿用全局设置；开启/关闭后将覆盖全局值。"
+                            } else {
+                                "当前为规则级覆盖；可重置为沿用全局设置。"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                if (blockUdp443 != null) {
+                    TextButton(onClick = { blockUdp443 = null }) {
+                        Text("重置为全局设置")
+                    }
+                }
                 Spacer(modifier = Modifier.height(24.dp))
                 SectionHeader(text = "高级参数（可选）")
                 Spacer(modifier = Modifier.height(4.dp))
