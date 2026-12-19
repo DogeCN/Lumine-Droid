@@ -82,10 +82,12 @@ fun DnsScreen(navController: NavController, viewModel: ConfigViewModel) {
 
     LaunchedEffect(config.dns) {
         nodes = config.dns.effectiveUpstreams()
+        results = emptyMap()
     }
 
     fun persist(list: List<DnsUpstream>) {
         if (list.isEmpty()) return
+        results = emptyMap()
         viewModel.updateConfig(config.copy(dns = config.dns.withUpstreams(list)))
         viewModel.saveConfig()
         notice = "DNS 节点已更新"
@@ -107,7 +109,7 @@ fun DnsScreen(navController: NavController, viewModel: ConfigViewModel) {
                     }.getOrElse { "失败：${it.message ?: "探测错误"}".take(180) }
                 }
             }
-            results = out
+            if (nodes == list) results = out
             testing = false
         }
     }
@@ -131,7 +133,7 @@ fun DnsScreen(navController: NavController, viewModel: ConfigViewModel) {
         ) {
             item {
                 Text(
-                    text = "每个节点可独立选择传输类型。主节点失败或超时后会按顺序切换备用节点。",
+                    text = "每个节点可独立选择传输类型。主节点失败或超时后会按顺序切换备用节点。测速使用独立直连，不应用代理规则。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

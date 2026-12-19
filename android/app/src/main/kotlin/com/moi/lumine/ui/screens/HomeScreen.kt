@@ -76,16 +76,16 @@ fun HomeScreen(
     val isConnected by viewModel.isVpnActive.collectAsState()
     val selectedConfig by viewModel.selectedConfigDisplayName.collectAsState()
     val vpnStatus by viewModel.vpnStatus.collectAsState()
-    val config by viewModel.currentConfig.collectAsState()
+    val workMode by viewModel.homeWorkMode.collectAsState()
 
-    val workModeLabel = remember(config.defaultPolicy.mode) {
-        when (config.defaultPolicy.mode) {
+    val workModeLabel = remember(workMode) {
+        when (workMode) {
             "tls-rf" -> "TLS 分片"
             "direct" -> "直连"
             "raw" -> "原始直连"
             "ttl-d" -> "TTL 探测"
             "block" -> "阻断"
-            else -> config.defaultPolicy.mode ?: "TLS 分片"
+            else -> workMode ?: "TLS 分片"
         }
     }
 

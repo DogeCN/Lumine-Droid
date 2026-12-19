@@ -63,8 +63,8 @@ fun KeepAliveGuideScreen(
 
     val items = listOf(
         PermissionItem(
-            title = "开启无障碍服务（核心）",
-            description = "手机设置 → 无障碍/辅助功能 → Lumine → 开启。\n划掉app后系统会自动重启此服务，1~3秒内恢复代理",
+            title = "开启无障碍服务（可选）",
+            description = "手机设置 → 无障碍/辅助功能 → Lumine → 开启。\n服务被系统终止后可尝试辅助恢复；能否恢复及所需时间取决于系统限制。",
             isGranted = isAccessibilityServiceEnabled(context),
             actionLabel = "去设置",
             onClick = { openAccessibilitySettings(context) }

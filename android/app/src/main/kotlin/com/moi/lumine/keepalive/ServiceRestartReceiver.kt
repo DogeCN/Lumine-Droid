@@ -6,8 +6,8 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.os.SystemClock
+import android.util.Log
 import com.moi.lumine.LumineVpnService
-import com.moi.lumine.MainActivity
 
 class ServiceRestartReceiver : BroadcastReceiver() {
 
@@ -56,14 +56,12 @@ class ServiceRestartReceiver : BroadcastReceiver() {
                 val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
                 val triggerTime = SystemClock.elapsedRealtime() + delayMs
 
-                val showIntent = Intent(context, MainActivity::class.java)
-                val showPending = PendingIntent.getActivity(
-                    context, REQUEST_CODE + 1, showIntent,
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-                )
-                val alarmInfo = AlarmManager.AlarmClockInfo(triggerTime, showPending)
-                alarmManager.setAlarmClock(alarmInfo, pendingIntent)
-            } catch (_: Exception) {}
+                // This is a best-effort recovery, not a user-visible alarm clock.
+                // Match elapsedRealtime with ELAPSED_REALTIME_WAKEUP; Doze may delay delivery.
+                alarmManager.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerTime, pendingIntent)
+            } catch (e: Exception) {
+                Log.w("KeepAlive", "Unable to schedule service recovery", e)
+            }
         }
 
         fun cancelAlarm(context: Context) {

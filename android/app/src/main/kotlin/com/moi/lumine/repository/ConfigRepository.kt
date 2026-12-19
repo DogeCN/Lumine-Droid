@@ -3,10 +3,12 @@ package com.moi.lumine.repository
 import android.content.Context
 import android.net.Uri
 import android.os.SystemClock
+import android.util.AtomicFile
 import androidx.core.content.FileProvider
 import com.moi.lumine.VpnStatus
 import com.moi.lumine.model.LumineConfig
 import com.moi.lumine.model.SubscriptionProfile
+import com.squareup.moshi.JsonReader
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.Types
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
@@ -20,18 +22,23 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import org.json.JSONObject
+import okio.buffer
+import okio.source
+import com.moi.lumine.model.DnsConfig
 
 class ConfigRepository(private val context: Context) {
 
-    private val moshi = Moshi.Builder()
-        .add(KotlinJsonAdapterFactory())
-        .build()
+    private val moshi by lazy { Moshi.Builder().add(KotlinJsonAdapterFactory()).build() }
 
-    private val adapter = moshi.adapter(LumineConfig::class.java).indent("    ")
-    private val subscriptionListAdapter = moshi.adapter<List<SubscriptionProfile>>(
-        Types.newParameterizedType(List::class.java, SubscriptionProfile::class.java)
-    ).indent("    ")
-    private val policyAdapter = moshi.adapter(com.moi.lumine.model.Policy::class.java)
+    // Until unknown fields can be preserved end-to-end, fail closed rather than
+    // accepting a config that a later model serialization would silently erase.
+    private val adapter by lazy { moshi.adapter(LumineConfig::class.java).failOnUnknown().indent("    ") }
+    private val subscriptionListAdapter by lazy {
+        moshi.adapter<List<SubscriptionProfile>>(
+            Types.newParameterizedType(List::class.java, SubscriptionProfile::class.java)
+        ).indent("    ")
+    }
+    private val policyAdapter by lazy { moshi.adapter(com.moi.lumine.model.Policy::class.java).failOnUnknown() }
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     private fun disabledPrefKey(name: String) = "disabled_rules_$name"
@@ -40,7 +47,7 @@ class ConfigRepository(private val context: Context) {
         return try {
             JSONObject(prefs.getString(disabledPrefKey(name), "{}") ?: "{}")
         } catch (e: Exception) {
-            JSONObject()
+            throw java.io.IOException("禁用规则数据损坏，已停止配置操作", e)
         }
     }
 
@@ -54,51 +61,68 @@ class ConfigRepository(private val context: Context) {
 
     suspend fun setRuleEnabled(name: String, config: LumineConfig, key: String, enabled: Boolean) =
         withContext(Dispatchers.IO) {
+          synchronized(configLock) {
+            val previous = prefs.getString(disabledPrefKey(name), null)
             val snap = loadDisabledSnapshots(name)
             val inDomain = config.domainPolicies.containsKey(key)
             val inIp = config.ipPolicies.containsKey(key)
-            if (!inDomain && !inIp) return@withContext
+            if (!inDomain && !inIp) return@synchronized
             if (enabled) {
                 snap.remove(key)
             } else {
                 val policy = when {
                     inDomain -> config.domainPolicies[key]
                     else -> config.ipPolicies[key]
-                } ?: return@withContext
+                } ?: return@synchronized
                 val entry = JSONObject()
                 entry.put("t", if (inDomain) "d" else "i")
                 entry.put("p", policyAdapter.toJson(policy))
                 snap.put(key, entry)
             }
-            prefs.edit().putString(disabledPrefKey(name), snap.toString()).apply()
-            saveConfig(name, config)
+            updateDisabledAndSave(name, previous, snap, config)
+          }
         }
 
     suspend fun deleteRule(name: String, config: LumineConfig, key: String): LumineConfig =
         withContext(Dispatchers.IO) {
+          synchronized(configLock) {
+            val previous = prefs.getString(disabledPrefKey(name), null)
             val snap = loadDisabledSnapshots(name)
-            if (snap.has(key)) {
-                snap.remove(key)
-                prefs.edit().putString(disabledPrefKey(name), snap.toString()).apply()
-            }
+            snap.remove(key)
             val updated = config.copy(
                 domainPolicies = config.domainPolicies - key,
                 ipPolicies = config.ipPolicies - key
             )
-            saveConfig(name, updated)
+            updateDisabledAndSave(name, previous, snap, updated)
             updated
+          }
         }
+
+    private fun updateDisabledAndSave(name: String, previous: String?, snapshot: JSONObject, config: LumineConfig) {
+        val key = disabledPrefKey(name)
+        try {
+            if (!prefs.edit().putString(key, snapshot.toString()).commit()) {
+                throw java.io.IOException("无法保存禁用规则")
+            }
+            saveConfigLocked(name, config)
+        } catch (e: Exception) {
+            val edit = prefs.edit()
+            if (previous == null) edit.remove(key) else edit.putString(key, previous)
+            if (!edit.commit()) android.util.Log.e("ConfigRepository", "Failed to restore disabled rules after save error")
+            throw e
+        }
+    }
 
     private fun stripDisabled(config: LumineConfig, name: String): LumineConfig {
         val snap = loadDisabledSnapshots(name)
         if (snap.length() == 0) return config
-        var dp = config.domainPolicies
-        var ip = config.ipPolicies
+        val dp = config.domainPolicies.toMutableMap()
+        val ip = config.ipPolicies.toMutableMap()
         val keys = snap.keys()
         while (keys.hasNext()) {
             val key = keys.next()
             val entry = snap.optJSONObject(key) ?: continue
-            if (entry.optString("t") == "i") ip = ip - key else dp = dp - key
+            if (entry.optString("t") == "i") ip.remove(key) else dp.remove(key)
         }
         return config.copy(domainPolicies = dp, ipPolicies = ip)
     }
@@ -106,26 +130,48 @@ class ConfigRepository(private val context: Context) {
     private fun mergeDisabledSnapshots(config: LumineConfig, name: String): LumineConfig {
         val snap = loadDisabledSnapshots(name)
         if (snap.length() == 0) return config
-        var dp = config.domainPolicies
-        var ip = config.ipPolicies
+        val dp = config.domainPolicies.toMutableMap()
+        val ip = config.ipPolicies.toMutableMap()
         val keys = snap.keys()
         while (keys.hasNext()) {
             val key = keys.next()
             val entry = snap.optJSONObject(key) ?: continue
-            val policy = try {
-                policyAdapter.fromJson(entry.getString("p"))
-            } catch (e: Exception) {
-                null
-            } ?: continue
-            if (entry.optString("t") == "i") ip = ip + (key to policy) else dp = dp + (key to policy)
+            // Do not silently discard snapshots the current schema cannot read.
+            val policy = policyAdapter.fromJson(entry.getString("p"))
+                ?: throw java.io.IOException("无法读取禁用规则 $key")
+            if (entry.optString("t") == "i") ip[key] = policy else dp[key] = policy
         }
         return config.copy(domainPolicies = dp, ipPolicies = ip)
     }
 
-    suspend fun loadConfig(name: String): LumineConfig? = withContext(Dispatchers.IO) {
+    /** Read only DNS for network detection; do not deserialize thousands of policies. */
+    suspend fun loadDnsConfig(name: String): DnsConfig? = withContext(Dispatchers.IO) {
         try {
             val file = File(context.filesDir, "$name.json")
-            if (!file.exists()) {
+            val source = if (file.exists()) file.source().buffer()
+                else if (name == "config") context.assets.open("config_default.json").source().buffer()
+                else return@withContext null
+            source.use {
+                val reader = JsonReader.of(it)
+                val dnsAdapter = moshi.adapter(DnsConfig::class.java)
+                reader.beginObject()
+                while (reader.hasNext()) {
+                    if (reader.nextName() == "dns") return@withContext dnsAdapter.fromJson(reader)
+                    reader.skipValue()
+                }
+                reader.endObject()
+                DnsConfig()
+            }
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    suspend fun loadConfig(name: String): LumineConfig? = withContext(Dispatchers.IO) {
+      synchronized(configLock) {
+        try {
+            val file = File(context.filesDir, "$name.json")
+            if (!file.exists() && !File(file.path + ".bak").exists()) {
                 if (name == "config") {
                     val assetJson = try {
                         context.assets.open("config_default.json").bufferedReader().use { it.readText() }
@@ -138,37 +184,45 @@ class ConfigRepository(private val context: Context) {
                     } else {
                         LumineConfig()
                     }
-                    saveConfig("config", config)
-                    return@withContext mergeDisabledSnapshots(config, "config")
+                    saveConfigLocked("config", config)
+                    return@synchronized mergeDisabledSnapshots(config, "config")
                 }
-                return@withContext null
+                return@synchronized null
             }
-            val parsed = adapter.fromJson(file.readText()) ?: return@withContext null
-            return@withContext mergeDisabledSnapshots(parsed, name)
+            val raw = AtomicFile(file).openRead().bufferedReader().use { it.readText() }
+            val parsed = adapter.fromJson(raw) ?: return@synchronized null
+            mergeDisabledSnapshots(parsed, name)
         } catch (e: Exception) {
             e.printStackTrace()
             null
         }
+      }
     }
 
     suspend fun saveConfig(name: String, config: LumineConfig) = withContext(Dispatchers.IO) {
-        try {
-            val file = File(context.filesDir, "$name.json")
-            writeTextAtomic(file, adapter.toJson(stripDisabled(config, name)))
-        } catch (e: Exception) {
-            e.printStackTrace()
+        synchronized(configLock) { saveConfigLocked(name, config) }
+    }
+
+    private fun saveConfigLocked(name: String, config: LumineConfig) {
+        val file = File(context.filesDir, "$name.json")
+        if (file.exists() || File(file.path + ".bak").exists()) {
+            val existing = AtomicFile(file).openRead().bufferedReader().use { it.readText() }
+            // Refuse to overwrite unrecognized or corrupt data, including files
+            // changed outside this repository since the model was loaded.
+            adapter.fromJson(existing) ?: throw java.io.IOException("原配置无法解析，已拒绝覆盖")
         }
+        writeTextAtomic(file, adapter.toJson(stripDisabled(config, name)))
     }
 
     private fun writeTextAtomic(file: File, content: String) {
-        val tmp = File(file.parentFile, file.name + ".tmp")
-        tmp.writeText(content)
-        if (!tmp.renameTo(file)) {
-            file.delete()
-            if (!tmp.renameTo(file)) {
-                tmp.delete()
-                throw java.io.IOException("atomic rename failed: ${file.path}")
-            }
+        val atomic = AtomicFile(file)
+        val output = atomic.startWrite()
+        try {
+            output.write(content.toByteArray(Charsets.UTF_8))
+            atomic.finishWrite(output)
+        } catch (e: Exception) {
+            atomic.failWrite(output)
+            throw e
         }
     }
 
@@ -427,7 +481,7 @@ class ConfigRepository(private val context: Context) {
             null
         }
         if (parsed == null) {
-            return@withContext ("配置 JSON 解析失败" to null)
+            return@withContext ("配置 JSON 无效或包含当前版本不支持的字段，未导入" to null)
         }
         val engineCheck = try {
             mobile.Mobile.checkConfig(content)
@@ -438,11 +492,18 @@ class ConfigRepository(private val context: Context) {
             return@withContext ("引擎校验失败：$engineCheck" to null)
         }
         val configName = generateConfigName("import")
-        saveConfig(configName, parsed)
-        null to configName
+        try {
+            saveConfig(configName, parsed)
+            null to configName
+        } catch (e: Exception) {
+            "保存配置失败：${e.message ?: "未知错误"}" to null
+        }
     }
 
     companion object {
+        // Shared across repository instances in this process. This does not make
+        // preferences and configuration files a single crash-safe transaction.
+        private val configLock = Any()
         private const val PREFS_NAME = "lumine_prefs"
         private const val KEY_SELECTED_CONFIG = "selected_config_name"
         private const val KEY_SUBSCRIPTIONS = "subscriptions_json"
