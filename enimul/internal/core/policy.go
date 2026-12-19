@@ -773,7 +773,7 @@ func genPolicy(logger log.Logger, originHost string, isIP, returnWhenDomainNotFo
 				return "", nil, false, false, true
 			}
 			var cached bool
-			dstHost, cached, err = dnsResolve(originHost, p.DNSMode, p.DNSCacheTTL)
+			dstHost, cached, err = dnsResolve(originHost, dnsModeForPolicy(p), p.DNSCacheTTL)
 			if err != nil {
 				logger.Error("Resolve ", originHost, ": ", err)
 				return "", nil, true, false, false
@@ -792,7 +792,7 @@ func genPolicy(logger log.Logger, originHost string, isIP, returnWhenDomainNotFo
 		if strings.HasPrefix(selectedHost, resolvePrefix) {
 			selectedHost = selectedHost[1:]
 			var cached bool
-			dstHost, cached, err = dnsResolve(selectedHost, p.DNSMode, p.DNSCacheTTL)
+			dstHost, cached, err = dnsResolve(selectedHost, dnsModeForPolicy(p), p.DNSCacheTTL)
 			if err != nil {
 				logger.Error("Resolve ", selectedHost, ": ", err)
 				return "", nil, true, false, false
