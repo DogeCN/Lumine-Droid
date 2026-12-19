@@ -48,6 +48,20 @@ func isNAT64Enabled(p *Policy) bool {
 	return p != nil && strings.TrimSpace(p.Nat64Prefix) != ""
 }
 
+// dnsModeForPolicy returns the DNS resolution mode used for host lookups
+// under p. NAT64 synthesis is defined over A records only, so policies
+// carrying a nat64_prefix always resolve with DNSModeIPv4Only: a dns_mode
+// of prefer_ipv6/ipv6_only — or prefer_ipv4's AAAA fallback when the
+// domain has no A record — must never surface a native AAAA address,
+// which could otherwise bypass the NAT64 egress (or hard-fail the dial
+// in mapNAT64Addr).
+func dnsModeForPolicy(p *Policy) DNSMode {
+	if isNAT64Enabled(p) {
+		return DNSModeIPv4Only
+	}
+	return p.DNSMode
+}
+
 func planNat64(logger log.Logger, host string, p *Policy) (string, error) {
 	if !isNAT64Enabled(p) {
 		return host, nil
@@ -55,7 +69,7 @@ func planNat64(logger log.Logger, host string, p *Policy) (string, error) {
 
 	dstHost := host
 	if net.ParseIP(dstHost) == nil {
-		ip, cached, err := dnsResolve(dstHost, p.DNSMode, p.DNSCacheTTL)
+		ip, cached, err := dnsResolve(dstHost, dnsModeForPolicy(p), p.DNSCacheTTL)
 		if err != nil {
 			return "", E.WithStr("nat64 resolve "+host, err)
 		}

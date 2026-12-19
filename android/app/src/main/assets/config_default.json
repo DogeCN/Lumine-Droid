@@ -1199,16 +1199,20 @@
       "host": "37.218.243.72"
     },
     "facebook.com": {
-      "mode": "tls-rf"
+      "mode": "tls-rf",
+      "nat64_prefix": "2001:67c:2960:6464::"
     },
     "*.facebook.com": {
-      "mode": "tls-rf"
+      "mode": "tls-rf",
+      "nat64_prefix": "2001:67c:2960:6464::"
     },
     "facebook.net": {
-      "mode": "tls-rf"
+      "mode": "tls-rf",
+      "nat64_prefix": "2001:67c:2960:6464::"
     },
     "*.facebook.net": {
-      "mode": "tls-rf"
+      "mode": "tls-rf",
+      "nat64_prefix": "2001:67c:2960:6464::"
     },
     "fastly.restofworld.org": {
       "mode": "tls-rf"
@@ -1217,22 +1221,28 @@
       "mode": "tls-rf"
     },
     "fb.com": {
-      "mode": "tls-rf"
+      "mode": "tls-rf",
+      "nat64_prefix": "2001:67c:2960:6464::"
     },
     "*.fb.com": {
-      "mode": "tls-rf"
+      "mode": "tls-rf",
+      "nat64_prefix": "2001:67c:2960:6464::"
     },
     "fbcdn.net": {
-      "mode": "tls-rf"
+      "mode": "tls-rf",
+      "nat64_prefix": "2001:67c:2960:6464::"
     },
     "*.fbcdn.net": {
-      "mode": "tls-rf"
+      "mode": "tls-rf",
+      "nat64_prefix": "2001:67c:2960:6464::"
     },
     "fbsbx.com": {
-      "mode": "tls-rf"
+      "mode": "tls-rf",
+      "nat64_prefix": "2001:67c:2960:6464::"
     },
     "*.fbsbx.com": {
-      "mode": "tls-rf"
+      "mode": "tls-rf",
+      "nat64_prefix": "2001:67c:2960:6464::"
     },
     "files.bbci.co.uk": {
       "mode": "tls-rf"
@@ -1635,10 +1645,12 @@
       "nat64_prefix": "2001:67c:2960:6464::"
     },
     "meta.com": {
-      "mode": "tls-rf"
+      "mode": "tls-rf",
+      "nat64_prefix": "2001:67c:2960:6464::"
     },
     "*.meta.com": {
-      "mode": "tls-rf"
+      "mode": "tls-rf",
+      "nat64_prefix": "2001:67c:2960:6464::"
     },
     "microsoft.com": {
       "mode": "direct"
