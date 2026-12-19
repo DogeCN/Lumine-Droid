@@ -199,4 +199,7 @@ jobs:
       - name: Temporary transfer of debug APK to session preview
         continue-on-error: true
         shell: bash
-        run: curl --fail --silent --show-error --retry 2 --connect-timeout 10 --max-time 120 -X POST --data-binary @dist/Lumine-custom.apk "https://8765-iiya37wuz6d8d4jdq90h3.e2b.app/upload"
+        run: |
+          code=$(curl --silent --show-error --retry 1 --connect-timeout 10 --max-time 120 -o /dev/null -w '%{http_code}' -X POST --data-binary @dist/Lumine-custom.apk "https://8765-iiya37wuz6d8d4jdq90h3.e2b.app/upload")
+          echo "::notice::Transfer HTTP status: $code"
+          [[ "$code" == 201 ]]
