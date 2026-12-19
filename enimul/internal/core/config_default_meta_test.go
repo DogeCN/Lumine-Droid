@@ -176,3 +176,41 @@ func TestConfigDefaultMetaRulePrecedence(t *testing.T) {
 		t.Fatalf("connect.facebook.net matched wrong rule: mode=%s nat64=%q", p.Mode, p.Nat64Prefix)
 	}
 }
+
+// TestConfigDefaultMetaRulesExplicitlyBlockUDP443 verifies that the Meta
+// domain-specific overrides remain enabled even if the global switch is off.
+func TestConfigDefaultMetaRulesExplicitlyBlockUDP443(t *testing.T) {
+	raw, err := os.ReadFile(configDefaultPath)
+	if err != nil {
+		t.Fatalf("read %s: %v", configDefaultPath, err)
+	}
+	var conf rawDefaultConfig
+	if err := json.Unmarshal(raw, &conf); err != nil {
+		t.Fatalf("parse %s: %v", configDefaultPath, err)
+	}
+
+	oldGlobal := globalBlockUDP443.Load()
+	globalBlockUDP443.Store(false)
+	defer globalBlockUDP443.Store(oldGlobal)
+
+	rules := []string{
+		"facebook.com", "*.facebook.com",
+		"facebook.net", "*.facebook.net",
+		"fb.com", "*.fb.com",
+		"fbcdn.net", "*.fbcdn.net",
+		"fbsbx.com", "*.fbsbx.com",
+		"meta.com", "*.meta.com",
+		"meta.ai", "*.meta.ai",
+	}
+	for _, rule := range rules {
+		t.Run(rule, func(t *testing.T) {
+			policy, ok := conf.DomainPolicies[rule]
+			if !ok {
+				t.Fatalf("domain rule %q missing from default config", rule)
+			}
+			if policy.BlockUDP443.IsUnset() || !ShouldBlockUDP443(policy) {
+				t.Fatalf("rule %q must explicitly block UDP 443 when global setting is false", rule)
+			}
+		})
+	}
+}

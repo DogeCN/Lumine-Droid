@@ -1200,19 +1200,23 @@
     },
     "facebook.com": {
       "mode": "tls-rf",
-      "nat64_prefix": "2001:67c:2960:6464::"
+      "nat64_prefix": "2001:67c:2960:6464::",
+      "block_udp_443": true
     },
     "*.facebook.com": {
       "mode": "tls-rf",
-      "nat64_prefix": "2001:67c:2960:6464::"
+      "nat64_prefix": "2001:67c:2960:6464::",
+      "block_udp_443": true
     },
     "facebook.net": {
       "mode": "tls-rf",
-      "nat64_prefix": "2001:67c:2960:6464::"
+      "nat64_prefix": "2001:67c:2960:6464::",
+      "block_udp_443": true
     },
     "*.facebook.net": {
       "mode": "tls-rf",
-      "nat64_prefix": "2001:67c:2960:6464::"
+      "nat64_prefix": "2001:67c:2960:6464::",
+      "block_udp_443": true
     },
     "fastly.restofworld.org": {
       "mode": "tls-rf"
@@ -1222,27 +1226,33 @@
     },
     "fb.com": {
       "mode": "tls-rf",
-      "nat64_prefix": "2001:67c:2960:6464::"
+      "nat64_prefix": "2001:67c:2960:6464::",
+      "block_udp_443": true
     },
     "*.fb.com": {
       "mode": "tls-rf",
-      "nat64_prefix": "2001:67c:2960:6464::"
+      "nat64_prefix": "2001:67c:2960:6464::",
+      "block_udp_443": true
     },
     "fbcdn.net": {
       "mode": "tls-rf",
-      "nat64_prefix": "2001:67c:2960:6464::"
+      "nat64_prefix": "2001:67c:2960:6464::",
+      "block_udp_443": true
     },
     "*.fbcdn.net": {
       "mode": "tls-rf",
-      "nat64_prefix": "2001:67c:2960:6464::"
+      "nat64_prefix": "2001:67c:2960:6464::",
+      "block_udp_443": true
     },
     "fbsbx.com": {
       "mode": "tls-rf",
-      "nat64_prefix": "2001:67c:2960:6464::"
+      "nat64_prefix": "2001:67c:2960:6464::",
+      "block_udp_443": true
     },
     "*.fbsbx.com": {
       "mode": "tls-rf",
-      "nat64_prefix": "2001:67c:2960:6464::"
+      "nat64_prefix": "2001:67c:2960:6464::",
+      "block_udp_443": true
     },
     "files.bbci.co.uk": {
       "mode": "tls-rf"
@@ -1638,19 +1648,23 @@
     },
     "meta.ai": {
       "mode": "tls-rf",
-      "nat64_prefix": "2001:67c:2960:6464::"
+      "nat64_prefix": "2001:67c:2960:6464::",
+      "block_udp_443": true
     },
     "*.meta.ai": {
       "mode": "tls-rf",
-      "nat64_prefix": "2001:67c:2960:6464::"
+      "nat64_prefix": "2001:67c:2960:6464::",
+      "block_udp_443": true
     },
     "meta.com": {
       "mode": "tls-rf",
-      "nat64_prefix": "2001:67c:2960:6464::"
+      "nat64_prefix": "2001:67c:2960:6464::",
+      "block_udp_443": true
     },
     "*.meta.com": {
       "mode": "tls-rf",
-      "nat64_prefix": "2001:67c:2960:6464::"
+      "nat64_prefix": "2001:67c:2960:6464::",
+      "block_udp_443": true
     },
     "microsoft.com": {
       "mode": "direct"
