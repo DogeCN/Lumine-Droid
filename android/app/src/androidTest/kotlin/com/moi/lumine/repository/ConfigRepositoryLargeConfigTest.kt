@@ -26,6 +26,17 @@ class ConfigRepositoryLargeConfigTest {
             .edit().remove("disabled_rules_$name").commit()
     }
 
+    @Test fun bundledDefaultConfigCanBeLoadedAndSavedWithoutLosingPolicies() = runBlocking {
+        val file = File(context.filesDir, "$name.json")
+        context.assets.open("config_default.json").use { input ->
+            file.outputStream().use { output -> input.copyTo(output) }
+        }
+        val loaded = requireNotNull(repository.loadConfig(name)) { "bundled default config must load" }
+        org.junit.Assert.assertTrue("bundled domain policies must not be empty", loaded.domainPolicies.isNotEmpty())
+        repository.saveConfig(name, loaded)
+        assertEquals(loaded, repository.loadConfig(name))
+    }
+
     @Test fun dnsOnlyReadSkipsLargeRuleTableAndRespectsDefaults() = runBlocking {
         val config = LumineConfig(
             dns = DnsConfig(type = "udp", addr = "127.0.0.1:53"),
