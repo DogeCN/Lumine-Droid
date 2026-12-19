@@ -88,16 +88,21 @@ jobs:
         shell: bash
         run: |
           python3 - <<'PYCODE'
-          import glob, xml.etree.ElementTree as ET
+          import glob, sys, xml.etree.ElementTree as ET
           def emit(message):
               message = message.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
               print('::error::' + message[:12000])
           reports = glob.glob('android/app/build/outputs/androidTest-results/connected/**/*.xml', recursive=True)
+          count = skipped = failures = 0
           for path in reports:
               root = ET.parse(path).getroot()
               for case in root.iter('testcase'):
+                  count += 1
+                  if case.find('skipped') is not None:
+                      skipped += 1
                   for kind in ('failure', 'error'):
                       for failure in case.findall(kind):
+                          failures += 1
                           emit((case.get('classname', '') + '.' + case.get('name', '') + ': ' + (failure.text or failure.get('message', '')))[:10000])
           if not reports:
               paths = glob.glob('android/app/build/reports/device-log/gradle.txt')
@@ -105,6 +110,11 @@ jobs:
                   with open(paths[0], errors='replace') as f:
                       lines = f.readlines()
                   emit('No test XML. Gradle output tail:\n' + ''.join(lines[-45:]))
+              else:
+                  emit('No instrumentation test XML produced')
+          print(f'::notice::Instrumented test cases: {count}; skipped: {skipped}; failures: {failures}')
+          if count == 0 or count == skipped or failures:
+              sys.exit(1)
           PYCODE
       - name: Upload device test results
         if: always()
