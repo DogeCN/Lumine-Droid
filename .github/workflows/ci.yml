@@ -300,17 +300,17 @@ jobs:
       - name: Build optimized release APKs
         working-directory: android
         shell: bash
+        timeout-minutes: 30
         run: |
           set -euo pipefail
           chmod +x gradlew
           log="$RUNNER_TEMP/gradle-release.log"
-          if ! ./gradlew assembleRelease --stacktrace >"$log" 2>&1; then
+          if ! ./gradlew assembleRelease --stacktrace --console=plain 2>&1 | tee "$log"; then
             tail -n 100 "$log" | tee -a "$GITHUB_STEP_SUMMARY"
             detail="$(tail -n 25 "$log" | tr '\n' ' ' | cut -c1-7000)"
             echo "::error::assembleRelease failed: $detail"
             exit 1
           fi
-          tail -n 20 "$log"
 
       - name: Verify release APKs
         shell: bash
