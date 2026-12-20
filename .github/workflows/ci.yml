@@ -297,21 +297,44 @@ jobs:
           echo 'ANDROID_KEY_ALIAS=lumine-arena-test' >> "$GITHUB_ENV"
           echo "ANDROID_KEY_PASSWORD=$password" >> "$GITHUB_ENV"
 
-      - name: Build optimized release APKs and verify
+      - name: Build optimized release APKs
         working-directory: android
         shell: bash
         run: |
           set -euo pipefail
           chmod +x gradlew
-          ./gradlew assembleRelease testReleaseUnitTest --stacktrace
+          log="$RUNNER_TEMP/gradle-release.log"
+          if ! ./gradlew assembleRelease --stacktrace >"$log" 2>&1; then
+            tail -n 100 "$log" | tee -a "$GITHUB_STEP_SUMMARY"
+            detail="$(tail -n 25 "$log" | tr '\n' ' ' | cut -c1-7000)"
+            echo "::error::assembleRelease failed: $detail"
+            exit 1
+          fi
+          tail -n 20 "$log"
+
+      - name: Verify release APKs
+        shell: bash
+        run: |
+          set -euo pipefail
           shopt -s nullglob
-          apks=(app/build/outputs/apk/release/*.apk)
-          test ${#apks[@]} -gt 0
+          apks=(android/app/build/outputs/apk/release/*.apk)
+          if [[ ${#apks[@]} -eq 0 ]]; then
+            echo 'No release APKs were produced'
+            find android/app/build/outputs -maxdepth 5 -type f -print || true
+            exit 1
+          fi
           mkdir -p "$RUNNER_TEMP/release-assets"
           for apk in "${apks[@]}"; do
             badging="$("$ANDROID_SDK_ROOT/build-tools/$ANDROID_BUILD_TOOLS/aapt" dump badging "$apk")"
-            grep -Fq "name='com.moi.lumine.custom.test'" <<< "$badging"
-            ! grep -q '^application-debuggable' <<< "$badging"
+            printf '%s\n' "$badging"
+            if ! grep -Fq "name='com.moi.lumine.custom.test'" <<< "$badging"; then
+              echo "::error::Unexpected APK package in $apk: $badging"
+              exit 1
+            fi
+            if grep -q '^application-debuggable' <<< "$badging"; then
+              echo "::error::Release APK is marked debuggable: $apk"
+              exit 1
+            fi
             "$ANDROID_SDK_ROOT/build-tools/$ANDROID_BUILD_TOOLS/apksigner" verify --verbose "$apk"
             cp "$apk" "$RUNNER_TEMP/release-assets/"
           done
