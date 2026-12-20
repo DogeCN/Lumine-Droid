@@ -16,14 +16,6 @@ const docsLeanConfigPath = "../../../docs/config_lean.json"
 // on the same rules to survive GFW SNI interference.
 const arenaNAT64Prefix = "2001:67c:2960:6464::"
 
-// leanAuditConfig reads only the fields these audits care about from the
-// shipped JSON files.
-type leanAuditConfig struct {
-	BlockUDP443    bool              `json:"block_udp_443"`
-	DomainPolicies map[string]Policy `json:"domain_policies"`
-	IPPolicies     map[string]Policy `json:"ip_policies"`
-}
-
 // TestConfigDefaultArenaAiRulesKeepNAT64Bypass pins the device-verified
 // arena.ai setup: NAT64 egress bypasses arena's active blocking of
 // China-region IPs (removing it made the site unreachable on device), and
@@ -35,20 +27,21 @@ func TestConfigDefaultArenaAiRulesKeepNAT64Bypass(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read %s: %v", configDefaultPath, err)
 	}
-	var conf leanAuditConfig
+	var conf rawDefaultConfig
 	if err := json.Unmarshal(raw, &conf); err != nil {
 		t.Fatalf("parse %s: %v", configDefaultPath, err)
 	}
-	for _, key := range []string{"arena.ai", "*.arena.ai"} {
-		policy, ok := conf.DomainPolicies[key]
+	matcher := buildDomainMatcherFrom(t, &conf)
+	for _, domain := range []string{"arena.ai", "www.arena.ai"} {
+		policy, ok := matcher.Find(domain)
 		if !ok {
-			t.Fatalf("domain rule %q missing from default config", key)
+			t.Fatalf("domain %q did not match a default rule", domain)
 		}
 		if policy.Nat64Prefix != arenaNAT64Prefix {
-			t.Errorf("rule %q must keep nat64_prefix %q (NAT64 egress is the verified bypass for arena's China-region block), got %q", key, arenaNAT64Prefix, policy.Nat64Prefix)
+			t.Errorf("rule matching %q must keep nat64_prefix %q (NAT64 egress is the verified bypass for arena's China-region block), got %q", domain, arenaNAT64Prefix, policy.Nat64Prefix)
 		}
 		if policy.Mode != ModeTLSRF {
-			t.Errorf("rule %q mode = %s, want tls-rf (TLS record fragmentation)", key, policy.Mode)
+			t.Errorf("rule matching %q mode = %s, want tls-rf (TLS record fragmentation)", domain, policy.Mode)
 		}
 	}
 }
@@ -99,8 +92,8 @@ func TestPlanRequestArenaAiRidesNAT64Egress(t *testing.T) {
 
 // TestDocsLeanConfigStaysMinimal keeps docs/config_lean.json usable as
 // the lag-isolation config: it must decode with the core config model
-// and keep the rule set tiny so a device A/B against the 777-rule
-// default isolates rule volume/structure as the variable. Its arena
+// and keep the rule set tiny so a device A/B against the 101 stored groups
+// (777 expanded patterns) isolates rule volume/structure as a variable. Its arena
 // rules must match the default config (nat64 kept).
 func TestDocsLeanConfigStaysMinimal(t *testing.T) {
 	raw, err := os.ReadFile(docsLeanConfigPath)

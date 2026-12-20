@@ -200,7 +200,7 @@ jobs:
           retention-days: 7
 
   release-test:
-    # Opt in by marking one push commit; restricted to this branch, never main.
+    # Opt in by marking one push commit; restricted to this Arena branch.
     if: github.event_name == 'push' && github.ref == 'refs/heads/arena/777f7ff0-lumine-droid' && contains(github.event.head_commit.message, '[release-test]')
     runs-on: ubuntu-latest
     permissions:

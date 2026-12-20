@@ -193,23 +193,27 @@ func TestConfigDefaultMetaRulesExplicitlyBlockUDP443(t *testing.T) {
 	globalBlockUDP443.Store(false)
 	defer globalBlockUDP443.Store(oldGlobal)
 
-	rules := []string{
-		"facebook.com", "*.facebook.com",
-		"facebook.net", "*.facebook.net",
-		"fb.com", "*.fb.com",
-		"fbcdn.net", "*.fbcdn.net",
-		"fbsbx.com", "*.fbsbx.com",
-		"meta.com", "*.meta.com",
-		"meta.ai", "*.meta.ai",
+	rules := []struct {
+		name   string
+		domain string
+	}{
+		{"facebook.com", "facebook.com"}, {"*.facebook.com", "www.facebook.com"},
+		{"facebook.net", "facebook.net"}, {"*.facebook.net", "connect.facebook.net"},
+		{"fb.com", "fb.com"}, {"*.fb.com", "www.fb.com"},
+		{"fbcdn.net", "fbcdn.net"}, {"*.fbcdn.net", "static.xx.fbcdn.net"},
+		{"fbsbx.com", "fbsbx.com"}, {"*.fbsbx.com", "cdn.fbsbx.com"},
+		{"meta.com", "meta.com"}, {"*.meta.com", "www.meta.com"},
+		{"meta.ai", "meta.ai"}, {"*.meta.ai", "graph.meta.ai"},
 	}
+	matcher := buildDomainMatcherFrom(t, &conf)
 	for _, rule := range rules {
-		t.Run(rule, func(t *testing.T) {
-			policy, ok := conf.DomainPolicies[rule]
+		t.Run(rule.name, func(t *testing.T) {
+			policy, ok := matcher.Find(rule.domain)
 			if !ok {
-				t.Fatalf("domain rule %q missing from default config", rule)
+				t.Fatalf("domain rule %q did not match %q", rule.name, rule.domain)
 			}
-			if policy.BlockUDP443.IsUnset() || !ShouldBlockUDP443(policy) {
-				t.Fatalf("rule %q must explicitly block UDP 443 when global setting is false", rule)
+			if policy.BlockUDP443.IsUnset() || !ShouldBlockUDP443(*policy) {
+				t.Fatalf("rule %q must explicitly block UDP 443 when global setting is false", rule.name)
 			}
 		})
 	}
