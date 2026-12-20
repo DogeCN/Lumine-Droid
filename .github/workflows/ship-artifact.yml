@@ -1,0 +1,107 @@
+name: Ship Artifact to Release
+
+# 把某次 CI run 的构建产物发布成 GitHub Release（免登录直链下载）。
+# 场景：Actions Artifact 页面国内访问慢，设备测试包改走 Release CDN。
+#
+# 触发方式：修改并推送 .ship-release（标记文件）即发包 ——
+#   push 事件会使用本分支上的 workflow 文件（无需先合入默认分支）。
+# 标记文件格式（两行）：
+#   run_id=50586018673        # 源 run（其 artifact 被发布，须已上传完成）
+#   tag=pr7-test1             # Release tag（已存在则跳过，幂等）
+# 不构建、不改代码、不产生任何分支提交；标记文件删除后的推送会自动跳过。
+
+on:
+  push:
+    branches: ['arena/*']
+    paths: ['.ship-release']
+
+permissions:
+  contents: write
+  actions: read
+
+concurrency:
+  group: ship-artifact
+  cancel-in-progress: false
+
+jobs:
+  ship:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7
+
+      - name: Parse ship marker
+        id: gate
+        run: |
+          set -euo pipefail
+          echo "ship=false" >> "$GITHUB_OUTPUT"
+          if [[ ! -f .ship-release ]]; then
+            echo "No .ship-release marker; nothing to ship"
+            exit 0
+          fi
+          run_id="$(sed -n 's/^run_id=//p' .ship-release | head -1 | tr -d '[:space:]')"
+          tag="$(sed -n 's/^tag=//p' .ship-release | head -1 | tr -d '[:space:]')"
+          if [[ -z "$run_id" || -z "$tag" ]]; then
+            echo "::error::.ship-release must contain run_id= and tag= lines"
+            exit 1
+          fi
+          {
+            echo "ship=true"
+            echo "run_id=$run_id"
+            echo "tag=$tag"
+          } >> "$GITHUB_OUTPUT"
+          echo "Shipping artifact of run $run_id as release $tag"
+
+      - name: Download artifact from source run
+        if: steps.gate.outputs.ship == 'true'
+        uses: actions/download-artifact@v8
+        with:
+          run-id: ${{ steps.gate.outputs.run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: dist
+
+      - name: Publish release
+        if: steps.gate.outputs.ship == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SHIP_TAG: ${{ steps.gate.outputs.tag }}
+          SHIP_RUN: ${{ steps.gate.outputs.run_id }}
+        run: |
+          set -euo pipefail
+          apk="$(find dist -name 'Lumine-custom.apk' -print -quit)"
+          if [[ -z "$apk" ]]; then
+            echo "::error::Lumine-custom.apk not found in artifacts of run ${SHIP_RUN}; contents:"
+            find dist -maxdepth 3 -type f
+            exit 1
+          fi
+          sha_file="$(find dist -name 'Lumine-custom.apk.sha256' -print -quit || true)"
+          if [[ -n "$sha_file" ]]; then
+            (cd "$(dirname "$apk")" && sha256sum -c "$(basename "$sha_file")")
+          fi
+          if gh release view "$SHIP_TAG" >/dev/null 2>&1; then
+            echo "Release $SHIP_TAG already exists — nothing to do (idempotent skip)"
+            exit 0
+          fi
+          notes="$(cat <<EOF
+          设备测试包 · 源 CI run ${SHIP_RUN} · 提交 \`${GITHUB_SHA}\`
+
+          **内容**：arena.ai / *.arena.ai 规则移除 nat64_prefix（还原本机 IP 出口）+ 精简诊断配置 docs/config_lean.json + #6 回归审计文档。
+
+          **安装后注意**：资产修复不会改写设备上已播种的配置，需任选其一生效：
+          1. 规则页编辑 arena.ai 与 *.arena.ai 两条规则，关闭 NAT64 开关；
+          2. 清除应用数据，让配置按修复版资产重新播种；
+          3. 导入 docs/config_lean.json。
+
+          真机判定（日志 NAT64 行、L1–L3 阶梯）见 PR #7 与 docs/lean-config-test.md。
+          EOF
+          )"
+          assets=("$apk")
+          if [[ -n "$sha_file" ]]; then
+            assets+=("$sha_file")
+          fi
+          gh release create "$SHIP_TAG" "${assets[@]}" \
+            --target "$GITHUB_SHA" \
+            --prerelease \
+            --title "Lumine Custom 测试包 · ${SHIP_TAG}" \
+            --notes "$notes"
+          echo "::notice::Release published: https://github.com/${GITHUB_REPOSITORY}/releases/download/${SHIP_TAG}/Lumine-custom.apk"
