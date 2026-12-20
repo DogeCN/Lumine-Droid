@@ -1,6 +1,9 @@
 name: Release Test (current branch)
 
 on:
+  push:
+    branches: ['arena/777f7ff0-lumine-droid']
+    paths: ['.github/workflows/release-test.yml']
   workflow_dispatch:
 
 permissions:
