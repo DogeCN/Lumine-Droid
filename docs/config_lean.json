@@ -58,10 +58,12 @@
   },
   "domain_policies": {
     "arena.ai": {
-      "mode": "tls-rf"
+      "mode": "tls-rf",
+      "nat64_prefix": "2001:67c:2960:6464::"
     },
     "*.arena.ai": {
-      "mode": "tls-rf"
+      "mode": "tls-rf",
+      "nat64_prefix": "2001:67c:2960:6464::"
     },
     "xwfpeb16ii.cloudflare-gateway.com": {
       "host": "cdn.rpnet.cc"
