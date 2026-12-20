@@ -10,6 +10,7 @@ concurrency:
 
 jobs:
   build:
+    if: github.event_name != 'push' || !contains(github.event.head_commit.message, '[release-test]')
     runs-on: ubuntu-latest
     env:
       ANDROID_API_LEVEL: '37.2'
@@ -197,3 +198,136 @@ jobs:
             dist/Lumine-custom.apk.sha256
           if-no-files-found: error
           retention-days: 7
+
+  release-test:
+    # Opt in by marking one push commit; restricted to this branch, never main.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/arena/777f7ff0-lumine-droid' && contains(github.event.head_commit.message, '[release-test]')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      ANDROID_API_LEVEL: '37.2'
+      GOMOBILE_ANDROID_API: '24'
+      GOMOBILE_VERSION: 'v0.0.0-20261011034528-197770444867'
+      ANDROID_BUILD_TOOLS: '36.0.0'
+      ANDROID_NDK_VERSION: '30.0.14904198'
+
+    steps:
+      - name: Check out current branch
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: enimul/go.mod
+          cache-dependency-path: |
+            enimul/go.sum
+            tun2socks/go.sum
+          cache: true
+
+      - name: Set up Java
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '26'
+          cache: gradle
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools'
+
+      - name: Install Android packages
+        shell: bash
+        run: |
+          set +o pipefail
+          yes | sdkmanager --licenses >/dev/null
+          set -o pipefail
+          sdkmanager "platforms;android-${ANDROID_API_LEVEL}" "build-tools;${ANDROID_BUILD_TOOLS}" "ndk;${ANDROID_NDK_VERSION}"
+          sdk_root="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+          echo "ANDROID_NDK_HOME=$sdk_root/ndk/${ANDROID_NDK_VERSION}" >> "$GITHUB_ENV"
+          echo "NDK_HOME=$sdk_root/ndk/${ANDROID_NDK_VERSION}" >> "$GITHUB_ENV"
+
+      - name: Create isolated test package/version
+        id: test-version
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = 'refs/heads/arena/777f7ff0-lumine-droid'
+          code=$((1900000000 + GITHUB_RUN_NUMBER))
+          name="test-${GITHUB_RUN_NUMBER}.${GITHUB_RUN_ATTEMPT}"
+          sed -i 's/applicationId "com.moi.lumine.custom"/applicationId "com.moi.lumine.custom.test"/' android/app/build.gradle
+          sed -i -E "s/^([[:space:]]*)versionCode[[:space:]]+[0-9]+$/\1versionCode ${code}/" android/app/build.gradle
+          sed -i -E "s/^([[:space:]]*)versionName[[:space:]]+\"[^\"]+\"$/\1versionName \"${name}\"/" android/app/build.gradle
+          grep -qF 'applicationId "com.moi.lumine.custom.test"' android/app/build.gradle
+          grep -qE "^[[:space:]]*versionCode[[:space:]]+${code}$" android/app/build.gradle
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+          echo "tag=arena-test-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
+          echo "versionCode=$code" >> "$GITHUB_OUTPUT"
+
+      - name: Test Go modules
+        working-directory: enimul
+        run: go test ./...
+
+      - name: Build Go core AAR for all ABIs
+        working-directory: enimul
+        shell: bash
+        env:
+          GOFLAGS: -mod=mod
+        run: |
+          GOBIN="$(go env GOPATH)/bin"
+          echo "$GOBIN" >> "$GITHUB_PATH"
+          export PATH="$GOBIN:$PATH"
+          go install golang.org/x/mobile/cmd/gomobile@${GOMOBILE_VERSION}
+          gomobile init
+          mkdir -p ../android/app/libs
+          gomobile bind -target=android -androidapi "${GOMOBILE_ANDROID_API}" -o ../android/app/libs/LumineCore.aar -ldflags="-s -w -buildid=" -trimpath ./mobile
+
+      - name: Generate one-run signing key
+        shell: bash
+        run: |
+          set -euo pipefail
+          key="$RUNNER_TEMP/lumine-arena-test.p12"
+          password="$(openssl rand -hex 24)"
+          keytool -genkeypair -noprompt -keystore "$key" -storetype PKCS12 -storepass "$password" -keypass "$password" -alias lumine-arena-test -keyalg RSA -keysize 2048 -validity 30 -dname 'CN=Lumine Arena Temporary Test, OU=Test, O=Local, C=US'
+          echo "ANDROID_KEYSTORE_PATH=$key" >> "$GITHUB_ENV"
+          echo "ANDROID_KEYSTORE_PASSWORD=$password" >> "$GITHUB_ENV"
+          echo 'ANDROID_KEY_ALIAS=lumine-arena-test' >> "$GITHUB_ENV"
+          echo "ANDROID_KEY_PASSWORD=$password" >> "$GITHUB_ENV"
+
+      - name: Build optimized release APKs and verify
+        working-directory: android
+        shell: bash
+        run: |
+          set -euo pipefail
+          chmod +x gradlew
+          ./gradlew assembleRelease testReleaseUnitTest --stacktrace
+          shopt -s nullglob
+          apks=(app/build/outputs/apk/release/*.apk)
+          test ${#apks[@]} -gt 0
+          mkdir -p "$RUNNER_TEMP/release-assets"
+          for apk in "${apks[@]}"; do
+            badging="$("$ANDROID_SDK_ROOT/build-tools/$ANDROID_BUILD_TOOLS/aapt" dump badging "$apk")"
+            grep -Fq "name='com.moi.lumine.custom.test'" <<< "$badging"
+            ! grep -q '^application-debuggable' <<< "$badging"
+            "$ANDROID_SDK_ROOT/build-tools/$ANDROID_BUILD_TOOLS/apksigner" verify --verbose "$apk"
+            cp "$apk" "$RUNNER_TEMP/release-assets/"
+          done
+          (cd "$RUNNER_TEMP/release-assets" && sha256sum *.apk > SHA256SUMS.txt)
+          echo "Release package version: ${{ steps.test-version.outputs.name }}" >> "$GITHUB_STEP_SUMMARY"
+          ls -lh "$RUNNER_TEMP/release-assets" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Publish direct-download prerelease
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TEST_TAG: ${{ steps.test-version.outputs.tag }}
+          TEST_NAME: ${{ steps.test-version.outputs.name }}
+          TEST_CODE: ${{ steps.test-version.outputs.versionCode }}
+        run: |
+          set -euo pipefail
+          assets=("$RUNNER_TEMP/release-assets"/*.apk "$RUNNER_TEMP/release-assets/SHA256SUMS.txt")
+          gh release create "$TEST_TAG" "${assets[@]}" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title "Lumine Custom test ${TEST_NAME}" --notes "Temporary optimized release APK from arena/777f7ff0-lumine-droid. Test package=com.moi.lumine.custom.test, versionName=${TEST_NAME}, versionCode=${TEST_CODE}. APK signed with a one-run key; uninstall this test package before installing a later run. Verify checksums from SHA256SUMS.txt."
+          echo "Published prerelease: https://github.com/${GITHUB_REPOSITORY}/releases/tag/${TEST_TAG}"
