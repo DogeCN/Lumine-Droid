@@ -1,0 +1,81 @@
+name: Ship Artifact to Release
+
+# 把某次 CI run 的构建产物发布成 GitHub Release（免登录直链下载）。
+# 场景：Actions Artifact 页面国内访问慢，设备测试包改走 Release CDN。
+# 仅手动触发；不构建、不改代码、不产生任何分支提交。
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: '源 run id（其 artifact 将被发布，如 50586018673）'
+        required: true
+        type: string
+      tag:
+        description: '新建的 Release tag（须尚不存在，如 pr7-test1）'
+        required: true
+        type: string
+      title:
+        description: 'Release 标题'
+        required: false
+        type: string
+        default: 'Lumine Custom 测试包'
+      notes:
+        description: 'Release 说明（markdown）'
+        required: false
+        type: string
+        default: '设备测试包'
+
+permissions:
+  contents: write
+  actions: read
+
+concurrency:
+  group: ship-${{ inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  ship:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download artifact from source run
+        uses: actions/download-artifact@v8
+        with:
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: dist
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SHIP_TAG: ${{ inputs.tag }}
+          SHIP_TITLE: ${{ inputs.title }}
+          SHIP_NOTES: ${{ inputs.notes }}
+          SHIP_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          apk="$(find dist -name 'Lumine-custom.apk' -print -quit)"
+          if [[ -z "$apk" ]]; then
+            echo "Lumine-custom.apk not found in artifacts of run ${SHIP_RUN:-}; contents:"
+            find dist -maxdepth 3 -type f
+            exit 1
+          fi
+          sha_file="$(find dist -name 'Lumine-custom.apk.sha256' -print -quit || true)"
+          if [[ -n "$sha_file" ]]; then
+            (cd "$(dirname "$apk")" && sha256sum -c "$(basename "$sha_file")")
+          fi
+          if gh release view "$SHIP_TAG" >/dev/null 2>&1; then
+            echo "Release tag $SHIP_TAG already exists; aborting"
+            exit 1
+          fi
+          assets=("$apk")
+          if [[ -n "$sha_file" ]]; then
+            assets+=("$sha_file")
+          fi
+          gh release create "$SHIP_TAG" "${assets[@]}" \
+            --target "$SHIP_SHA" \
+            --prerelease \
+            --title "$SHIP_TITLE" \
+            --notes "$SHIP_NOTES"
+          echo "Release published: https://github.com/${GITHUB_REPOSITORY}/releases/tag/${SHIP_TAG}"
+          echo "Direct APK URL:    https://github.com/${GITHUB_REPOSITORY}/releases/download/${SHIP_TAG}/Lumine-custom.apk"
