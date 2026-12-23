@@ -126,9 +126,10 @@ func StartLumine(fd int, configName string) string {
 		return fmt.Sprintf("load config error: %v", err)
 	}
 
-	// Initialize logging redirection
-	mainLogger.Info("Lumine mobile starting...")
+	// LoadConfig sets its configured output (normally stdout), so install the
+	// persistent mobile log writer after it has completed.
 	lumine.SetLogWriter(&LogWriter{})
+	mainLogger.Info("Lumine mobile starting...")
 
 	engine.SetCustomProxy(&LumineProxy{})
 
@@ -145,7 +146,7 @@ func StartLumine(fd int, configName string) string {
 
 	engine.Insert(&engine.Key{
 		Device:   fmt.Sprintf("fd://%d", tunFd),
-		LogLevel: "info",
+		LogLevel: "debug",
 		MTU:      1500,
 	})
 	if err = engine.StartErr(); err != nil {

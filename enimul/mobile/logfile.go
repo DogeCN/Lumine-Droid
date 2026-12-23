@@ -8,8 +8,8 @@ import (
 )
 
 const (
-	maxLogFileBytes = 1 << 20 // 1 MiB
-	keepLogFiles    = 3
+	maxLogFileBytes = 4 << 20 // 4 MiB per file
+	keepLogFiles    = 15      // 15 rotated files plus the active file: about 64 MiB total
 )
 
 var (

@@ -6,7 +6,7 @@ import com.squareup.moshi.JsonClass
 @JsonClass(generateAdapter = true)
 data class LumineConfig(
     @Json(name = "block_udp_443") val blockUdp443: Boolean? = null,
-    @Json(name = "log_level") val logLevel: String = "INFO",
+    @Json(name = "log_level") val logLevel: String = "DEBUG",
     @Json(name = "log_output") val logOutput: String? = null,
     @Json(name = "socks5_address") val socks5Address: String = "127.0.0.1:1080",
     @Json(name = "http_address") val httpAddress: String = "127.0.0.1:1225",

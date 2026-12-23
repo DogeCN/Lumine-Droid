@@ -44,7 +44,7 @@ object VpnRuntimeState {
     private val _isVpnActive = MutableStateFlow(false)
     val isVpnActive: StateFlow<Boolean> = _isVpnActive.asStateFlow()
 
-    private val _isLogCaptureEnabled = MutableStateFlow(false)
+    private val _isLogCaptureEnabled = MutableStateFlow(true)
     val isLogCaptureEnabled: StateFlow<Boolean> = _isLogCaptureEnabled.asStateFlow()
 
     private val _logSnapshot = MutableStateFlow(RuntimeLogSnapshot())

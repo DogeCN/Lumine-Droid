@@ -417,23 +417,40 @@ class ConfigRepository(private val context: Context) {
         val exportedAt = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(now)
         val fileName = "lumine-log-$stamp.txt"
         val file = File(exportDir, fileName)
+        val sessionLogFiles = File(context.filesDir, "logs").listFiles()
+            ?.filter { it.isFile && it.name.matches(Regex("lumine(?:\\.\\d+)?\\.log")) }
+            ?.sortedByDescending { it.name.removePrefix("lumine.").removeSuffix(".log").toIntOrNull() ?: 0 }
+            .orEmpty()
+        val persistedLineCount = sessionLogFiles.sumOf { logFile ->
+            logFile.useLines { lines -> lines.count().toLong() }
+        }
+        val linesToExport = if (sessionLogFiles.isEmpty()) logs.size.toLong() else persistedLineCount
 
-        val body = buildString {
-            appendLine("Lumine Log Export")
-            appendLine("Exported-At: $exportedAt")
-            appendLine("Selected-Config: $selectedConfigName")
-            appendLine("VPN-Phase: ${status.phase}")
-            appendLine("VPN-Message: ${status.message}")
-            appendLine("Log-Lines: ${logs.size}")
-            appendLine()
-            if (logs.isEmpty()) {
-                appendLine("[no logs captured]")
+        file.bufferedWriter().use { writer ->
+            writer.appendLine("Lumine Diagnostic Log Export")
+            writer.appendLine("Exported-At: $exportedAt")
+            writer.appendLine("Selected-Config: $selectedConfigName")
+            writer.appendLine("VPN-Phase: ${status.phase}")
+            writer.appendLine("VPN-Message: ${status.message}")
+            writer.appendLine("Log-Files: ${sessionLogFiles.size}")
+            writer.appendLine("Log-Lines: $linesToExport")
+            writer.appendLine("Retention: rotating session logs, approximately 64 MiB maximum")
+            writer.appendLine()
+            if (sessionLogFiles.isEmpty()) {
+                if (logs.isEmpty()) {
+                    writer.appendLine("[no logs captured]")
+                } else {
+                    logs.forEach { writer.appendLine(it) }
+                }
             } else {
-                logs.forEach { appendLine(it) }
+                sessionLogFiles.forEach { logFile ->
+                    writer.appendLine("===== ${logFile.name} =====")
+                    logFile.bufferedReader().useLines { lines ->
+                        lines.forEach { writer.appendLine(it) }
+                    }
+                }
             }
         }
-
-        file.writeText(body)
 
         val uri = FileProvider.getUriForFile(
             context,
