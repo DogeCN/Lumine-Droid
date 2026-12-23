@@ -3,11 +3,10 @@ package mobile
 import (
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 )
 
-func TestWriteSessionLogRotatesAndRetainsHistory(t *testing.T) {
+func TestWriteSessionLogAppendsAcrossReopenWithoutTruncating(t *testing.T) {
 	oldDir := getWorkingDir()
 	oldEnabled := logToFile
 	closeSessionLog()
@@ -20,23 +19,22 @@ func TestWriteSessionLogRotatesAndRetainsHistory(t *testing.T) {
 	SetWorkingDir(t.TempDir())
 	setLogFilesEnabled(true)
 
-	first := strings.Repeat("a", maxLogFileBytes)
+	path := filepath.Join(getWorkingDir(), "logs", "lumine.log")
+	first := "first session log line\n"
 	writeSessionLog([]byte(first))
-	writeSessionLog([]byte("new-session-line\n"))
+	closeSessionLog() // Simulate the app/service stopping and reopening later.
+	writeSessionLog([]byte("after restart\n"))
+	closeSessionLog()
 
-	current, err := os.ReadFile(filepath.Join(getWorkingDir(), "logs", "lumine.log"))
+	got, err := os.ReadFile(path)
 	if err != nil {
-		t.Fatalf("read current log: %v", err)
+		t.Fatalf("read persistent log: %v", err)
 	}
-	if string(current) != "new-session-line\n" {
-		t.Fatalf("current log = %q, want new session line", current)
+	want := first + "after restart\n"
+	if string(got) != want {
+		t.Fatalf("persistent log = %q, want %q", got, want)
 	}
-
-	rotated, err := os.ReadFile(filepath.Join(getWorkingDir(), "logs", "lumine.1.log"))
-	if err != nil {
-		t.Fatalf("read rotated log: %v", err)
-	}
-	if len(rotated) != len(first) || rotated[0] != 'a' || rotated[len(rotated)-1] != 'a' {
-		t.Fatalf("rotated log length/content mismatch: len=%d", len(rotated))
+	if _, err := os.Stat(filepath.Join(getWorkingDir(), "logs", "lumine.1.log")); !os.IsNotExist(err) {
+		t.Fatalf("unexpected rotated log file, stat err = %v", err)
 	}
 }

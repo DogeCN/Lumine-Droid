@@ -7,17 +7,10 @@ import (
 	"sync"
 )
 
-const (
-	maxLogFileBytes = 4 << 20 // 4 MiB per file
-	keepLogFiles    = 15      // 15 rotated files plus the active file: about 64 MiB total
-)
-
 var (
-	logFileMu   sync.Mutex
-	logFile     *os.File
-	logFilePath string
-	logFileSize int64
-	logToFile   = true
+	logFileMu sync.Mutex
+	logFile   *os.File
+	logToFile = true
 )
 
 func setLogFilesEnabled(enabled bool) {
@@ -33,8 +26,6 @@ func closeLogFileLocked() {
 	if logFile != nil {
 		_ = logFile.Close()
 		logFile = nil
-		logFilePath = ""
-		logFileSize = 0
 	}
 }
 
@@ -50,43 +41,18 @@ func ensureLogDirLocked() (string, error) {
 	return dir, nil
 }
 
-func rotateLogFileLocked(dir string) error {
-	if logFile != nil {
-		_ = logFile.Close()
-		logFile = nil
-	}
-	base := filepath.Join(dir, "lumine.log")
-	for i := keepLogFiles; i >= 1; i-- {
-		dst := filepath.Join(dir, fmt.Sprintf("lumine.%d.log", i))
-		src := filepath.Join(dir, fmt.Sprintf("lumine.%d.log", i-1))
-		if i == 1 {
-			src = base
-		}
-		if _, err := os.Stat(src); err != nil {
-			continue
-		}
-		if i == keepLogFiles {
-			_ = os.Remove(dst)
-		}
-		_ = os.Rename(src, dst)
-	}
-	logFileSize = 0
-	return openLogFileLocked(dir)
-}
-
 func openLogFileLocked(dir string) error {
 	f, err := os.OpenFile(filepath.Join(dir, "lumine.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 	if err != nil {
 		return err
 	}
 	logFile = f
-	logFilePath = filepath.Join(dir, "lumine.log")
-	if st, err := f.Stat(); err == nil {
-		logFileSize = st.Size()
-	}
 	return nil
 }
 
+// writeSessionLog appends every record to one installation-local file. There
+// is deliberately no size limit or rotation: diagnostics remain available
+// across VPN/app restarts until the user clears app data or uninstalls.
 func writeSessionLog(b []byte) {
 	logFileMu.Lock()
 	defer logFileMu.Unlock()
@@ -102,23 +68,9 @@ func writeSessionLog(b []byte) {
 			return
 		}
 	}
-	if logFileSize > 0 && logFileSize+int64(len(b)) > maxLogFileBytes {
-		dir, err := ensureLogDirLocked()
-		if err != nil {
-			return
-		}
-		if err := rotateLogFileLocked(dir); err != nil {
-			return
-		}
-	}
-	n, err := logFile.Write(b)
-	if n > 0 {
-		logFileSize += int64(n)
-	}
-	if err != nil {
+	if _, err := logFile.Write(b); err != nil {
 		_ = logFile.Close()
 		logFile = nil
-		logFileSize = 0
 	}
 }
 

@@ -275,7 +275,7 @@ private fun LogSummaryCard(
             )
             AssistChip(
                 onClick = onExport,
-                label = { Text("导出已保留的全部日志") },
+                label = { Text("导出安装以来全部日志") },
                 leadingIcon = {
                     Icon(
                         imageVector = Icons.Default.Share,

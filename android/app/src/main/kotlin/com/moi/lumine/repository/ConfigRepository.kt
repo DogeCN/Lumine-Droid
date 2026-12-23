@@ -434,7 +434,7 @@ class ConfigRepository(private val context: Context) {
             writer.appendLine("VPN-Message: ${status.message}")
             writer.appendLine("Log-Files: ${sessionLogFiles.size}")
             writer.appendLine("Log-Lines: $linesToExport")
-            writer.appendLine("Retention: rotating session logs, approximately 64 MiB maximum")
+            writer.appendLine("Persistence: append-only since this app installation; retained across app/VPN restarts")
             writer.appendLine()
             if (sessionLogFiles.isEmpty()) {
                 if (logs.isEmpty()) {

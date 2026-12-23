@@ -117,9 +117,9 @@ fun GlobalSettingsScreen(navController: NavController, viewModel: ConfigViewMode
                 val files = dir.listFiles()?.filter { it.name.startsWith("lumine") } ?: emptyList()
                 val total = files.sumOf { it.length() }
                 logFilesLine = if (files.isEmpty()) {
-                    "会话日志：未落盘（引擎运行后自动写入 filesDir/logs）"
+                    "累计诊断日志：暂时没有记录；启动后自动追加，重启后保留"
                 } else {
-                    "日志文件：${files.size} 个，共 ${formatBytesSafe(total)}（logs/lumine*.log）"
+                    "累计诊断日志：${files.size} 个，共 ${formatBytesSafe(total)}；不自动清理，卸载或清除应用数据后删除"
                 }
             }
             delay(2000L)
