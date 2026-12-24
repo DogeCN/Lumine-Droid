@@ -34,7 +34,7 @@ func TestGitHubCDNPoliciesUseDNSInsteadOfFixedHost(t *testing.T) {
 		if policy.Mode != ModeTLSRF {
 			t.Errorf("%s: mode = %s, want tls-rf", domain, policy.Mode)
 		}
-		if policy.Host != "" {
+		if policy.Host != "" && policy.Host != unsetString {
 			t.Errorf("%s: pinned host = %q; CDN must follow current DNS", domain, policy.Host)
 		}
 	}
