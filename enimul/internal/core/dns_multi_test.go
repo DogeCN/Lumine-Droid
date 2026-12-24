@@ -43,6 +43,53 @@ func TestExchangeMsgFallsBackToSingleExchange(t *testing.T) {
 	}
 }
 
+func TestExchangeMsgRacesConfiguredUpstreams(t *testing.T) {
+	slowStarted := make(chan struct{}, 1)
+	releaseSlow := make(chan struct{})
+	slowDone := make(chan struct{})
+	slow := func(req *dns.Msg) (*dns.Msg, error) {
+		slowStarted <- struct{}{}
+		<-releaseSlow
+		close(slowDone)
+		return stubExchange(dns.RcodeSuccess, nil)(req)
+	}
+	fastStarted := make(chan struct{}, 1)
+	fast := func(req *dns.Msg) (*dns.Msg, error) {
+		fastStarted <- struct{}{}
+		return stubExchange(dns.RcodeSuccess, nil)(req)
+	}
+	withDNSExchanges(t, []func(*dns.Msg) (*dns.Msg, error){slow, fast})
+	request := new(dns.Msg)
+	request.SetQuestion("race.example.", dns.TypeA)
+
+	result := make(chan error, 1)
+	go func() {
+		_, err := exchangeMsg(request)
+		result <- err
+	}()
+	for name, started := range map[string]<-chan struct{}{"slow": slowStarted, "fast": fastStarted} {
+		select {
+		case <-started:
+		case <-time.After(time.Second):
+			t.Fatalf("%s upstream was not started concurrently", name)
+		}
+	}
+	select {
+	case err := <-result:
+		if err != nil {
+			t.Fatalf("fast valid upstream failed: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("exchange waited for the stalled upstream instead of returning the first valid answer")
+	}
+	close(releaseSlow)
+	select {
+	case <-slowDone:
+	case <-time.After(time.Second):
+		t.Fatal("slow upstream did not finish after release")
+	}
+}
+
 func TestExchangeMsgRotatesToHealthyEndpoint(t *testing.T) {
 	withDNSExchanges(t, []func(*dns.Msg) (*dns.Msg, error){
 		stubExchange(0, errors.New("down")),

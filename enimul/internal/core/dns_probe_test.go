@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -18,18 +19,17 @@ func TestProbeDNSUpstreamPerformsExampleAQuery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	gotQuestion := make(chan dns.Question, 1)
+	gotRequest := make(chan *dns.Msg, 1)
 	server := &dns.Server{
 		PacketConn: packetConn,
 		Handler: dns.HandlerFunc(func(w dns.ResponseWriter, req *dns.Msg) {
-			if len(req.Question) == 1 {
-				gotQuestion <- req.Question[0]
-			}
+			gotRequest <- req.Copy()
 			resp := new(dns.Msg)
 			resp.SetReply(req)
+			resp.AuthenticatedData = true
 			resp.Answer = []dns.RR{&dns.A{
 				Hdr: dns.RR_Header{Name: "example.com.", Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: 30},
-				A:   net.ParseIP("192.0.2.80").To4(),
+				A:   net.ParseIP("93.184.216.34").To4(),
 			}}
 			_ = w.WriteMsg(resp)
 		}),
@@ -45,12 +45,80 @@ func TestProbeDNSUpstreamPerformsExampleAQuery(t *testing.T) {
 		t.Fatalf("unexpected probe RTT: %s", rtt)
 	}
 	select {
-	case question := <-gotQuestion:
-		if question.Name != "example.com." || question.Qtype != dns.TypeA || question.Qclass != dns.ClassINET {
-			t.Fatalf("unexpected probe question: %#v", question)
+	case request := <-gotRequest:
+		if len(request.Question) != 1 || request.Question[0].Name != "example.com." || request.Question[0].Qtype != dns.TypeA || request.Question[0].Qclass != dns.ClassINET {
+			t.Fatalf("unexpected probe question: %#v", request.Question)
+		}
+		if !request.AuthenticatedData {
+			t.Fatal("probe must request DNSSEC-authenticated data")
+		}
+		opt := request.IsEdns0()
+		if opt == nil || !opt.Do() {
+			t.Fatal("probe must set the DNSSEC OK (DO) bit")
 		}
 	case <-time.After(time.Second):
 		t.Fatal("resolver did not receive the example.com A question")
+	}
+}
+
+func TestDoHBootstrapPinsDialIPButKeepsURLHostname(t *testing.T) {
+	serverName := make(chan string, 1)
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		serverName <- r.TLS.ServerName
+		wire, err := base64.RawURLEncoding.DecodeString(r.URL.Query().Get("dns"))
+		if err != nil {
+			t.Errorf("decode request: %v", err)
+			return
+		}
+		request := new(dns.Msg)
+		if err := request.Unpack(wire); err != nil {
+			t.Errorf("unpack request: %v", err)
+			return
+		}
+		response := new(dns.Msg)
+		response.SetReply(request)
+		payload, err := response.Pack()
+		if err != nil {
+			t.Errorf("pack response: %v", err)
+			return
+		}
+		w.Header().Set("Content-Type", "application/dns-message")
+		_, _ = w.Write(payload)
+	}))
+	defer server.Close()
+
+	_, port, err := net.SplitHostPort(strings.TrimPrefix(server.URL, "https://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	upstream := DNSUpstream{
+		Type:        "https",
+		Addr:        "https://resolver.example:" + port + "/dns-query",
+		BootstrapIP: "127.0.0.1",
+	}
+	upstreams, err := normalizeDNSUpstreams(DNSConfig{Upstreams: []DNSUpstream{upstream}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	exchange, _, client, err := buildDNSUpstreamExchangeWithMode(upstreams[0], DNSConfig{}, time.Second, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.CloseIdleConnections()
+	client.Transport.(*http.Transport).TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
+
+	request := new(dns.Msg)
+	request.SetQuestion("example.com.", dns.TypeA)
+	if _, err := exchange(request); err != nil {
+		t.Fatalf("DoH exchange through bootstrap IP: %v", err)
+	}
+	select {
+	case got := <-serverName:
+		if got != "resolver.example" {
+			t.Fatalf("TLS SNI = %q, want URL hostname resolver.example", got)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("DoH request did not reach the bootstrap IP")
 	}
 }
 
@@ -77,7 +145,8 @@ func TestDoHProbeBeforeEngineInitialization(t *testing.T) {
 		}
 		resp := new(dns.Msg)
 		resp.SetReply(req)
-		resp.Answer = []dns.RR{&dns.A{Hdr: dns.RR_Header{Name: "example.com.", Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: 30}, A: net.IPv4(192, 0, 2, 80)}}
+		resp.Answer = []dns.RR{&dns.A{Hdr: dns.RR_Header{Name: "example.com.", Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: 30}, A: net.IPv4(93, 184, 216, 34)}}
+		resp.AuthenticatedData = true
 		payload, err := resp.Pack()
 		if err != nil {
 			t.Errorf("pack response: %v", err)

@@ -16,6 +16,7 @@ const nat64PrefixUnderTest = "2001:67c:2960:6464::"
 
 type rawDefaultConfig struct {
 	BlockUDP443    bool              `json:"block_udp_443"`
+	DNS            DNSConfig         `json:"dns"`
 	DefaultPolicy  Policy            `json:"default_policy"`
 	DomainPolicies map[string]Policy `json:"domain_policies"`
 }

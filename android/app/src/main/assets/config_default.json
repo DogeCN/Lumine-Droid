@@ -4,7 +4,24 @@
   "http_address": "127.0.0.1:1225",
   "dns": {
     "type": "https",
-    "addr": "https://xwfpeb16ii.cloudflare-gateway.com/dns-query",
+    "addr": "https://dns.google/dns-query",
+    "upstreams": [
+      {
+        "type": "https",
+        "addr": "https://dns.google/dns-query",
+        "bootstrap_ip": "8.8.8.8"
+      },
+      {
+        "type": "https",
+        "addr": "https://cloudflare-dns.com/dns-query",
+        "bootstrap_ip": "1.1.1.1"
+      },
+      {
+        "type": "https",
+        "addr": "https://dns.quad9.net/dns-query",
+        "bootstrap_ip": "9.9.9.9"
+      }
+    ],
     "client_timeout": "5s",
     "wait_timeout": "400ms",
     "min_rtt": "",
@@ -82,6 +99,10 @@
     },
     "*.ads.nicovideo.jp;ads.nicovideo.jp;browser.events.data.msn.cn;collector.github.com;imp.pixiv.net;nav-edge.smartscreen.microsoft.com": {
       "mode": "block"
+    },
+    "mtalk.google.com": {
+      "mode": "direct",
+      "dns_mode": "prefer_ipv4"
     },
     "*.ai.dev;*.android.com;*.blogblog.com;*.blogger.com;*.blogspot.com;*.chrome.com;*.chromium.org;*.ggpht.com;*.gmail.com;*.golang.org;*.goo.gl;*.google;*.google.com;*.google.com.hk;*.google.dev;*.googleapis.com;*.googlesource.com;*.googleusercontent.com;*.gstatic.com;*.gvt1.com;*.translate.goog;*.withgoogle.com;*.youtu.be;*.youtube-nocookie.com;*.youtube.com;*.ytimg.com;ai.dev;android.com": {
       "host": "8.137.102.117",

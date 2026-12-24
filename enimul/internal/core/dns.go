@@ -52,8 +52,9 @@ var (
 var runtimeStateMu sync.RWMutex
 
 type DNSUpstream struct {
-	Type string `json:"type"`
-	Addr string `json:"addr"`
+	Type       string `json:"type"`
+	Addr       string `json:"addr"`
+	BootstrapIP string `json:"bootstrap_ip,omitempty"`
 }
 
 type DNSConfig struct {
@@ -86,7 +87,7 @@ func exchangeUpstream(req *dns.Msg) (*dns.Msg, error) {
 	return single(req)
 }
 
-func exchangeMsg(req *dns.Msg) (resp *dns.Msg, err error) {
+func exchangeMsg(req *dns.Msg) (*dns.Msg, error) {
 	runtimeStateMu.RLock()
 	exchanges, single := dnsExchanges, dnsExchange
 	runtimeStateMu.RUnlock()
@@ -96,22 +97,51 @@ func exchangeMsg(req *dns.Msg) (resp *dns.Msg, err error) {
 		}
 		return single(req)
 	}
+
+	// Race all configured resolvers: one stalled or unreachable endpoint must
+	// not hold up every lookup. Configured production nodes use authenticated
+	// encrypted transports; each provider sees the query, and the first valid
+	// DNS response wins.
 	start := int(dnsExchangeIdx.Load()) % len(exchanges)
+	type result struct {
+		index int
+		resp  *dns.Msg
+		err   error
+	}
+	results := make(chan result, len(exchanges))
+	for offset := range exchanges {
+		index := (start + offset) % len(exchanges)
+		exchange := exchanges[index]
+		query := req.Copy()
+		go func() {
+			response, err := exchange(query)
+			if err == nil && response == nil {
+				err = E.New("DNS upstream returned an empty response")
+			}
+			if err == nil && (response.Rcode == dns.RcodeServerFailure || response.Rcode == dns.RcodeRefused) {
+				err = E.New("DNS upstream returned rcode: " + dns.RcodeToString[response.Rcode])
+			}
+			if err == nil && response.Id != req.Id {
+				err = E.New("DNS upstream returned a mismatched transaction ID")
+			}
+			if err == nil && len(response.Question) != len(req.Question) {
+				err = E.New("DNS upstream returned a mismatched question")
+			}
+			if err == nil && len(req.Question) > 0 && response.Question[0] != req.Question[0] {
+				err = E.New("DNS upstream returned a mismatched question")
+			}
+			results <- result{index: index, resp: response, err: err}
+		}()
+	}
+
 	var lastErr error
-	for i := 0; i < len(exchanges); i++ {
-		idx := (start + i) % len(exchanges)
-		resp, err = exchanges[idx](req.Copy())
-		if err == nil && resp == nil {
-			err = E.New("DNS upstream returned an empty response")
+	for range exchanges {
+		result := <-results
+		if result.err == nil {
+			dnsExchangeIdx.Store(int64(result.index))
+			return result.resp, nil
 		}
-		if err == nil && (resp.Rcode == dns.RcodeServerFailure || resp.Rcode == dns.RcodeRefused) {
-			err = E.New("DNS upstream returned rcode: " + dns.RcodeToString[resp.Rcode])
-		}
-		if err == nil {
-			dnsExchangeIdx.Store(int64(idx))
-			return resp, nil
-		}
-		lastErr = err
+		lastErr = result.err
 	}
 	dnsExchangeIdx.Store(0)
 	return nil, lastErr
@@ -286,6 +316,17 @@ func normalizeDNSUpstreams(c DNSConfig) ([]DNSUpstream, error) {
 		if upstreams[i].Addr == "" {
 			return nil, E.New(fmt.Sprintf("dns.upstreams[%d].addr cannot be empty", i))
 		}
+		upstreams[i].BootstrapIP = strings.TrimSpace(upstreams[i].BootstrapIP)
+		if upstreams[i].BootstrapIP != "" {
+			if upstreams[i].Type != "https" {
+				return nil, E.New(fmt.Sprintf("dns.upstreams[%d].bootstrap_ip is supported only for HTTPS/DoH", i))
+			}
+			ip, parseErr := netip.ParseAddr(upstreams[i].BootstrapIP)
+			if parseErr != nil {
+				return nil, E.WithStr(fmt.Sprintf("invalid dns.upstreams[%d].bootstrap_ip", i), parseErr)
+			}
+			upstreams[i].BootstrapIP = ip.String()
+		}
 	}
 	return upstreams, nil
 }
@@ -366,9 +407,35 @@ func buildDNSUpstreamExchangeWithMode(upstream DNSUpstream, c DNSConfig, timeout
 			return nil, nil, nil, E.New("invalid DoH URL")
 		}
 		transport := http.DefaultTransport.(*http.Transport).Clone()
-		if standalone {
+		if c.DoHSocks5Addr != "" {
+			dialer, err := proxy.SOCKS5("tcp", c.DoHSocks5Addr, nil, proxy.Direct)
+			if err != nil {
+				return nil, nil, nil, E.WithStr("create DoH SOCKS5 dialer", err)
+			}
+			bootstrapIP := upstream.BootstrapIP
+			transport.DialContext = func(_ context.Context, network, target string) (net.Conn, error) {
+				if bootstrapIP != "" {
+					_, port, err := net.SplitHostPort(target)
+					if err != nil {
+						return nil, E.WithStr("parse DoH endpoint", err)
+					}
+					target = net.JoinHostPort(bootstrapIP, port)
+				}
+				return dialer.Dial(network, target)
+			}
+		} else if upstream.BootstrapIP != "" {
+			bootstrapIP := upstream.BootstrapIP
+			dialer := &net.Dialer{Timeout: timeout}
+			transport.DialContext = func(ctx context.Context, network, endpoint string) (net.Conn, error) {
+				_, port, err := net.SplitHostPort(endpoint)
+				if err != nil {
+					return nil, E.WithStr("parse DoH endpoint", err)
+				}
+				return dialer.DialContext(ctx, network, net.JoinHostPort(bootstrapIP, port))
+			}
+		} else if standalone {
 			transport.DialContext = (&net.Dialer{Timeout: timeout}).DialContext
-		} else if c.DoHSocks5Addr == "" {
+		} else {
 			endpointURL := addr
 			transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
 				dial, err := genDoHDialFuncFor(endpointURL)
@@ -376,14 +443,6 @@ func buildDNSUpstreamExchangeWithMode(upstream DNSUpstream, c DNSConfig, timeout
 					return nil, E.WithStr("generate DoH dial function", err)
 				}
 				return dial(ctx, network, address)
-			}
-		} else {
-			dialer, err := proxy.SOCKS5("tcp", c.DoHSocks5Addr, nil, proxy.Direct)
-			if err != nil {
-				return nil, nil, nil, E.WithStr("create DoH SOCKS5 dialer", err)
-			}
-			transport.DialContext = func(_ context.Context, network, target string) (net.Conn, error) {
-				return dialer.Dial(network, target)
 			}
 		}
 		hc := &http.Client{Transport: transport, Timeout: timeout}
@@ -441,37 +500,69 @@ func isValidHTTPSURL(s string) bool {
 	return err == nil && u.Scheme == "https" && u.Host != ""
 }
 
-// ProbeDNSUpstream performs an actual protocol-level A lookup against one DNS node.
+type DNSProbeResult struct {
+	RTT               time.Duration
+	Answers           []string
+	DNSSECValidated   bool
+}
+
+// ProbeDNSUpstream performs a real DNSSEC-authenticated A lookup against one
+// node. example.com is a stable signed test domain; unexpected answers are
+// rejected instead of being reported as a healthy resolver.
 func ProbeDNSUpstream(upstream DNSUpstream) (time.Duration, error) {
+	result, err := ProbeDNSUpstreamDetailed(upstream)
+	return result.RTT, err
+}
+
+func ProbeDNSUpstreamDetailed(upstream DNSUpstream) (DNSProbeResult, error) {
 	upstreams, err := normalizeDNSUpstreams(DNSConfig{Upstreams: []DNSUpstream{upstream}})
 	if err != nil {
-		return 0, err
+		return DNSProbeResult{}, err
 	}
 	timeout := 5 * time.Second
 	exchange, _, httpClient, err := buildDNSUpstreamExchangeWithMode(upstreams[0], DNSConfig{UDPSize: 1232}, timeout, true)
 	if err != nil {
-		return 0, err
+		return DNSProbeResult{}, err
 	}
 	if httpClient != nil {
 		defer httpClient.CloseIdleConnections()
 	}
 	request := new(dns.Msg)
 	request.SetQuestion("example.com.", dns.TypeA)
+	request.AuthenticatedData = true
+	request.SetEdns0(1232, true)
 	started := time.Now()
 	response, err := exchange(request)
 	if err != nil {
-		return 0, err
+		return DNSProbeResult{}, err
 	}
 	if response == nil {
-		return 0, E.New("DNS probe returned an empty response")
+		return DNSProbeResult{}, E.New("DNS probe returned an empty response")
+	}
+	if response.Id != request.Id || len(response.Question) != 1 || response.Question[0] != request.Question[0] {
+		return DNSProbeResult{}, E.New("DNS probe returned a mismatched response")
 	}
 	if response.Rcode != dns.RcodeSuccess {
-		return 0, E.New("DNS probe returned rcode: " + dns.RcodeToString[response.Rcode])
+		return DNSProbeResult{}, E.New("DNS probe returned rcode: " + dns.RcodeToString[response.Rcode])
 	}
-	if pickFirstARecord(response.Answer) == nil {
-		return 0, E.New("DNS probe returned no A answer")
+	if !response.AuthenticatedData {
+		return DNSProbeResult{}, E.New("DNS probe answer is not DNSSEC-authenticated")
 	}
-	return time.Since(started), nil
+
+	var answers []string
+	for _, record := range response.Answer {
+		if answer, ok := record.(*dns.A); ok && strings.EqualFold(answer.Hdr.Name, "example.com.") {
+			answers = append(answers, answer.A.String())
+		}
+	}
+	if len(answers) != 1 || answers[0] != "93.184.216.34" {
+		return DNSProbeResult{}, E.New("DNS probe returned an unexpected example.com A answer: " + strings.Join(answers, ","))
+	}
+	return DNSProbeResult{
+		RTT:             time.Since(started),
+		Answers:         answers,
+		DNSSECValidated: true,
+	}, nil
 }
 
 type DNSMode uint8

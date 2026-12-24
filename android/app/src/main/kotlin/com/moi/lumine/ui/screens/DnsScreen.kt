@@ -56,8 +56,10 @@ import com.moi.lumine.ui.components.SectionHeader
 import mobile.Mobile
 import org.json.JSONObject
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -96,18 +98,25 @@ fun DnsScreen(navController: NavController, viewModel: ConfigViewModel) {
     fun testAll(list: List<DnsUpstream>) {
         testing = true
         scope.launch {
-            val out = mutableMapOf<Int, String>()
-            for ((i, upstream) in list.withIndex()) {
-                out[i] = withContext(Dispatchers.IO) {
-                    runCatching {
-                        val result = JSONObject(Mobile.testDNSUpstream(upstream.type, upstream.addr))
-                        if (result.optBoolean("ok")) {
-                            "DNS 查询成功 · ${result.optLong("rtt_ms")}ms"
-                        } else {
-                            "失败：${result.optString("error", "无响应")}".take(180)
-                        }
-                    }.getOrElse { "失败：${it.message ?: "探测错误"}".take(180) }
-                }
+            val out = coroutineScope {
+                list.mapIndexed { i, upstream ->
+                    async(Dispatchers.IO) {
+                        i to runCatching {
+                            val result = JSONObject(Mobile.testDNSUpstreamWithBootstrap(
+                                upstream.type,
+                                upstream.addr,
+                                upstream.bootstrapIp.orEmpty()
+                            ))
+                            if (result.optBoolean("ok")) {
+                                val answers = result.optJSONArray("answers")
+                                val answerText = if (answers == null || answers.length() == 0) "" else " · A=${answers.optString(0)}"
+                                "DNSSEC 验证通过$answerText · ${result.optLong("rtt_ms")}ms"
+                            } else {
+                                "失败：${result.optString("error", "无响应")}".take(180)
+                            }
+                        }.getOrElse { "失败：${it.message ?: "探测错误"}".take(180) }
+                    }
+                }.awaitAll().toMap()
             }
             if (nodes == list) results = out
             testing = false
@@ -133,12 +142,12 @@ fun DnsScreen(navController: NavController, viewModel: ConfigViewModel) {
         ) {
             item {
                 Text(
-                    text = "每个节点可独立选择传输类型。主节点失败或超时后会按顺序切换备用节点。测速使用独立直连，不应用代理规则。",
+                    text = "运行时并发向所有节点发起加密 DNS 查询，首个成功且问题匹配的响应返回；每个节点都会看到查询域名。测速会并发直连各节点，并要求 example.com 的 DNSSEC 验证和固定 A 记录通过。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            item { SectionHeader(text = "DNS 节点（协议 · 地址）") }
+            item { SectionHeader(text = "DNS 节点（协议 · 地址 · 引导 IP）") }
             if (nodes.isEmpty()) {
                 item {
                     Text("暂无 DNS 节点", style = MaterialTheme.typography.bodyMedium,
@@ -175,6 +184,10 @@ fun DnsScreen(navController: NavController, viewModel: ConfigViewModel) {
                             color = MaterialTheme.colorScheme.onSurface,
                             maxLines = 1
                         )
+                        nodes[i].bootstrapIp?.takeIf(String::isNotBlank)?.let { ip ->
+                            Text("DoH 引导 IP · $ip", style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                        }
                         val st = results[i]
                         if (st != null) {
                             Text(st, style = MaterialTheme.typography.bodySmall,
@@ -298,6 +311,7 @@ private fun NodeDialog(
 ) {
     var value by remember { mutableStateOf(initial.addr) }
     var type by remember { mutableStateOf(initial.type) }
+    var bootstrapIp by remember { mutableStateOf(initial.bootstrapIp.orEmpty()) }
     var typeMenuExpanded by remember { mutableStateOf(false) }
     val typeOptions = listOf(
         "https" to "DoH (HTTPS)",
@@ -345,8 +359,18 @@ private fun NodeDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
+                if (type == "https") {
+                    OutlinedTextField(
+                        value = bootstrapIp,
+                        onValueChange = { bootstrapIp = it },
+                        label = { Text("可选 DoH 引导 IP（IPv4/IPv6）") },
+                        placeholder = { Text("例如 8.8.8.8 或 2001:4860:4860::8888") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
                 Text(
-                    text = "HTTPS 填完整 URL；TLS/QUIC 默认端口 853；UDP/TCP 需填 IP:端口。",
+                    text = "HTTPS 填完整 URL；可选引导 IP 仅替换 TCP 连接目标，TLS 主机名仍按 URL 验证；TLS/QUIC 默认端口 853；UDP/TCP 需填 IP:端口。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 6.dp)
@@ -367,6 +391,7 @@ private fun NodeDialog(
                             .clickable {
                                 type = preset.upstream.type
                                 value = preset.upstream.addr
+                                bootstrapIp = preset.upstream.bootstrapIp.orEmpty()
                             }
                             .padding(vertical = 3.dp)
                     )
@@ -375,7 +400,9 @@ private fun NodeDialog(
         },
         confirmButton = {
             TextButton(
-                onClick = { onConfirm(DnsUpstream(type, value.trim())) },
+                onClick = {
+                    onConfirm(DnsUpstream(type, value.trim(), bootstrapIp.trim().takeIf { type == "https" && it.isNotEmpty() }))
+                },
                 enabled = value.isNotBlank()
             ) { Text("保存") }
         },
@@ -386,6 +413,9 @@ private fun NodeDialog(
 private data class DnsPreset(val label: String, val upstream: DnsUpstream)
 
 private val DNS_PRESETS = listOf(
+    DnsPreset("Google Public DNS (DoH)", DnsUpstream("https", "https://dns.google/dns-query", "8.8.8.8")),
+    DnsPreset("Cloudflare (DoH)", DnsUpstream("https", "https://cloudflare-dns.com/dns-query", "1.1.1.1")),
+    DnsPreset("Quad9 (DoH)", DnsUpstream("https", "https://dns.quad9.net/dns-query", "9.9.9.9")),
     DnsPreset("Cloudflare Gateway (DoH)", DnsUpstream("https", "https://xwfpeb16ii.cloudflare-gateway.com/dns-query")),
     DnsPreset("IIJ (DoH)", DnsUpstream("https", "https://public.dns.iij.jp/dns-query")),
     DnsPreset("IIJ (DoT)", DnsUpstream("tls", "public.dns.iij.jp:853"))

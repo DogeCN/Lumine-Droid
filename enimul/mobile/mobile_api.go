@@ -205,19 +205,33 @@ func GetStats() string {
 	return lumine.SnapshotStats().JSON()
 }
 
-// TestDNSUpstream runs a real example.com A query using the selected transport.
+// TestDNSUpstream queries a signed known-answer domain using the selected transport.
 func TestDNSUpstream(upstreamType, addr string) string {
+	return TestDNSUpstreamWithBootstrap(upstreamType, addr, "")
+}
+
+// TestDNSUpstreamWithBootstrap additionally pins DoH dialing to a bootstrap IP
+// without changing the endpoint hostname used for TLS verification.
+func TestDNSUpstreamWithBootstrap(upstreamType, addr, bootstrapIP string) string {
 	result := struct {
-		OK    bool   `json:"ok"`
-		RTTMS int64  `json:"rtt_ms"`
-		Error string `json:"error,omitempty"`
+		OK              bool     `json:"ok"`
+		RTTMS           int64    `json:"rtt_ms"`
+		Answers         []string `json:"answers,omitempty"`
+		DNSSECValidated bool     `json:"dnssec_validated"`
+		Error           string   `json:"error,omitempty"`
 	}{}
-	rtt, err := lumine.ProbeDNSUpstream(lumine.DNSUpstream{Type: upstreamType, Addr: addr})
+	probe, err := lumine.ProbeDNSUpstreamDetailed(lumine.DNSUpstream{
+		Type:        upstreamType,
+		Addr:        addr,
+		BootstrapIP: bootstrapIP,
+	})
 	if err != nil {
 		result.Error = err.Error()
 	} else {
 		result.OK = true
-		result.RTTMS = rtt.Milliseconds()
+		result.RTTMS = probe.RTT.Milliseconds()
+		result.Answers = probe.Answers
+		result.DNSSECValidated = probe.DNSSECValidated
 	}
 	data, marshalErr := json.Marshal(result)
 	if marshalErr != nil {

@@ -60,7 +60,8 @@ data class IPPool(
 @JsonClass(generateAdapter = true)
 data class DnsUpstream(
     @Json(name = "type") val type: String,
-    @Json(name = "addr") val addr: String
+    @Json(name = "addr") val addr: String,
+    @Json(name = "bootstrap_ip") val bootstrapIp: String? = null
 )
 
 @JsonClass(generateAdapter = true)

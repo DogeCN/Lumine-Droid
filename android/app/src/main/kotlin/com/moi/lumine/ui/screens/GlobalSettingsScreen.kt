@@ -75,7 +75,7 @@ fun GlobalSettingsScreen(navController: NavController, viewModel: ConfigViewMode
     val networkStatus by NetworkMonitor.status.collectAsState()
 
     var dnsUpstreamsText by remember {
-        mutableStateOf(config.dns.effectiveUpstreams().joinToString("\n") { "${it.type}|${it.addr}" })
+        mutableStateOf(config.dns.effectiveUpstreams().joinToString("\n") { "${it.type}|${it.addr}|${it.bootstrapIp.orEmpty()}" })
     }
     var logLevel by remember { mutableStateOf(config.logLevel) }
     var defaultMode by remember { mutableStateOf(config.defaultPolicy.mode ?: "tls-rf") }
@@ -87,7 +87,7 @@ fun GlobalSettingsScreen(navController: NavController, viewModel: ConfigViewMode
     val context = LocalContext.current
 
     LaunchedEffect(config.dns, config.logLevel, config.defaultPolicy.mode) {
-        dnsUpstreamsText = config.dns.effectiveUpstreams().joinToString("\n") { "${it.type}|${it.addr}" }
+        dnsUpstreamsText = config.dns.effectiveUpstreams().joinToString("\n") { "${it.type}|${it.addr}|${it.bootstrapIp.orEmpty()}" }
         logLevel = config.logLevel
         defaultMode = config.defaultPolicy.mode ?: "tls-rf"
     }
@@ -151,12 +151,9 @@ fun GlobalSettingsScreen(navController: NavController, viewModel: ConfigViewMode
                     IconButton(onClick = {
                         val parsedUpstreams = dnsUpstreamsText.lineSequence()
                             .mapNotNull { line ->
-                                val separator = line.indexOf('|')
-                                if (separator <= 0) null else {
-                                    val type = line.substring(0, separator).trim()
-                                    val addr = line.substring(separator + 1).trim()
-                                    if (type.isBlank() || addr.isBlank()) null else DnsUpstream(type, addr)
-                                }
+                                val fields = line.split('|', limit = 3).map(String::trim)
+                                if (fields.size < 2 || fields[0].isBlank() || fields[1].isBlank()) null
+                                else DnsUpstream(fields[0], fields[1], fields.getOrNull(2)?.takeIf(String::isNotBlank))
                             }
                             .toList()
                         val updatedConfig = config.copy(
@@ -198,11 +195,11 @@ fun GlobalSettingsScreen(navController: NavController, viewModel: ConfigViewMode
             OutlinedTextField(
                 value = dnsUpstreamsText,
                 onValueChange = { dnsUpstreamsText = it },
-                label = { Text("DNS 上游节点（每行 type|addr）") },
+                label = { Text("DNS 上游节点（每行 type|addr|bootstrap_ip）") },
                 modifier = Modifier.fillMaxWidth(),
                 minLines = 3,
                 supportingText = {
-                    Text("首行为主节点，后续为备用。type 支持 https、quic、tls、tcp、udp；例：tls|public.dns.iij.jp:853")
+                    Text("每行 type|addr|bootstrap_ip；第三项可空，DoH 可固定引导 IPv6 地址，例如 https|https://dns.google/dns-query|2001:4860:4860::8888。运行时并发询问节点，首个有效答复返回。")
                 }
             )
 
