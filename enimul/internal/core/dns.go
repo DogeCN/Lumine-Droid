@@ -501,14 +501,14 @@ func isValidHTTPSURL(s string) bool {
 }
 
 type DNSProbeResult struct {
-	RTT               time.Duration
-	Answers           []string
-	DNSSECValidated   bool
+	RTT      time.Duration
+	Answers  []string
+	DNSSECAD bool
 }
 
-// ProbeDNSUpstream performs a real DNSSEC-authenticated A lookup against one
-// node. example.com is a stable signed test domain; unexpected answers are
-// rejected instead of being reported as a healthy resolver.
+// ProbeDNSUpstream performs one real example.com A lookup against one node.
+// The returned AD bit is reported as a resolver signal, not required for a
+// successful transport check: some otherwise healthy resolvers omit it.
 func ProbeDNSUpstream(upstream DNSUpstream) (time.Duration, error) {
 	result, err := ProbeDNSUpstreamDetailed(upstream)
 	return result.RTT, err
@@ -545,23 +545,19 @@ func ProbeDNSUpstreamDetailed(upstream DNSUpstream) (DNSProbeResult, error) {
 	if response.Rcode != dns.RcodeSuccess {
 		return DNSProbeResult{}, E.New("DNS probe returned rcode: " + dns.RcodeToString[response.Rcode])
 	}
-	if !response.AuthenticatedData {
-		return DNSProbeResult{}, E.New("DNS probe answer is not DNSSEC-authenticated")
-	}
-
 	var answers []string
 	for _, record := range response.Answer {
 		if answer, ok := record.(*dns.A); ok && strings.EqualFold(answer.Hdr.Name, "example.com.") {
 			answers = append(answers, answer.A.String())
 		}
 	}
-	if len(answers) != 1 || answers[0] != "93.184.216.34" {
-		return DNSProbeResult{}, E.New("DNS probe returned an unexpected example.com A answer: " + strings.Join(answers, ","))
+	if len(answers) == 0 {
+		return DNSProbeResult{}, E.New("DNS probe returned no example.com A answer")
 	}
 	return DNSProbeResult{
-		RTT:             time.Since(started),
-		Answers:         answers,
-		DNSSECValidated: true,
+		RTT:      time.Since(started),
+		Answers:  answers,
+		DNSSECAD: response.AuthenticatedData,
 	}, nil
 }
 

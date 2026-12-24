@@ -217,7 +217,7 @@ func TestDNSUpstreamWithBootstrap(upstreamType, addr, bootstrapIP string) string
 		OK              bool     `json:"ok"`
 		RTTMS           int64    `json:"rtt_ms"`
 		Answers         []string `json:"answers,omitempty"`
-		DNSSECValidated bool     `json:"dnssec_validated"`
+		DNSSECAD        bool     `json:"dnssec_ad"`
 		Error           string   `json:"error,omitempty"`
 	}{}
 	probe, err := lumine.ProbeDNSUpstreamDetailed(lumine.DNSUpstream{
@@ -231,7 +231,7 @@ func TestDNSUpstreamWithBootstrap(upstreamType, addr, bootstrapIP string) string
 		result.OK = true
 		result.RTTMS = probe.RTT.Milliseconds()
 		result.Answers = probe.Answers
-		result.DNSSECValidated = probe.DNSSECValidated
+		result.DNSSECAD = probe.DNSSECAD
 	}
 	data, marshalErr := json.Marshal(result)
 	if marshalErr != nil {

@@ -26,7 +26,7 @@ func TestProbeDNSUpstreamPerformsExampleAQuery(t *testing.T) {
 			gotRequest <- req.Copy()
 			resp := new(dns.Msg)
 			resp.SetReply(req)
-			resp.AuthenticatedData = true
+			resp.AuthenticatedData = false
 			resp.Answer = []dns.RR{&dns.A{
 				Hdr: dns.RR_Header{Name: "example.com.", Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: 30},
 				A:   net.ParseIP("93.184.216.34").To4(),
@@ -37,12 +37,18 @@ func TestProbeDNSUpstreamPerformsExampleAQuery(t *testing.T) {
 	go func() { _ = server.ActivateAndServe() }()
 	defer server.Shutdown()
 
-	rtt, err := ProbeDNSUpstream(DNSUpstream{Type: "udp", Addr: packetConn.LocalAddr().String()})
+	probe, err := ProbeDNSUpstreamDetailed(DNSUpstream{Type: "udp", Addr: packetConn.LocalAddr().String()})
 	if err != nil {
 		t.Fatalf("DNS probe failed: %v", err)
 	}
-	if rtt < 0 || rtt > 5*time.Second {
-		t.Fatalf("unexpected probe RTT: %s", rtt)
+	if probe.DNSSECAD {
+		t.Fatal("probe should report the missing upstream AD marker instead of claiming local DNSSEC validation")
+	}
+	if len(probe.Answers) != 1 || probe.Answers[0] != "93.184.216.34" {
+		t.Fatalf("unexpected probe answers: %v", probe.Answers)
+	}
+	if probe.RTT < 0 || probe.RTT > 5*time.Second {
+		t.Fatalf("unexpected probe RTT: %s", probe.RTT)
 	}
 	select {
 	case request := <-gotRequest:

@@ -4,22 +4,15 @@
   "http_address": "127.0.0.1:1225",
   "dns": {
     "type": "https",
-    "addr": "https://dns.google/dns-query",
+    "addr": "https://xwfpeb16ii.cloudflare-gateway.com/dns-query",
     "upstreams": [
       {
         "type": "https",
-        "addr": "https://dns.google/dns-query",
-        "bootstrap_ip": "8.8.8.8"
+        "addr": "https://xwfpeb16ii.cloudflare-gateway.com/dns-query"
       },
       {
         "type": "https",
-        "addr": "https://cloudflare-dns.com/dns-query",
-        "bootstrap_ip": "1.1.1.1"
-      },
-      {
-        "type": "https",
-        "addr": "https://dns.quad9.net/dns-query",
-        "bootstrap_ip": "9.9.9.9"
+        "addr": "https://[2001:4860:4860::64]/dns-query"
       }
     ],
     "client_timeout": "5s",

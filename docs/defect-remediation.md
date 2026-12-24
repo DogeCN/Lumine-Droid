@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | P0 | Android 配置模型缺少 Go `Policy.port`，模型往返丢失字段；其他未知字段也会丢失 | **部分修复**：补 `port`；临时改为遇未知字段拒绝读取、导入、订阅或覆盖，保护原文件。代价是不能在 Android 中编辑含未知字段的配置；仍需设计真正无损的跨版本读写，并覆盖导入、订阅、保存、导出及禁用规则。 |
 | P0 | 配置操作并发、固定临时文件、保存异常不反馈；偏好设置和文件无事务 | **部分缓解**：同进程配置写入加锁，使用 `AtomicFile`，保存失败向界面反馈，普通写入失败时回滚禁用规则偏好，避免旧加载结果覆盖新选择。仍需按操作顺序串行化所有编辑/订阅及解决旧快照覆盖；跨两种存储在进程崩溃时仍非事务，需重新设计并做故障注入。 |
-| P1 | DoH 测速复用依赖核心初始化的拨号路径，可能导致 Go panic | **已修改，待设备验证**：独立测速拨号和 Go 测试；不改变普通 DNS 拨号。 |
+| P1 | DoH 测速复用依赖核心初始化的拨号路径，可能导致 Go panic；境外 DoH 节点在大陆可能不可达 | **已调整默认与测速**：保留原 Cloudflare Gateway，增加用户实测可用的 Google DNS64 IPv6 节点；测速直连、允许不带 AD 的递归上游通过，并显示答案和 AD 标志。其他境外 IPv6 节点只作候选，不宣称已绕过 GFW；对应 commit 的 CI 与用户网络实测分别验证。 |
 | P1 | 划掉任务时主动停止 VPN；重启闹钟时钟基准错误 | **已修改，待设备验证**：移除主动停止，重启调度改为匹配 elapsedRealtime 的非精确唤醒闹钟。系统可能延迟调度或限制后台启动。 |
 | P1 | 默认 Google 通配规则将推送域名指向固定地址，日志显示 5228 超时 | **已加入默认配置修复，待新版与真机验证**：为 `mtalk.google.com` 增加更具体的 `direct` / `prefer_ipv4` 策略，避免继承固定 `8.137.102.117`、302 与 TLS 1.3 限制；地址由 DNS 获取。还需使用 MicroG + Firebase 测试 token 验证主动推送端到端送达。 |
 | P1 | GitHub 图片 / Release 附件被固定到 `13.143.65.4` | **已按真机日志修复，待新版验证**：用户日志显示头像、camo 与 release-assets 域名反复连接 `13.143.65.4:443` 被拒绝，而 DNS 返回 GitHub CDN 地址 `185.199.108–111.133`。移除这组固定 host，保留 `tls-rf`，由当前 DNS 选址；新增默认配置回归测试。 |
@@ -21,6 +21,6 @@
 - Android 仪器测试覆盖大配置、禁用规则、`port`、未知字段拒绝覆盖和写入失败回滚，并已在 GitHub Actions Android 35 x86_64 模拟器运行通过；不等于真机验证。
 - 默认配置 arena.ai 修复、PlanRequest 原生出口行为与精简配置约束由 `config_lean_arena_test.go` 覆盖，随 CI 的 Go 测试执行；真机 A/B（卡顿隔离、arena.ai L1–L3）尚未开始，结果回填 [lean-config-test.md](lean-config-test.md)。
 - 默认网络身份跟踪 JVM 单元测试及 Android debug 构建已在 GitHub Actions CI 通过。
-- 之前的 Go/Android CI 结果仅覆盖当时提交。本轮 DNS 并发、DoH bootstrap、DNSSEC 探测和 MicroG 策略改动尚未编译或运行测试；当前沙箱没有 Go/Java 工具链。`git diff --check` 与 JSON 解析通过，但不等于构建验证。真机步骤见 [device-verification.md](device-verification.md) 及 [dns-microg-test.zh-CN.md](dns-microg-test.zh-CN.md)。
+- 当前沙箱没有 Go/Java 工具链；以对应 commit 的 GitHub Actions 为构建/单元测试结果来源。CI 和 Android 模拟器通过不等于目标网络下的 DoH 可达性或 MicroG 端到端真机推送验证。步骤见 [device-verification.md](device-verification.md) 及 [dns-microg-test.zh-CN.md](dns-microg-test.zh-CN.md)。
 
 原则：不覆盖已有用户数据；保留显式停止意图；失败必须可观察。后续数据迁移和默认路由更改须有兼容与回滚方案。

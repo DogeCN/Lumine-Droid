@@ -1,20 +1,37 @@
-# DNS 并发上游与 MicroG 推送测试
+# DNS 上游与 MicroG 推送测试
 
-此测试配置已合并进应用默认配置 `android/app/src/main/assets/config_default.json`，和默认策略一起生效；不需要手动拼接另一份残缺 JSON。
+## 默认配置（本版已恢复原节点）
 
-## 本次变更
+测试版默认保留用户原先在用的 Cloudflare Gateway DoH：
 
-- 默认配置并发使用三个 DoH 上游：Google Public DNS（`8.8.8.8` 引导）、Cloudflare（`1.1.1.1` 引导）和 Quad9（`9.9.9.9` 引导）。连接仍以 DoH URL 中的域名做 TLS 证书校验；`bootstrap_ip` 只固定 TCP 连接目标，避免为了连接 DoH 服务先依赖待测试的 DNS。
-- 运行时对每个查询同时向配置的上游发请求，第一份通过 DNS 报文基本一致性校验（ID、问题项、响应码）的有效响应先返回；这降低单个节点卡住造成的等待，但**不是多数派投票**，也不能仅凭节点名称保证没有 GFW 干扰或污染。每家上游都会看到查询域名；本配置优先考虑加密传输、独立运营方和 DNSSEC 验证支持，不声称这些节点在用户网络中已实测可达或绝对无污染。
-- 节点页“全部测试”并行做独立直连探测：查询 `example.com A`，要求上游返回 DNSSEC AD 标志及预期的 `93.184.216.34` 答案，并显示 RTT。此探测不经过应用代理路线，不代表所有域名、网络和时段都可靠；AD 是递归上游的验证声明，不是应用自行执行完整 DNSSEC 链验证。失败时可换 Wi-Fi/移动网络分别测试，不要把失败的节点判为污染证据。
-- `mtalk.google.com` 有精确域名策略，设为 `direct`、`prefer_ipv4`，不继承 Google 通配规则的固定 `8.137.102.117`、HTTP 302 或 TLS 1.3 限制。其解析地址随当前 DNS 答案变化。其他 Google 域名仍按原有通配策略，不在本次变更范围。
+- `https://xwfpeb16ii.cloudflare-gateway.com/dns-query`
+- 用户实测可用的 Google DNS64 IPv6 DoH：`https://[2001:4860:4860::64]/dns-query`
+
+运行时并发向这两个已配置节点发出查询，首个有效响应返回；不是多数派投票，每个节点都会看到查询域名。原 Cloudflare Gateway 没有删除。保留它是基于上传日志：其中统计到 **1,851 条 `DNS upstream` 成功记录、352 条该 Gateway 的 DoH header deadline 超时**，说明它有间歇性延迟/超时，但并非全程不可用。
+
+日志还显示，旧配置查询 `mtalk.google.com A` 得到 `mobile-gtalk.l.google.com` 和 `108.177.97.188`，随后连接计划仍将 `mtalk.google.com:5228` 固定到 `8.137.102.117`，并有 **74 次**该地址的连接超时。这正是独立 `mtalk.google.com` 策略要解除的问题。该附件记录的是旧配置行为，不是本次新 APK 的设备验证。
+
+## 可选 IPv6 候选
+
+DNS 节点编辑器保留了以下**手动添加/测试**候选，不会自动全部塞进默认并发列表：
+
+- Google DNS64 配对地址 `https://[2001:4860:4860::6464]/dns-query`。Google 文档将 `2001:4860:4860::64` 和 `::6464` 作为 DNS64 一对地址，并说明 DNS64 需要网络能访问使用 `64:ff9b::/96` 的 NAT64 网关；不符合条件的网络不要启用这对地址。参见 [Google Public DNS64 官方说明](https://developers.google.com/speed/public-dns/docs/dns64)。
+- Google 标准 DoH：`https://dns.google/dns-query`，引导 IP `2001:4860:4860::8888`。使用 hostname URL 可让 TLS SNI/证书校验对应 `dns.google`；Google 标准 DoH endpoint 见[官方传输说明](https://developers.google.com/speed/public-dns/docs/secure-transports)，标准 IPv6 resolver 地址见[官方地址说明](https://developers.google.com/speed/public-dns/docs/using)。
+- Cloudflare 标准 DoH：`https://cloudflare-dns.com/dns-query`，引导 IP `2606:4700:4700::1111`。Cloudflare 官方公开了该 IPv6 地址及 DoH 支持：[地址](https://developers.cloudflare.com/1.1.1.1/ip-addresses/)、[DoH](https://developers.cloudflare.com/1.1.1.1/encryption/dns-over-https/)。
+- Quad9 DoH：`https://dns.quad9.net/dns-query`，引导 IP `2620:fe::fe`；官方列出的服务 endpoint 和 IPv6 地址见 [Quad9 服务说明](https://docs.quad9.net/services/)。
+
+这些资料只能确认服务商公布了 endpoint/地址，**不能证明它们在中国大陆当前网络中未被阻断或未被干扰**。因此它们只放在可选候选里，不替换已验证可用的 Gateway，也不作为默认节点。建议在节点页逐个“全部测试”，先记录结果，再按同一网络（Wi-Fi、移动数据分别测）逐个添加；如果 DNS64 的适用网络条件不确定，先不要把 DNS64 配对地址加入默认列表。
+
+## DNS 节点测速含义
+
+每个探测独立直连节点，发送一次 `example.com A` 查询，报告一次 RTT、返回的 A 答案以及递归上游是否置了 DNSSEC AD 标志。没有 AD 标志不再判定为探测失败；AD 是递归上游的标记，不代表应用本地完成了整条 DNSSEC 链验证。探测也不证明其它域名的纯净性、长期可达性或运行时代理线路表现。
 
 ## MicroG 主动推送验证
 
-1. 在 MicroG 设置中打开 **Google Cloud Messaging / 云消息**，确认已启用，且目标应用显示已注册/已连接。不同 MicroG 版本的页面名称可能不同。若 MicroG 尚未登录或云消息服务本身未连接，先解决这一层，VPN DNS 策略无法替代它。
-2. 选择一个你有权限配置的 Firebase 测试应用，确保它已集成 Firebase Messaging SDK，并通过 `FirebaseMessaging.getInstance().token`（或应用自己的诊断页）取得当前安装实例的 FCM token。该应用必须在 Firebase 项目中注册正确的 Android 包名与签名。
-3. 在 Firebase Console 的 Cloud Messaging 中向这个 token 发送一条测试通知；如果应用支持，也发送一条带唯一测试 ID 的 data message。前台、后台各测一次；后台测试时锁屏等待至少一分钟，再检查通知和应用回调记录。
-4. VPN 开启后重复发送一条不同 ID 的测试消息；随后在 MicroG 云消息页观察连接状态，并在 Lumine 日志导出中检查 `mtalk.google.com` 对应连接是否不再指向 `8.137.102.117:5228`，同时关注新解析地址的连接是否成功。再关闭 VPN、恢复网络后复测一次，作为对照。
-5. 若 Firebase Console 的 token 测试收到消息，而自定义 data message 未收到，检查应用后台限制、电池优化、通知权限及 Firebase 配置；若 VPN 开启时才失败，保存同一时间段的完整日志和 DNS 节点探测结果。请避免公开分享 FCM token（它是设备/应用实例标识）。
+1. 在 MicroG 设置打开 **Google Cloud Messaging / 云消息**，确认启用、目标应用已注册/已连接。若此处未连接，先解决 MicroG 服务状态。
+2. 准备一个自己有权限配置的 Firebase 测试应用：Firebase 项目包名/签名匹配，应用集成 Firebase Messaging SDK，并取得当前安装实例的 FCM token。
+3. 在 Firebase Console 的 Cloud Messaging 中向该 token 发送测试通知；若应用支持，再发送带唯一 ID 的 data message。先测前台，再测后台/锁屏状态。
+4. VPN 开启后发送另一条新 ID 的通知；检查设备是否收到，并在日志中确认 `mtalk.google.com` 不再映射到 `8.137.102.117`，同时观察新地址连接结果。关闭 VPN 后再发一条作为对照。
+5. 若 VPN 开启时才失败，导出完整日志，并附 DNS 节点测速结果；不要公开分享 FCM token。
 
-只有 Firebase 端实际向该 token 发出通知并由设备收到，才算主动推送闭环；MicroG 页面显示“已连接”本身只证明连接状态，不等同端到端送达。本仓库没有接入用户的 Firebase 项目，也没有进行真机推送验证。
+只有 Firebase 实际向该 token 发出通知并由设备收到，才是主动推送闭环；MicroG 页面显示“已连接”不等于消息已送达。本仓库没有连接你的 Firebase 项目，也没有做真机推送验证。

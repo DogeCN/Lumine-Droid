@@ -110,7 +110,8 @@ fun DnsScreen(navController: NavController, viewModel: ConfigViewModel) {
                             if (result.optBoolean("ok")) {
                                 val answers = result.optJSONArray("answers")
                                 val answerText = if (answers == null || answers.length() == 0) "" else " · A=${answers.optString(0)}"
-                                "DNSSEC 验证通过$answerText · ${result.optLong("rtt_ms")}ms"
+                                val adText = if (result.optBoolean("dnssec_ad")) "DNS 上游标记 AD" else "DNS 查询成功（无 AD 标记）"
+                                "$adText$answerText · ${result.optLong("rtt_ms")}ms"
                             } else {
                                 "失败：${result.optString("error", "无响应")}".take(180)
                             }
@@ -142,7 +143,7 @@ fun DnsScreen(navController: NavController, viewModel: ConfigViewModel) {
         ) {
             item {
                 Text(
-                    text = "运行时并发向所有节点发起加密 DNS 查询，首个成功且问题匹配的响应返回；每个节点都会看到查询域名。测速会并发直连各节点，并要求 example.com 的 DNSSEC 验证和固定 A 记录通过。",
+                    text = "运行时并发询问已配置节点，首个有效响应返回；每个节点都会看到查询域名。测速并行直连 example.com A 查询，展示答案、单次 RTT 和上游 DNSSEC AD 标记（AD 不作为连通成功条件）。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -413,10 +414,12 @@ private fun NodeDialog(
 private data class DnsPreset(val label: String, val upstream: DnsUpstream)
 
 private val DNS_PRESETS = listOf(
-    DnsPreset("Google Public DNS (DoH)", DnsUpstream("https", "https://dns.google/dns-query", "8.8.8.8")),
-    DnsPreset("Cloudflare (DoH)", DnsUpstream("https", "https://cloudflare-dns.com/dns-query", "1.1.1.1")),
-    DnsPreset("Quad9 (DoH)", DnsUpstream("https", "https://dns.quad9.net/dns-query", "9.9.9.9")),
-    DnsPreset("Cloudflare Gateway (DoH)", DnsUpstream("https", "https://xwfpeb16ii.cloudflare-gateway.com/dns-query")),
+    DnsPreset("原默认 Cloudflare Gateway（保留）", DnsUpstream("https", "https://xwfpeb16ii.cloudflare-gateway.com/dns-query")),
+    DnsPreset("Google DNS64 IPv6 · 用户已测可用", DnsUpstream("https", "https://[2001:4860:4860::64]/dns-query")),
+    DnsPreset("Google DNS64 DoH 主机名 · IPv6 引导 ::6464（需 NAT64）", DnsUpstream("https", "https://dns64.dns.google/dns-query", "2001:4860:4860::6464")),
+    DnsPreset("Google 标准 DoH · IPv6 引导（备选待测）", DnsUpstream("https", "https://dns.google/dns-query", "2001:4860:4860::8888")),
+    DnsPreset("Cloudflare 标准 DoH · IPv6 引导（备选待测）", DnsUpstream("https", "https://cloudflare-dns.com/dns-query", "2606:4700:4700::1111")),
+    DnsPreset("Quad9 DoH · IPv6 引导（备选待测）", DnsUpstream("https", "https://dns.quad9.net/dns-query", "2620:fe::fe")),
     DnsPreset("IIJ (DoH)", DnsUpstream("https", "https://public.dns.iij.jp/dns-query")),
     DnsPreset("IIJ (DoT)", DnsUpstream("tls", "public.dns.iij.jp:853"))
 )

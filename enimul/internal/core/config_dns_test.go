@@ -21,20 +21,22 @@ func TestDefaultDNSUpstreamsAndMicroGDomainPolicy(t *testing.T) {
 	if err != nil {
 		t.Fatalf("normalize default DNS upstreams: %v", err)
 	}
-	want := map[string]string{
-		"https://dns.google/dns-query":             "8.8.8.8",
-		"https://cloudflare-dns.com/dns-query":     "1.1.1.1",
-		"https://dns.quad9.net/dns-query":          "9.9.9.9",
+	want := []string{
+		"https://xwfpeb16ii.cloudflare-gateway.com/dns-query",
+		"https://[2001:4860:4860::64]/dns-query",
 	}
 	if len(upstreams) != len(want) {
 		t.Fatalf("default upstream count = %d, want %d", len(upstreams), len(want))
 	}
-	for _, upstream := range upstreams {
+	for i, upstream := range upstreams {
 		if upstream.Type != "https" {
 			t.Errorf("upstream %q type = %q, want https", upstream.Addr, upstream.Type)
 		}
-		if wantIP, ok := want[upstream.Addr]; !ok || upstream.BootstrapIP != wantIP {
-			t.Errorf("unexpected DoH upstream: %q bootstrap=%q", upstream.Addr, upstream.BootstrapIP)
+		if i >= len(want) || upstream.Addr != want[i] {
+			t.Errorf("upstream[%d] = %q, want %q", i, upstream.Addr, want[i])
+		}
+		if upstream.BootstrapIP != "" {
+			t.Errorf("upstream %q unexpectedly pins bootstrap IP %q", upstream.Addr, upstream.BootstrapIP)
 		}
 		_, _, client, buildErr := buildDNSUpstreamExchange(upstream, conf.DNS, time.Second)
 		if buildErr != nil {
