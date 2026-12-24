@@ -121,7 +121,6 @@
       "mode": "direct"
     },
     "*.avatars.githubusercontent.com;*.camo.githubusercontent.com;*.marketplace-screenshots.githubusercontent.com;*.objects.githubusercontent.com;*.release-assets.githubusercontent.com;avatars.githubusercontent.com;camo.githubusercontent.com;marketplace-screenshots.githubusercontent.com;objects.githubusercontent.com;release-assets.githubusercontent.com": {
-      "host": "13.143.65.4",
       "mode": "tls-rf"
     },
     "*.bing.cn;*.bing.net;*.live.com;*.microsoftonline.com;*.msn.com;*.office.net;*.skype.com;bing.cn;bing.microsoftapp.net;bing.net;live.com;microsoftonline.com;msn.com;office.net;r.bing.com;skype.com": {

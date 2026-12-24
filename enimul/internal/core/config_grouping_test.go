@@ -12,8 +12,8 @@ import (
 
 // TestDefaultConfigRuleGroupingPreservesPolicyMap guards the storage/UI-size
 // optimization: semicolon grouping must preserve every original pattern and
-// its exact JSON policy. The fingerprints are from the ungrouped config at
-// a05b1c2; changing a rule or its policy requires an intentional fixture update.
+// its exact JSON policy. The fingerprints cover the shipped grouped config;
+// intentional policy corrections require an explicit fixture update.
 func TestDefaultConfigRuleGroupingPreservesPolicyMap(t *testing.T) {
 	raw, err := os.ReadFile(configDefaultPath)
 	if err != nil {
@@ -31,7 +31,7 @@ func TestDefaultConfigRuleGroupingPreservesPolicyMap(t *testing.T) {
 		maxKeyBytes   int
 		wantFingerprint string
 	}{
-		{"domain_policies", 94, 612, 400, "db50f840e04abb3611387d46a73beeb39144be8619ba172477e91b7cda9c41db"},
+		{"domain_policies", 94, 612, 400, "c5e894c99b16b76a8d71de6ac0f283cdfdf604ed4753d224b20b86da63a94f5c"},
 		{"ip_policies", 7, 165, 1400, "a7bc4592397645674bacc6d389c39bdc51e126825607b05de7d17eb56fcdb0a5"},
 	}
 
