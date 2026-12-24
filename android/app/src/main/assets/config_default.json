@@ -5,16 +5,6 @@
   "dns": {
     "type": "https",
     "addr": "https://xwfpeb16ii.cloudflare-gateway.com/dns-query",
-    "upstreams": [
-      {
-        "type": "https",
-        "addr": "https://xwfpeb16ii.cloudflare-gateway.com/dns-query"
-      },
-      {
-        "type": "https",
-        "addr": "https://[2001:4860:4860::64]/dns-query"
-      }
-    ],
     "client_timeout": "5s",
     "wait_timeout": "400ms",
     "min_rtt": "",

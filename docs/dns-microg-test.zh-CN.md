@@ -1,13 +1,18 @@
 # DNS 上游与 MicroG 推送测试
 
-## 默认配置（本版已恢复原节点）
+## 默认配置（只启用已验证稳定的原节点）
 
-测试版默认保留用户原先在用的 Cloudflare Gateway DoH：
+测试版默认只启用用户原先在用的 Cloudflare Gateway DoH：`https://xwfpeb16ii.cloudflare-gateway.com/dns-query`。它不会再与 Google DNS64 混合竞速；Google `https://[2001:4860:4860::64]/dns-query` 仍在编辑器候选中，供用户手动测通后再决定是否添加。
 
-- `https://xwfpeb16ii.cloudflare-gateway.com/dns-query`
-- 用户实测可用的 Google DNS64 IPv6 DoH：`https://[2001:4860:4860::64]/dns-query`
+这是根据两份日志和你的网络实测做的保守默认：旧日志里原 Gateway 有 **1,851 条 `DNS upstream` 成功记录、352 条 DoH header deadline 超时**，表现为多数成功、间歇偏慢；最新日志在加入 Google DNS64 后，`ipv4only.arpa AAAA` 有时返回 `64:ff9b::/96` 合成记录、有时没有。`64:ff9b::/96` 是 DNS64/NAT64 地址；最新附件中 **60/73 条连接超时目标属于该前缀**。这提示当前链路可能无法可靠承载这些合成地址，因此不应让它与旧节点一起自动竞速。Google 官方也将 DNS64 限定在有相应 NAT64 网关的网络，并建议不要与其他 IPv6 DNS 地址混配：[官方说明](https://developers.google.com/speed/public-dns/docs/dns64)。
 
-运行时并发向这两个已配置节点发出查询，首个有效响应返回；不是多数派投票，每个节点都会看到查询域名。原 Cloudflare Gateway 没有删除。保留它是基于上传日志：其中统计到 **1,851 条 `DNS upstream` 成功记录、352 条该 Gateway 的 DoH header deadline 超时**，说明它有间歇性延迟/超时，但并非全程不可用。
+保留一个默认节点意味着默认解析不再有上游并发备份；等有你当前网络实测稳定的第二节点，再加入 `upstreams` 并恢复竞速更稳妥。
+
+## Cloudflare Gateway 为什么可能更稳
+
+配置中的精确域名规则把 `xwfpeb16ii.cloudflare-gateway.com` 的连接目标优选到 `cdn.rpnet.cc`；该规则未单独声明 mode，因此继承默认 `tls-rf`，会对 DoH HTTPS 连接的 TLS ClientHello 做分片。最新日志确实显示 `cdn.rpnet.cc` 被解析到 Cloudflare 地址。这种“选址 + 分片”**可能**是运行时 Gateway 稳定的因素，但仅凭相关性不能断言就是唯一原因。
+
+还要区分运行时和测速：DNS 页面调用独立探测器，使用 standalone 直连，不走 `genDoHDialFuncFor`，因此不会套用 `cdn.rpnet.cc` 这条 host 重定向或 TLS-RF。若说的是 UI 的“全部测试”结果，Gateway 成功不能归因于这条分流规则；它说明当时该 DoH endpoint 的原始直连可用。现有日志没有按每个查询记录具体命中的上游，所以无法从这份日志做严格 A/B 归因。
 
 日志还显示，旧配置查询 `mtalk.google.com A` 得到 `mobile-gtalk.l.google.com` 和 `108.177.97.188`，随后连接计划仍将 `mtalk.google.com:5228` 固定到 `8.137.102.117`，并有 **74 次**该地址的连接超时。这正是独立 `mtalk.google.com` 策略要解除的问题。该附件记录的是旧配置行为，不是本次新 APK 的设备验证。
 
@@ -26,12 +31,6 @@ DNS 节点编辑器保留了以下**手动添加/测试**候选，不会自动�
 
 每个探测独立直连节点，发送一次 `example.com A` 查询，报告一次 RTT、返回的 A 答案以及递归上游是否置了 DNSSEC AD 标志。没有 AD 标志不再判定为探测失败；AD 是递归上游的标记，不代表应用本地完成了整条 DNSSEC 链验证。探测也不证明其它域名的纯净性、长期可达性或运行时代理线路表现。
 
-## MicroG 主动推送验证
+## MicroG 主动推送
 
-1. 在 MicroG 设置打开 **Google Cloud Messaging / 云消息**，确认启用、目标应用已注册/已连接。若此处未连接，先解决 MicroG 服务状态。
-2. 准备一个自己有权限配置的 Firebase 测试应用：Firebase 项目包名/签名匹配，应用集成 Firebase Messaging SDK，并取得当前安装实例的 FCM token。
-3. 在 Firebase Console 的 Cloud Messaging 中向该 token 发送测试通知；若应用支持，再发送带唯一 ID 的 data message。先测前台，再测后台/锁屏状态。
-4. VPN 开启后发送另一条新 ID 的通知；检查设备是否收到，并在日志中确认 `mtalk.google.com` 不再映射到 `8.137.102.117`，同时观察新地址连接结果。关闭 VPN 后再发一条作为对照。
-5. 若 VPN 开启时才失败，导出完整日志，并附 DNS 节点测速结果；不要公开分享 FCM token。
-
-只有 Firebase 实际向该 token 发出通知并由设备收到，才是主动推送闭环；MicroG 页面显示“已连接”不等于消息已送达。本仓库没有连接你的 Firebase 项目，也没有做真机推送验证。
+按用户要求，本轮暂按主动推送正常处理，不要求配置 Firebase 测试项目，也不把端到端主动推送验证作为交付前置条件。配置已修复 `mtalk.google.com` 的固定地址继承问题；这不等于本仓库做过真机验证。若之后确有推送故障，再根据当时日志决定是否需要更完整的主动测试。

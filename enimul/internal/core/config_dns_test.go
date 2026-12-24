@@ -23,7 +23,6 @@ func TestDefaultDNSUpstreamsAndMicroGDomainPolicy(t *testing.T) {
 	}
 	want := []string{
 		"https://xwfpeb16ii.cloudflare-gateway.com/dns-query",
-		"https://[2001:4860:4860::64]/dns-query",
 	}
 	if len(upstreams) != len(want) {
 		t.Fatalf("default upstream count = %d, want %d", len(upstreams), len(want))
@@ -47,7 +46,19 @@ func TestDefaultDNSUpstreamsAndMicroGDomainPolicy(t *testing.T) {
 		}
 	}
 
-	policy, ok := buildDomainMatcherFrom(t, &conf).Find("mtalk.google.com")
+	matcher := buildDomainMatcherFrom(t, &conf)
+	gatewayPolicy, ok := matcher.Find("xwfpeb16ii.cloudflare-gateway.com")
+	if !ok {
+		t.Fatal("Cloudflare Gateway DoH endpoint has no domain policy")
+	}
+	if gatewayPolicy.Host != "cdn.rpnet.cc" {
+		t.Errorf("Cloudflare Gateway preferred host = %q, want cdn.rpnet.cc", gatewayPolicy.Host)
+	}
+	if merged := mergePolicies(gatewayPolicy, &conf.DefaultPolicy); merged.Mode != ModeTLSRF {
+		t.Errorf("Cloudflare Gateway DoH mode = %q, want inherited tls-rf", merged.Mode)
+	}
+
+	policy, ok := matcher.Find("mtalk.google.com")
 	if !ok {
 		t.Fatal("mtalk.google.com has no explicit policy")
 	}
