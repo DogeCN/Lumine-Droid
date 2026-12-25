@@ -155,6 +155,7 @@ func StartLumine(fd int, configName string) string {
 		return fmt.Sprintf("engine start error: %v", err)
 	}
 	isRunning = true
+	startWarpRoute(getWorkingDir())
 
 	return ""
 }
@@ -164,11 +165,17 @@ func StopLumine() {
 	defer mu.Unlock()
 
 	if !isRunning {
+		stopWarpRoute()
+		SetAppRouteResolver(nil)
+		SetWarpRoutingEnabled(false)
 		return
 	}
 
 	_ = engine.StopErr()
 	engine.ClearCustomProxy()
+	stopWarpRoute()
+	SetAppRouteResolver(nil)
+	SetWarpRoutingEnabled(false)
 	lumine.StopIPPools()
 	dial.StopLocalAddrMonitor()
 	isRunning = false

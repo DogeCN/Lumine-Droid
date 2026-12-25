@@ -1,0 +1,394 @@
+package mobile
+
+import (
+	"context"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/netip"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/SlasshyOverhere/warp-sdk/warp"
+)
+
+// AppRouteResolver is implemented by the Android VpnService. It maps an
+// original TUN flow back to the app UID using VpnService.getConnectionOwnerUid.
+type AppRouteResolver interface {
+	// AppRoute returns 1 for WARP, 0 for the normal Lumine route, and -1 when
+	// Android could not reliably identify the flow owner.
+	AppRoute(protocol int32, localAddress string, localPort int32, remoteAddress string, remotePort int32) int32
+}
+
+type warpRouteState struct {
+	client *warp.Client
+	cancel context.CancelFunc
+	ready  atomic.Bool
+	socks  string
+}
+
+var (
+	warpRouteMu      sync.RWMutex
+	warpRoute        *warpRouteState
+	warpRouteEnabled bool
+	appRouteResolver AppRouteResolver
+)
+
+// SetAppRouteResolver installs the platform callback used to identify the app
+// that owns an original packet. It must be set before StartLumine.
+func SetAppRouteResolver(resolver AppRouteResolver) {
+	warpRouteMu.Lock()
+	appRouteResolver = resolver
+	warpRouteMu.Unlock()
+}
+
+// SetWarpRoutingEnabled enables the WARP tunnel when at least one app is
+// selected in the Android app-routing screen.
+func SetWarpRoutingEnabled(enabled bool) {
+	warpRouteMu.Lock()
+	warpRouteEnabled = enabled
+	warpRouteMu.Unlock()
+}
+
+func appRoute(protocol int32, srcIP netip.Addr, srcPort uint16, dstIP netip.Addr, dstPort uint16) int32 {
+	warpRouteMu.RLock()
+	resolver := appRouteResolver
+	enabled := warpRouteEnabled
+	warpRouteMu.RUnlock()
+	if !enabled {
+		return 0
+	}
+	if resolver == nil || !srcIP.IsValid() || !dstIP.IsValid() {
+		return -1
+	}
+	return resolver.AppRoute(protocol, srcIP.String(), int32(srcPort), dstIP.String(), int32(dstPort))
+}
+
+func startWarpRoute(dataDir string) {
+	warpRouteMu.RLock()
+	enabled := warpRouteEnabled
+	warpRouteMu.RUnlock()
+	if !enabled {
+		return
+	}
+
+	addr, err := netip.ParseAddrPort("127.0.0.1:0")
+	if err != nil {
+		return
+	}
+	client, err := warp.NewClient(warp.Config{
+		DataDir: filepath.Join(dataDir, "warp"),
+		SOCKS:   &addr,
+		OnSOCKSDial: func(target string, dialErr error, took time.Duration) {
+			if dialErr != nil {
+				mainLogger.Error("WARP connect ", target, ": ", dialErr)
+			}
+		},
+	})
+	if err != nil {
+		mainLogger.Error("WARP initialization failed: ", err)
+		return
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	state := &warpRouteState{client: client, cancel: cancel, socks: client.SOCKSAddr().String()}
+	warpRouteMu.Lock()
+	old := warpRoute
+	warpRoute = state
+	warpRouteMu.Unlock()
+	if old != nil {
+		old.cancel()
+		_ = old.client.Stop()
+	}
+
+	mainLogger.Info("WARP selected-app route starting (WireGuard UDP; first connection may take several seconds)")
+	startDone := make(chan error, 1)
+	go func() { startDone <- client.Start(ctx) }()
+	go func() {
+		ticker := time.NewTicker(1500 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case err := <-startDone:
+				if ctx.Err() == nil && err != nil {
+					mainLogger.Error("WARP tunnel failed: ", err)
+				}
+				state.ready.Store(false)
+				return
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				probeCtx, probeCancel := context.WithTimeout(ctx, 6*time.Second)
+				ip, probeErr := client.EgressIP(probeCtx)
+				probeCancel()
+				if probeErr == nil {
+					if state.ready.CompareAndSwap(false, true) {
+						mainLogger.Info("WARP tunnel ready; selected apps use egress ", ip.String())
+					}
+					continue
+				}
+				if state.ready.Swap(false) {
+					mainLogger.Error("WARP egress probe failed; selected-app WARP traffic is paused: ", probeErr)
+				}
+			}
+		}
+	}()
+}
+
+func stopWarpRoute() {
+	warpRouteMu.Lock()
+	state := warpRoute
+	warpRoute = nil
+	warpRouteMu.Unlock()
+	if state == nil {
+		return
+	}
+	state.ready.Store(false)
+	state.cancel()
+	_ = state.client.Stop()
+	mainLogger.Info("WARP selected-app route stopped")
+}
+
+func currentWarpRoute() (*warpRouteState, error) {
+	warpRouteMu.RLock()
+	state := warpRoute
+	warpRouteMu.RUnlock()
+	if state == nil || !state.ready.Load() {
+		return nil, errors.New("WARP route is not ready")
+	}
+	return state, nil
+}
+
+func dialWarpTCP(ctx context.Context, target string) (net.Conn, error) {
+	state, err := currentWarpRoute()
+	if err != nil {
+		return nil, err
+	}
+	return socksConnect(ctx, state.socks, target)
+}
+
+func newWarpPacketConn() (net.PacketConn, error) {
+	state, err := currentWarpRoute()
+	if err != nil {
+		return nil, err
+	}
+	return openSocksUDP(state.socks)
+}
+
+func socksConnect(ctx context.Context, proxyAddr, target string) (net.Conn, error) {
+	d := net.Dialer{Timeout: 20 * time.Second}
+	conn, err := d.DialContext(ctx, "tcp", proxyAddr)
+	if err != nil {
+		return nil, err
+	}
+	fail := func(err error) (net.Conn, error) { _ = conn.Close(); return nil, err }
+	_ = conn.SetDeadline(time.Now().Add(25 * time.Second))
+	if _, err = conn.Write([]byte{5, 1, 0}); err != nil {
+		return fail(err)
+	}
+	var method [2]byte
+	if _, err = io.ReadFull(conn, method[:]); err != nil || method != [2]byte{5, 0} {
+		if err == nil {
+			err = errors.New("WARP SOCKS5 proxy rejected no-auth method")
+		}
+		return fail(err)
+	}
+	host, portText, err := net.SplitHostPort(target)
+	if err != nil {
+		return fail(err)
+	}
+	port, err := strconv.ParseUint(portText, 10, 16)
+	if err != nil {
+		return fail(err)
+	}
+	request := []byte{5, 1, 0}
+	request, err = appendSocksAddress(request, host)
+	if err != nil {
+		return fail(err)
+	}
+	request = binary.BigEndian.AppendUint16(request, uint16(port))
+	if _, err = conn.Write(request); err != nil {
+		return fail(err)
+	}
+	reply, err := readSocksReply(conn)
+	if err != nil {
+		return fail(err)
+	}
+	if reply != 0 {
+		return fail(fmt.Errorf("WARP SOCKS5 CONNECT failed with status %d", reply))
+	}
+	_ = conn.SetDeadline(time.Time{})
+	return conn, nil
+}
+
+func openSocksUDP(proxyAddr string) (net.PacketConn, error) {
+	control, err := net.DialTimeout("tcp", proxyAddr, 10*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	fail := func(err error) (net.PacketConn, error) { _ = control.Close(); return nil, err }
+	_ = control.SetDeadline(time.Now().Add(12 * time.Second))
+	if _, err = control.Write([]byte{5, 1, 0}); err != nil {
+		return fail(err)
+	}
+	var method [2]byte
+	if _, err = io.ReadFull(control, method[:]); err != nil || method != [2]byte{5, 0} {
+		if err == nil { err = errors.New("WARP SOCKS5 proxy rejected UDP no-auth method") }
+		return fail(err)
+	}
+	request := []byte{5, 3, 0, 1, 0, 0, 0, 0, 0, 0}
+	if _, err = control.Write(request); err != nil {
+		return fail(err)
+	}
+	addr, reply, err := readSocksBoundAddress(control)
+	if err != nil { return fail(err) }
+	if reply != 0 { return fail(fmt.Errorf("WARP SOCKS5 UDP ASSOCIATE failed with status %d", reply)) }
+	if !addr.Addr().IsValid() || addr.Addr().IsUnspecified() {
+		addr = netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), addr.Port())
+	}
+	udp, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil { return fail(err) }
+	_ = control.SetDeadline(time.Time{})
+	return &socksUDPConn{control: control, udp: udp, relay: addr}, nil
+}
+
+type socksUDPConn struct {
+	control net.Conn
+	udp     *net.UDPConn
+	relay   netip.AddrPort
+}
+
+func (c *socksUDPConn) WriteTo(payload []byte, target net.Addr) (int, error) {
+	host, portText, err := net.SplitHostPort(target.String())
+	if err != nil { return 0, err }
+	port, err := strconv.ParseUint(portText, 10, 16)
+	if err != nil { return 0, err }
+	frame := []byte{0, 0, 0}
+	frame, err = appendSocksAddress(frame, host)
+	if err != nil { return 0, err }
+	frame = binary.BigEndian.AppendUint16(frame, uint16(port))
+	frame = append(frame, payload...)
+	_, err = c.udp.WriteToUDPAddrPort(frame, c.relay)
+	if err != nil { return 0, err }
+	return len(payload), nil
+}
+
+func (c *socksUDPConn) ReadFrom(b []byte) (int, net.Addr, error) {
+	frame := make([]byte, 65535)
+	n, _, err := c.udp.ReadFromUDPAddrPort(frame)
+	if err != nil { return 0, nil, err }
+	addr, offset, err := parseSocksUDPAddress(frame[:n])
+	if err != nil { return 0, nil, err }
+	payload := frame[offset:]
+	copyN := copy(b, payload)
+	if copyN != len(payload) { return copyN, addr, io.ErrShortBuffer }
+	return copyN, addr, nil
+}
+
+func (c *socksUDPConn) Close() error {
+	udpErr := c.udp.Close()
+	controlErr := c.control.Close()
+	if udpErr != nil { return udpErr }
+	return controlErr
+}
+func (c *socksUDPConn) LocalAddr() net.Addr { return c.udp.LocalAddr() }
+func (c *socksUDPConn) SetDeadline(t time.Time) error { return c.udp.SetDeadline(t) }
+func (c *socksUDPConn) SetReadDeadline(t time.Time) error { return c.udp.SetReadDeadline(t) }
+func (c *socksUDPConn) SetWriteDeadline(t time.Time) error { return c.udp.SetWriteDeadline(t) }
+
+func appendSocksAddress(dst []byte, host string) ([]byte, error) {
+	if ip, err := netip.ParseAddr(strings.Trim(host, "[]")); err == nil {
+		if ip.Is4() {
+			a := ip.As4()
+			return append(append(dst, 1), a[:]...), nil
+		}
+		a := ip.As16()
+		return append(append(dst, 4), a[:]...), nil
+	}
+	if len(host) == 0 || len(host) > 255 { return nil, fmt.Errorf("invalid SOCKS5 host %q", host) }
+	dst = append(dst, 3, byte(len(host)))
+	return append(dst, host...), nil
+}
+
+func readSocksReply(r io.Reader) (byte, error) {
+	var head [4]byte
+	if _, err := io.ReadFull(r, head[:]); err != nil { return 0, err }
+	if head[0] != 5 { return 0, errors.New("invalid WARP SOCKS5 response") }
+	if _, _, err := readSocksAddressTail(r, head[3]); err != nil { return 0, err }
+	return head[1], nil
+}
+
+func readSocksBoundAddress(r io.Reader) (netip.AddrPort, byte, error) {
+	var head [4]byte
+	if _, err := io.ReadFull(r, head[:]); err != nil { return netip.AddrPort{}, 0, err }
+	if head[0] != 5 { return netip.AddrPort{}, 0, errors.New("invalid WARP SOCKS5 response") }
+	addr, port, err := readSocksAddressTail(r, head[3])
+	if err != nil { return netip.AddrPort{}, 0, err }
+	return netip.AddrPortFrom(addr, port), head[1], nil
+}
+
+func readSocksAddressTail(r io.Reader, atyp byte) (netip.Addr, uint16, error) {
+	var ip netip.Addr
+	switch atyp {
+	case 1:
+		var b [4]byte
+		if _, err := io.ReadFull(r, b[:]); err != nil { return ip, 0, err }
+		ip = netip.AddrFrom4(b)
+	case 4:
+		var b [16]byte
+		if _, err := io.ReadFull(r, b[:]); err != nil { return ip, 0, err }
+		ip = netip.AddrFrom16(b)
+	case 3:
+		var l [1]byte
+		if _, err := io.ReadFull(r, l[:]); err != nil { return ip, 0, err }
+		if _, err := io.CopyN(io.Discard, r, int64(l[0])); err != nil { return ip, 0, err }
+	default:
+		return ip, 0, fmt.Errorf("unsupported SOCKS5 address type %d", atyp)
+	}
+	var p [2]byte
+	if _, err := io.ReadFull(r, p[:]); err != nil { return ip, 0, err }
+	return ip, binary.BigEndian.Uint16(p[:]), nil
+}
+
+func parseSocksUDPAddress(frame []byte) (net.Addr, int, error) {
+	if len(frame) < 4 || frame[0] != 0 || frame[1] != 0 || frame[2] != 0 {
+		return nil, 0, errors.New("invalid WARP SOCKS5 UDP frame")
+	}
+	pos := 3
+	atyp := frame[pos]
+	pos++
+	var host string
+	switch atyp {
+	case 1:
+		if len(frame) < pos+4+2 { return nil, 0, io.ErrUnexpectedEOF }
+		host = netip.AddrFrom4([4]byte{frame[pos], frame[pos+1], frame[pos+2], frame[pos+3]}).String()
+		pos += 4
+	case 4:
+		if len(frame) < pos+16+2 { return nil, 0, io.ErrUnexpectedEOF }
+		var raw [16]byte
+		copy(raw[:], frame[pos:pos+16])
+		host = netip.AddrFrom16(raw).String()
+		pos += 16
+	case 3:
+		if len(frame) < pos+1 { return nil, 0, io.ErrUnexpectedEOF }
+		nameLen := int(frame[pos])
+		pos++
+		if len(frame) < pos+nameLen+2 { return nil, 0, io.ErrUnexpectedEOF }
+		host = string(frame[pos:pos+nameLen])
+		pos += nameLen
+	default:
+		return nil, 0, fmt.Errorf("unsupported WARP SOCKS5 UDP address type %d", atyp)
+	}
+	port := binary.BigEndian.Uint16(frame[pos : pos+2])
+	pos += 2
+	if ip, err := netip.ParseAddr(host); err == nil {
+		return &net.UDPAddr{IP: net.IP(ip.AsSlice()), Port: int(port)}, pos, nil
+	}
+	return &net.UDPAddr{IP: net.ParseIP(host), Port: int(port)}, pos, nil
+}

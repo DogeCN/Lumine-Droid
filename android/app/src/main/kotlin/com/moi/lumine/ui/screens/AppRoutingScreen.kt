@@ -4,7 +4,6 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.drawable.BitmapDrawable
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -79,6 +78,7 @@ fun AppRoutingScreen(navController: NavController, viewModel: ConfigViewModel) {
 
     var mode by remember { mutableStateOf(repository.getAppRoutingMode()) }
     var checked by remember { mutableStateOf(repository.getAppRoutingPackages()) }
+    var warpChecked by remember { mutableStateOf(repository.getWarpRoutingPackages()) }
     var query by remember { mutableStateOf("") }
     var manualInput by remember { mutableStateOf("") }
 
@@ -117,6 +117,11 @@ fun AppRoutingScreen(navController: NavController, viewModel: ConfigViewModel) {
             repository.setAppRoutingPackages(nextChecked)
             checked = nextChecked
         }
+    }
+
+    fun applyWarpChange(next: Set<String>) {
+        repository.setWarpRoutingPackages(next)
+        warpChecked = next
     }
 
     fun addManualPackages() {
@@ -190,42 +195,52 @@ fun AppRoutingScreen(navController: NavController, viewModel: ConfigViewModel) {
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                Spacer(modifier = Modifier.height(8.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedTextField(
-                        value = query,
-                        onValueChange = { query = it },
-                        modifier = Modifier.weight(1f),
-                        label = { Text("搜索应用") },
-                        singleLine = true
-                    )
+            }
+
+            SectionHeader(
+                text = "WARP 出口应用（实验）",
+                modifier = Modifier.padding(top = 8.dp, bottom = 4.dp)
+            )
+            Text(
+                text = "勾选后，该应用流量经 WARP 出口（绕过模式下优先于绕过名单）；其余应用仍按上方 Lumine 路由方式。需 Android 10+，修改后重启代理生效。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Text(
+                text = "已选 ${warpChecked.size} 个应用",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(top = 4.dp)
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    modifier = Modifier.weight(1f),
+                    label = { Text("搜索应用") },
+                    singleLine = true
+                )
+                if (mode != AppRoutingMode.ALL) {
                     Spacer(modifier = Modifier.width(8.dp))
                     Column {
                         TextButton(
-                            onClick = {
-                                val next = checked + filtered.map { it.packageName }
-                                applyChange(nextChecked = next)
-                            }
-                        ) {
-                            Text("全选")
-                        }
+                            onClick = { applyChange(nextChecked = checked + filtered.map { it.packageName }) }
+                        ) { Text("全选 VPN") }
                         TextButton(
-                            onClick = {
-                                val removed = filtered.map { it.packageName }.toSet()
-                                applyChange(nextChecked = checked - removed)
-                            }
-                        ) {
-                            Text("清空筛选")
-                        }
+                            onClick = { applyChange(nextChecked = checked - filtered.map { it.packageName }.toSet()) }
+                        ) { Text("清空 VPN") }
                     }
                 }
+            }
+            if (mode != AppRoutingMode.ALL) {
                 Spacer(modifier = Modifier.height(4.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     OutlinedTextField(
                         value = manualInput,
                         onValueChange = { manualInput = it },
                         modifier = Modifier.weight(1f),
-                        label = { Text("手动添加包名") },
+                        label = { Text("手动添加 VPN 包名") },
                         placeholder = { Text("com.example.app，支持空格/逗号批量") },
                         singleLine = true
                     )
@@ -233,81 +248,82 @@ fun AppRoutingScreen(navController: NavController, viewModel: ConfigViewModel) {
                     TextButton(
                         onClick = { addManualPackages() },
                         enabled = manualInput.isNotBlank()
-                    ) {
-                        Text("添加")
-                    }
+                    ) { Text("添加") }
                 }
-                Spacer(modifier = Modifier.height(4.dp))
-
-                if (mode == AppRoutingMode.WHITELIST && checked.isEmpty()) {
+                if (mode == AppRoutingMode.WHITELIST && checked.isEmpty() && warpChecked.isEmpty()) {
                     Text(
                         text = "未选择任何应用，VPN 建立后不会代理任何应用（等同关闭）。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.error
                     )
                 }
-
-                HorizontalDivider(
-                    modifier = Modifier.padding(vertical = 8.dp),
-                    color = MaterialTheme.colorScheme.outlineVariant
-                )
             }
-
-            Spacer(modifier = Modifier.height(4.dp))
-
-            if (mode == AppRoutingMode.ALL) {
-                Text(
-                    text = "白名单/绕过名单仅作用于 VPN 建连时刻，修改后需重启连接生效。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(vertical = 8.dp)
-                )
-            } else {
-                LazyColumn(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    if (manualApps.isNotEmpty()) {
-                        item(key = "manual_header") {
-                            Text(
-                                text = "手动添加",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                            )
-                        }
-                        items(items = manualApps, key = { "manual:" + it.packageName }) { app ->
-                            RoutingAppRow(
-                                app = app,
-                                selected = app.packageName in checked,
-                                onClick = {
-                                    applyChange(nextChecked = checked - app.packageName)
-                                }
-                            )
-                        }
+            HorizontalDivider(
+                modifier = Modifier.padding(vertical = 8.dp),
+                color = MaterialTheme.colorScheme.outlineVariant
+            )
+            LazyColumn(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                if (manualApps.isNotEmpty()) {
+                    item(key = "manual_header") {
+                        Text(
+                            text = "手动添加",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
                     }
-                    items(items = filtered, key = { it.packageName }) { app ->
+                    items(items = manualApps, key = { "manual:" + it.packageName }) { app ->
                         RoutingAppRow(
                             app = app,
-                            selected = app.packageName in checked,
-                            onClick = {
-                                val next = if (app.packageName in checked) {
-                                    checked - app.packageName
-                                } else {
-                                    checked + app.packageName
-                                }
-                                applyChange(nextChecked = next)
+                            vpnSelected = app.packageName in checked,
+                            warpSelected = app.packageName in warpChecked,
+                            showVpn = mode != AppRoutingMode.ALL,
+                            onVpnClick = {
+                                applyChange(nextChecked = checked - app.packageName)
+                            },
+                            onWarpClick = {
+                                applyWarpChange(warpChecked - app.packageName)
                             }
                         )
                     }
                 }
+                items(items = filtered, key = { it.packageName }) { app ->
+                    RoutingAppRow(
+                        app = app,
+                        vpnSelected = app.packageName in checked,
+                        warpSelected = app.packageName in warpChecked,
+                        showVpn = mode != AppRoutingMode.ALL,
+                        onVpnClick = {
+                            val next = if (app.packageName in checked) checked - app.packageName
+                            else checked + app.packageName
+                            applyChange(nextChecked = next)
+                        },
+                        onWarpClick = {
+                            val next = if (app.packageName in warpChecked) warpChecked - app.packageName
+                            else warpChecked + app.packageName
+                            applyWarpChange(next)
+                        }
+                    )
+                }
             }
+
+
         }
     }
 }
 
 @Composable
-private fun RoutingAppRow(app: RoutingAppInfo, selected: Boolean, onClick: () -> Unit) {
+private fun RoutingAppRow(
+    app: RoutingAppInfo,
+    vpnSelected: Boolean,
+    warpSelected: Boolean,
+    showVpn: Boolean,
+    onVpnClick: () -> Unit,
+    onWarpClick: () -> Unit
+) {
     val context = LocalContext.current
     val pm = context.packageManager
     val icon = remember(app.packageName) {
@@ -319,7 +335,6 @@ private fun RoutingAppRow(app: RoutingAppInfo, selected: Boolean, onClick: () ->
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
             .padding(horizontal = 8.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -331,9 +346,7 @@ private fun RoutingAppRow(app: RoutingAppInfo, selected: Boolean, onClick: () ->
                 Image(
                     bitmap = icon,
                     contentDescription = null,
-                    modifier = Modifier
-                        .size(32.dp)
-                        .padding(0.dp)
+                    modifier = Modifier.size(32.dp)
                 )
             }
         }
@@ -354,6 +367,15 @@ private fun RoutingAppRow(app: RoutingAppInfo, selected: Boolean, onClick: () ->
                 overflow = TextOverflow.Ellipsis
             )
         }
-        Checkbox(checked = selected, onCheckedChange = null)
+        if (showVpn) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("VPN", style = MaterialTheme.typography.labelSmall)
+                Checkbox(checked = vpnSelected, onCheckedChange = { onVpnClick() })
+            }
+        }
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text("WARP", style = MaterialTheme.typography.labelSmall)
+            Checkbox(checked = warpSelected, onCheckedChange = { onWarpClick() })
+        }
     }
 }

@@ -13,6 +13,8 @@ import com.moi.lumine.keepalive.KeepAlive
 import com.moi.lumine.repository.AppRoutingMode
 import com.moi.lumine.repository.ConfigRepository
 import java.io.File
+import java.net.InetAddress
+import java.net.InetSocketAddress
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -24,7 +26,8 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.concurrent.Executors
-import mobile.Mobile // This will be available after gomobile bind
+import mobile.AppRouteResolver // This will be available after gomobile bind
+import mobile.Mobile
 
 class LumineVpnService : VpnService() {
 
@@ -182,6 +185,39 @@ class LumineVpnService : VpnService() {
                         }
 
                         Mobile.setWorkingDir(filesDir.absolutePath)
+                        val warpPackages = repository.getWarpRoutingPackages()
+                        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q && warpPackages.isNotEmpty()) {
+                            Log.w("LumineVpn", "Per-app WARP routing needs Android 10+; selected apps stay on the normal Lumine route")
+                        }
+                        Mobile.setWarpRoutingEnabled(
+                            Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && warpPackages.isNotEmpty()
+                        )
+                        Mobile.setAppRouteResolver(object : AppRouteResolver {
+                            override fun appRoute(
+                                protocol: Int,
+                                localAddress: String,
+                                localPort: Int,
+                                remoteAddress: String,
+                                remotePort: Int
+                            ): Int {
+                                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || warpPackages.isEmpty()) return 0
+                                return try {
+                                    val uid = getConnectionOwnerUid(
+                                        protocol,
+                                        InetSocketAddress(InetAddress.getByName(localAddress), localPort),
+                                        InetSocketAddress(InetAddress.getByName(remoteAddress), remotePort)
+                                    )
+                                    if (uid < 0) -1
+                                    else {
+                                        val ownerPackages = packageManager.getPackagesForUid(uid) ?: return -1
+                                        if (ownerPackages.any { it in warpPackages }) 1 else 0
+                                    }
+                                } catch (e: Exception) {
+                                    Log.d("LumineVpn", "Cannot resolve app owner for TUN flow: ${e.message}")
+                                    -1
+                                }
+                            }
+                        })
                         synchronized(transitionLock) {
                             if (pendingStopRequested) {
                                 closePendingTunFd()
@@ -337,14 +373,18 @@ class LumineVpnService : VpnService() {
         val packages = repository.getAppRoutingPackages()
             .filter { it.isNotBlank() && it != packageName }
             .distinct()
+        val warpPackages = repository.getWarpRoutingPackages()
+            .filter { it.isNotBlank() && it != packageName }
+            .distinct()
         when (mode) {
             AppRoutingMode.WHITELIST -> {
-                if (packages.isEmpty()) {
+                val allowedPackages = (packages + warpPackages).distinct()
+                if (allowedPackages.isEmpty()) {
                     builder.addDisallowedApplication(packageName)
                     return
                 }
                 var added = 0
-                packages.forEach { pkg ->
+                allowedPackages.forEach { pkg ->
                     runCatching { builder.addAllowedApplication(pkg) }
                         .onSuccess { added += 1 }
                 }
@@ -354,7 +394,7 @@ class LumineVpnService : VpnService() {
                 }
             }
             AppRoutingMode.BYPASS -> {
-                (packages + packageName).forEach { pkg ->
+                ((packages - warpPackages.toSet()) + packageName).forEach { pkg ->
                     runCatching { builder.addDisallowedApplication(pkg) }
                 }
             }
