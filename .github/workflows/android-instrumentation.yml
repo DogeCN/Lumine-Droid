@@ -60,8 +60,18 @@ jobs:
           go install golang.org/x/mobile/cmd/gomobile@${GOMOBILE_VERSION}
           gomobile init
           mkdir -p ../android/app/libs
-          gomobile bind -target=android/amd64 -androidapi "${GOMOBILE_ANDROID_API}" \
-            -o ../android/app/libs/LumineCore.aar -ldflags="-s -w -buildid=" -trimpath ./mobile
+          if ! gomobile bind -target=android/amd64 -androidapi "${GOMOBILE_ANDROID_API}" \
+            -o ../android/app/libs/LumineCore.aar -ldflags="-s -w -buildid=" -trimpath ./mobile > "$RUNNER_TEMP/gomobile-bind.log" 2>&1; then
+            cat "$RUNNER_TEMP/gomobile-bind.log"
+            python3 - "$RUNNER_TEMP/gomobile-bind.log" <<'PYCODE'
+          import sys
+          lines = open(sys.argv[1], errors="replace").read().splitlines()
+          message = "\n".join(lines[-45:])
+          message = message.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+          print("::error title=gomobile bind failure::" + message[:10000])
+          PYCODE
+            exit 1
+          fi
       - name: Enable KVM
         shell: bash
         run: |
