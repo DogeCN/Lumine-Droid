@@ -272,6 +272,13 @@ jobs:
         shell: bash
         run: |
           set +e
+          go mod tidy > "$RUNNER_TEMP/go-tidy.log" 2>&1
+          tidy_status=$?
+          cat "$RUNNER_TEMP/go-tidy.log"
+          if [[ $tidy_status -ne 0 ]]; then
+            exit "$tidy_status"
+          fi
+          git diff -- go.mod go.sum
           go test ./... > "$RUNNER_TEMP/go-test.log" 2>&1
           status=$?
           cat "$RUNNER_TEMP/go-test.log"

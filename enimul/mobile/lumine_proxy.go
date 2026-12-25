@@ -93,6 +93,7 @@ func (p *LumineProxy) DialUDP(m *metadata.Metadata) (net.PacketConn, error) {
 		return nil, fmt.Errorf("invalid udp metadata: %+v", m)
 	}
 	var packetConn net.PacketConn
+	var err error
 	route := int32(0)
 	if !lumine.IsVPNDNSAddress(m.DstIP.String(), int(m.DstPort)) {
 		route = appRoute(17, m.SrcIP, m.SrcPort, m.DstIP, m.DstPort)
