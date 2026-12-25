@@ -65,7 +65,54 @@ func buildDomainMatcherFrom(t *testing.T, conf *rawDefaultConfig) *addrtrie.Doma
 	return m
 }
 
-// TestConfigDefaultMetaDomainCoverage audits the Meta生态 rules shipped in
+// TestConfigDefaultYouTubeVideoAllowsQUIC keeps UDP 443 available for
+// YouTube's media CDN even though the global policy blocks it elsewhere.
+func TestConfigDefaultYouTubeVideoAllowsQUIC(t *testing.T) {
+	raw, err := os.ReadFile(configDefaultPath)
+	if err != nil {
+		t.Fatalf("read %s: %v", configDefaultPath, err)
+	}
+	var conf rawDefaultConfig
+	if err := json.Unmarshal(raw, &conf); err != nil {
+		t.Fatalf("parse %s: %v", configDefaultPath, err)
+	}
+
+	oldGlobal := globalBlockUDP443.Load()
+	globalBlockUDP443.Store(true)
+	defer globalBlockUDP443.Store(oldGlobal)
+
+	matcher := buildDomainMatcherFrom(t, &conf)
+	policy, ok := matcher.Find("r1---sn.googlevideo.com")
+	if !ok {
+		t.Fatal("YouTube media CDN did not match *.googlevideo.com policy")
+	}
+	if ShouldBlockUDP443(*mergePolicies(policy, &conf.DefaultPolicy)) {
+		t.Fatal("YouTube media CDN must allow UDP 443 to support QUIC video streams")
+	}
+}
+
+// TestConfigDefaultPixivAPIRoute keeps Pixiv's API hostname on the same
+// known endpoint as the other Pixiv app and authentication hosts. Without an
+// explicit host, app-api.pixiv.net can resolve to a shared CDN IP and inherit
+// an unrelated IP-based redirect.
+func TestConfigDefaultPixivAPIRoute(t *testing.T) {
+	raw, err := os.ReadFile(configDefaultPath)
+	if err != nil {
+		t.Fatalf("read %s: %v", configDefaultPath, err)
+	}
+	var conf rawDefaultConfig
+	if err := json.Unmarshal(raw, &conf); err != nil {
+		t.Fatalf("parse %s: %v", configDefaultPath, err)
+	}
+
+	matcher := buildDomainMatcherFrom(t, &conf)
+	got, ok := matcher.Find("app-api.pixiv.net")
+	if !ok || got.Host != "210.140.139.152" {
+		t.Fatalf("app-api.pixiv.net policy = %+v, matched=%v; want host 210.140.139.152", got, ok)
+	}
+}
+
+// TestConfigDefaultMetaDomainCoverage audits the Meta ecosystem rules shipped in
 // config_default.json — the base of config_custom_ready.json. Every domain
 // the meta.ai page depends on (React bundle CDN, login/identity hosts,
 // chat backends) must resolve to an explicit rule carrying TLS record

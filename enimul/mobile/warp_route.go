@@ -27,10 +27,28 @@ type AppRouteResolver interface {
 }
 
 type warpRouteState struct {
+	mu     sync.RWMutex
 	client *warp.Client
 	cancel context.CancelFunc
 	ready  atomic.Bool
 	socks  string
+}
+
+func (s *warpRouteState) snapshot() (*warp.Client, string) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.client, s.socks
+}
+
+func (s *warpRouteState) replaceClient(ctx context.Context, client *warp.Client) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if ctx.Err() != nil {
+		return false
+	}
+	s.client = client
+	s.socks = client.SOCKSAddr().String()
+	return true
 }
 
 var (
@@ -82,15 +100,7 @@ func startWarpRoute(dataDir string) {
 	if err != nil {
 		return
 	}
-	client, err := warp.NewClient(warp.Config{
-		DataDir: filepath.Join(dataDir, "warp"),
-		SOCKS:   &addr,
-		OnSOCKSDial: func(target string, dialErr error, took time.Duration) {
-			if dialErr != nil {
-				mainLogger.Error("WARP connect ", target, ": ", dialErr)
-			}
-		},
-	})
+	client, err := newWarpClient(dataDir, addr, nil, nil)
 	if err != nil {
 		mainLogger.Error("WARP initialization failed: ", err)
 		return
@@ -104,28 +114,28 @@ func startWarpRoute(dataDir string) {
 	warpRouteMu.Unlock()
 	if old != nil {
 		old.cancel()
-		_ = old.client.Stop()
+		oldClient, _ := old.snapshot()
+		if oldClient != nil {
+			_ = oldClient.Stop()
+		}
 	}
 
 	mainLogger.Info("WARP selected-app route starting (WireGuard UDP; first connection may take several seconds)")
-	startDone := make(chan error, 1)
-	go func() { startDone <- client.Start(ctx) }()
+	go runWarpClient(ctx, state, client, dataDir, addr)
 	go func() {
 		ticker := time.NewTicker(1500 * time.Millisecond)
 		defer ticker.Stop()
 		for {
 			select {
-			case err := <-startDone:
-				if ctx.Err() == nil && err != nil {
-					mainLogger.Error("WARP tunnel failed: ", err)
-				}
-				state.ready.Store(false)
-				return
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
+				current, _ := state.snapshot()
+				if current == nil {
+					continue
+				}
 				probeCtx, probeCancel := context.WithTimeout(ctx, 6*time.Second)
-				ip, probeErr := client.EgressIP(probeCtx)
+				ip, probeErr := current.EgressIP(probeCtx)
 				probeCancel()
 				if probeErr == nil {
 					if state.ready.CompareAndSwap(false, true) {
@@ -141,6 +151,89 @@ func startWarpRoute(dataDir string) {
 	}()
 }
 
+func newWarpClient(dataDir string, socks netip.AddrPort, id *warp.Identity, endpoints []string) (*warp.Client, error) {
+	return warp.NewClient(warp.Config{
+		DataDir:   filepath.Join(dataDir, "warp"),
+		Identity: id,
+		SOCKS:     &socks,
+		Endpoints: endpoints,
+		OnSOCKSDial: func(target string, dialErr error, took time.Duration) {
+			if dialErr != nil {
+				mainLogger.Error("WARP connect ", target, ": ", dialErr)
+			}
+		},
+	})
+}
+
+func runWarpClient(ctx context.Context, state *warpRouteState, client *warp.Client, dataDir string, socks netip.AddrPort) {
+	fallbackAttempted := false
+	for {
+		err := client.Start(ctx)
+		if ctx.Err() != nil {
+			return
+		}
+		if err == nil {
+			return
+		}
+		if fallbackAttempted {
+			mainLogger.Error("WARP tunnel failed after alternate endpoints: ", err)
+			return
+		}
+
+		id := client.Identity()
+		if id == nil {
+			mainLogger.Error("WARP tunnel failed and no registered identity is available for endpoint recovery: ", err)
+			return
+		}
+		mainLogger.Error("WARP initial endpoint failed; scanning for reachable endpoints: ", err)
+		scanCtx, scanCancel := context.WithTimeout(ctx, 25*time.Second)
+		endpoints, scanErr := client.Endpoints(scanCtx)
+		scanCancel()
+		_ = client.Stop()
+		if ctx.Err() != nil {
+			return
+		}
+		if scanErr != nil {
+			mainLogger.Error("WARP endpoint scan failed: ", scanErr)
+			return
+		}
+
+		oldEndpoint, _ := netip.ParseAddrPort(id.Endpoint)
+		candidates := make([]string, 0, 4)
+		seen := make(map[netip.AddrPort]struct{}, 4)
+		for _, endpoint := range endpoints {
+			ap := endpoint.AddrPort
+			if !ap.IsValid() || ap == oldEndpoint {
+				continue
+			}
+			if _, ok := seen[ap]; ok {
+				continue
+			}
+			seen[ap] = struct{}{}
+			candidates = append(candidates, ap.String())
+			if len(candidates) == cap(candidates) {
+				break
+			}
+		}
+		if len(candidates) == 0 {
+			mainLogger.Error("WARP endpoint scan found no alternate reachable endpoints")
+			return
+		}
+		mainLogger.Info("WARP endpoint scan found ", len(candidates), " alternate endpoint(s); retrying")
+		next, err := newWarpClient(dataDir, socks, id, candidates)
+		if err != nil {
+			mainLogger.Error("WARP retry initialization failed: ", err)
+			return
+		}
+		if !state.replaceClient(ctx, next) {
+			_ = next.Stop()
+			return
+		}
+		client = next
+		fallbackAttempted = true
+	}
+}
+
 func stopWarpRoute() {
 	warpRouteMu.Lock()
 	state := warpRoute
@@ -151,7 +244,10 @@ func stopWarpRoute() {
 	}
 	state.ready.Store(false)
 	state.cancel()
-	_ = state.client.Stop()
+	client, _ := state.snapshot()
+	if client != nil {
+		_ = client.Stop()
+	}
 	mainLogger.Info("WARP selected-app route stopped")
 }
 
@@ -170,7 +266,11 @@ func dialWarpTCP(ctx context.Context, target string) (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	return socksConnect(ctx, state.socks, target)
+	_, socks := state.snapshot()
+	if socks == "" {
+		return nil, errors.New("WARP SOCKS5 proxy is unavailable")
+	}
+	return socksConnect(ctx, socks, target)
 }
 
 func newWarpPacketConn() (net.PacketConn, error) {
@@ -178,7 +278,11 @@ func newWarpPacketConn() (net.PacketConn, error) {
 	if err != nil {
 		return nil, err
 	}
-	return openSocksUDP(state.socks)
+	_, socks := state.snapshot()
+	if socks == "" {
+		return nil, errors.New("WARP SOCKS5 proxy is unavailable")
+	}
+	return openSocksUDP(socks)
 }
 
 func socksConnect(ctx context.Context, proxyAddr, target string) (net.Conn, error) {

@@ -425,10 +425,21 @@ class ConfigRepository(private val context: Context) {
         val exportedAt = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(now)
         val fileName = "lumine-log-$stamp.txt"
         val file = File(exportDir, fileName)
-        val sessionLogFiles = File(context.filesDir, "logs").listFiles()
+        val logsDir = File(context.filesDir, "logs")
+        val sessionLogFiles = logsDir.listFiles()
             ?.filter { it.isFile && it.name.matches(Regex("lumine(?:\\.\\d+)?\\.log")) }
             ?.sortedByDescending { it.name.removePrefix("lumine.").removeSuffix(".log").toIntOrNull() ?: 0 }
             .orEmpty()
+        val diagnostics = logsDir.listFiles().orEmpty().filter { it.isFile }
+        val diagnosticFiles = (
+            diagnostics.filter { it.name.startsWith("crash_") }
+                .sortedByDescending { it.lastModified() }
+                .take(10) +
+                diagnostics.filter { it.name.startsWith("fds_") }
+                    .sortedByDescending { it.lastModified() }
+                    .take(20)
+            ).distinctBy { it.absolutePath }
+            .sortedBy { it.name }
         val persistedLineCount = sessionLogFiles.sumOf { logFile ->
             logFile.useLines { lines -> lines.count().toLong() }
         }
@@ -442,6 +453,7 @@ class ConfigRepository(private val context: Context) {
             writer.appendLine("VPN-Message: ${status.message}")
             writer.appendLine("Log-Files: ${sessionLogFiles.size}")
             writer.appendLine("Log-Lines: $linesToExport")
+            writer.appendLine("Diagnostic-Files: ${diagnosticFiles.size}")
             writer.appendLine("Persistence: append-only since this app installation; retained across app/VPN restarts")
             writer.appendLine()
             if (sessionLogFiles.isEmpty()) {
@@ -456,6 +468,13 @@ class ConfigRepository(private val context: Context) {
                     logFile.bufferedReader().useLines { lines ->
                         lines.forEach { writer.appendLine(it) }
                     }
+                }
+            }
+            diagnosticFiles.forEach { diagnosticFile ->
+                writer.appendLine()
+                writer.appendLine("===== ${diagnosticFile.name} =====")
+                diagnosticFile.bufferedReader().useLines { lines ->
+                    lines.forEach { writer.appendLine(it) }
                 }
             }
         }

@@ -600,7 +600,9 @@ class LumineVpnService : VpnService() {
         }
 
         if (shouldStopCore) {
+            FdDiag.dump(filesDir, "core_stop_before", "coreStarted=$coreStarted coreOwnsTunFd=$coreOwnsTunFd")
             runCatching { Mobile.stopLumine() }
+            FdDiag.dump(filesDir, "core_stop_after", "Go stop returned")
         } else {
             closePendingTunFd()
         }
