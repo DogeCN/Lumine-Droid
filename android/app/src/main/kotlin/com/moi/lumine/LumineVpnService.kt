@@ -4,6 +4,7 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Intent
+import android.net.ConnectivityManager
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
@@ -202,7 +203,7 @@ class LumineVpnService : VpnService() {
                             ): Int {
                                 if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || warpPackages.isEmpty()) return 0
                                 return try {
-                                    val uid = getConnectionOwnerUid(
+                                    val uid = getSystemService(ConnectivityManager::class.java).getConnectionOwnerUid(
                                         protocol,
                                         InetSocketAddress(InetAddress.getByName(localAddress), localPort),
                                         InetSocketAddress(InetAddress.getByName(remoteAddress), remotePort)
