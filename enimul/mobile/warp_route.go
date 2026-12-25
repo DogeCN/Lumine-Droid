@@ -30,8 +30,11 @@ type warpRouteState struct {
 	mu     sync.RWMutex
 	client *warp.Client
 	cancel context.CancelFunc
-	ready  atomic.Bool
-	socks  string
+	ready         atomic.Bool
+	everReady     atomic.Bool
+	probeFailures atomic.Int32
+	recovering    atomic.Bool
+	socks         string
 }
 
 func (s *warpRouteState) snapshot() (*warp.Client, string) {
@@ -138,13 +141,18 @@ func startWarpRoute(dataDir string) {
 				ip, probeErr := current.EgressIP(probeCtx)
 				probeCancel()
 				if probeErr == nil {
+					state.everReady.Store(true)
+					state.probeFailures.Store(0)
 					if state.ready.CompareAndSwap(false, true) {
-						mainLogger.Info("WARP tunnel ready; selected apps use egress ", ip.String())
+						mainLogger.Info("WARP egress probe succeeded; selected-app route enabled (health checks continue), egress ", ip.String())
 					}
 					continue
 				}
 				if state.ready.Swap(false) {
 					mainLogger.Error("WARP egress probe failed; selected-app WARP traffic is paused: ", probeErr)
+				}
+				if state.everReady.Load() && state.probeFailures.Add(1) >= 2 && state.recovering.CompareAndSwap(false, true) {
+					go recoverWarpEndpoint(ctx, state)
 				}
 			}
 		}
@@ -163,6 +171,43 @@ func newWarpClient(dataDir string, socks netip.AddrPort, id *warp.Identity, endp
 			}
 		},
 	})
+}
+
+func recoverWarpEndpoint(ctx context.Context, state *warpRouteState) {
+	defer state.recovering.Store(false)
+	state.probeFailures.Store(0)
+	client, _ := state.snapshot()
+	if client == nil || ctx.Err() != nil {
+		return
+	}
+
+	currentEndpoint := client.Stats().Endpoint
+	mainLogger.Error("WARP egress probe failed repeatedly; scanning for a new endpoint")
+	scanCtx, scanCancel := context.WithTimeout(ctx, 25*time.Second)
+	endpoints, err := client.Endpoints(scanCtx)
+	scanCancel()
+	if err != nil {
+		if ctx.Err() == nil {
+			mainLogger.Error("WARP recovery endpoint scan failed: ", err)
+		}
+		return
+	}
+
+	for _, endpoint := range endpoints {
+		if ctx.Err() != nil {
+			return
+		}
+		if !endpoint.AddrPort.IsValid() || endpoint.AddrPort == currentEndpoint {
+			continue
+		}
+		if err := client.SetEndpoint(endpoint); err != nil {
+			mainLogger.Error("WARP recovery endpoint ", endpoint.AddrPort, " failed: ", err)
+			continue
+		}
+		mainLogger.Info("WARP recovery switched to endpoint ", endpoint.AddrPort)
+		return
+	}
+	mainLogger.Error("WARP recovery found no alternate reachable endpoint")
 }
 
 func runWarpClient(ctx context.Context, state *warpRouteState, client *warp.Client, dataDir string, socks netip.AddrPort) {
