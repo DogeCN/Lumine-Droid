@@ -291,9 +291,12 @@ func stopWarpRoute() {
 	state.cancel()
 	client, _ := state.snapshot()
 	if client != nil {
-		_ = client.Stop()
+		// warp-sdk drains active SOCKS connections for up to ten seconds in
+		// Stop. Do not make VPN shutdown wait for that grace period; the
+		// canceled route is already detached and can finish cleanup safely.
+		go func() { _ = client.Stop() }()
 	}
-	mainLogger.Info("WARP selected-app route stopped")
+	mainLogger.Info("WARP selected-app route stopped; tunnel cleanup continues in background")
 }
 
 func currentWarpRoute() (*warpRouteState, error) {
