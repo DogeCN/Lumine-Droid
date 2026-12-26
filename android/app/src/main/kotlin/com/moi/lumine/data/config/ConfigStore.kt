@@ -42,50 +42,28 @@ class ConfigStore(context: Context) {
             if (beforeRoot.has(key)) beforeRoutes.put(key, beforeRoot.get(key))
             if (afterRoot.has(key)) afterRoutes.put(key, afterRoot.get(key))
         }
-        return if (canonicalJson(beforeRoutes) == canonicalJson(afterRoutes)) {
+        return if (jsonEquivalent(beforeRoutes, afterRoutes)) {
             ApplyMode.HotSwap
         } else {
             ApplyMode.RebuildTunnel
         }
     }
 
-    private fun canonicalJson(value: Any?): String = when (value) {
-        is JSONObject -> {
-            val sorted = JSONObject()
-            value.keys().asSequence().toList().sorted().forEach { key ->
-                sorted.put(key, canonicalValue(value.get(key)))
+    private fun jsonEquivalent(left: Any?, right: Any?): Boolean = when {
+        left is JSONObject && right is JSONObject -> {
+            val leftKeys = left.keys().asSequence().toSet()
+            val rightKeys = right.keys().asSequence().toSet()
+            leftKeys == rightKeys && leftKeys.all { key ->
+                jsonEquivalent(left.get(key), right.get(key))
             }
-            sorted.toString()
         }
-        is JSONArray -> {
-            val normalized = JSONArray()
-            for (index in 0 until value.length()) {
-                normalized.put(canonicalValue(value.get(index)))
+        left is JSONArray && right is JSONArray -> {
+            left.length() == right.length() && (0 until left.length()).all { index ->
+                jsonEquivalent(left.get(index), right.get(index))
             }
-            normalized.toString()
         }
-        is String -> JSONObject.quote(value)
-        is Number, is Boolean -> value.toString()
-        JSONObject.NULL -> "null"
-        else -> throw IOException("Unsupported JSON value: ${value?.javaClass?.name}")
-    }
-
-    private fun canonicalValue(value: Any?): Any? = when (value) {
-        is JSONObject -> {
-            val sorted = JSONObject()
-            value.keys().asSequence().toList().sorted().forEach { key ->
-                sorted.put(key, canonicalValue(value.get(key)))
-            }
-            sorted
-        }
-        is JSONArray -> {
-            val normalized = JSONArray()
-            for (index in 0 until value.length()) {
-                normalized.put(canonicalValue(value.get(index)))
-            }
-            normalized
-        }
-        else -> value
+        left is Number && right is Number -> left.toDouble() == right.toDouble()
+        else -> left == right
     }
 
     fun writeRaw(name: String, rawJson: String): String {
