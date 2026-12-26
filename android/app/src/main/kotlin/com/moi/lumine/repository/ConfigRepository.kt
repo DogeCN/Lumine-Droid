@@ -115,7 +115,6 @@ class ConfigRepository(private val context: Context) {
 
     private fun stripDisabled(config: LumineConfig, name: String): LumineConfig {
         val snap = loadDisabledSnapshots(name)
-        if (snap.length() == 0) return config
         val dp = config.domainPolicies.toMutableMap()
         val ip = config.ipPolicies.toMutableMap()
         val keys = snap.keys()
@@ -179,11 +178,7 @@ class ConfigRepository(private val context: Context) {
                         null
                     }
 
-                    val config = if (assetJson != null) {
-                        adapter.fromJson(assetJson) ?: LumineConfig()
-                    } else {
-                        LumineConfig()
-                    }
+                    val config = if (assetJson != null) adapter.fromJson(assetJson) ?: LumineConfig() else LumineConfig()
                     saveConfigLocked("config", config)
                     return@synchronized mergeDisabledSnapshots(config, "config")
                 }

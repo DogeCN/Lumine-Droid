@@ -183,7 +183,6 @@
       "mode": "tls-rf"
     },
     "*.facebook.com;*.facebook.net;*.fb.com;*.fbcdn.net;*.fbsbx.com;*.meta.ai;*.meta.com;facebook.com;facebook.net;fb.com;fbcdn.net;fbsbx.com;meta.ai;meta.com": {
-      "block_udp_443": true,
       "mode": "tls-rf",
       "nat64_prefix": "2001:67c:2960:6464::"
     },
@@ -199,7 +198,6 @@
       "host": "146.75.48.133"
     },
     "*.googlevideo.com": {
-      "block_udp_443": false,
       "dns_mode": "prefer_ipv6"
     },
     "*.indiatimes.com;*.instagram.com;*.istockphoto.com;*.jtvnw.net;*.lemonde.fr;*.libgen.li;*.linkedin.com;*.m.me;*.matrix.org;*.messenger.com;*.nadeko.net;*.nerdvpn.de;*.netflix.com;*.nicovideo.jp;*.npmjs.com;*.nyaa.si;*.oculus.com;*.openstreetmap.org;*.osm.org;*.playboyplus.com;*.playstation.com;*.private-user-images.githubusercontent.com;*.prod-publishers-content.s3.us-east-1.amazonaws.com": {
@@ -423,6 +421,5 @@
     "zws5-1.web.telegram.org;zws5.web.telegram.org": {
       "host": "149.154.170.200"
     }
-  },
-  "block_udp_443": true
+  }
 }

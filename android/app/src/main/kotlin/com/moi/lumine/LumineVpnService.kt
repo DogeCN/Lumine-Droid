@@ -48,6 +48,7 @@ class LumineVpnService : VpnService() {
     @Volatile private var coreStarted = false
     @Volatile private var coreOwnsTunFd = false
     @Volatile private var pendingStopRequested = false
+    @Volatile private var pendingReload = false
     @Volatile private var coreStopIssued = false
     @Volatile private var suppressAutoRestart = false
     @Volatile private var lastWatchdogRecoveryAt = 0L
@@ -67,6 +68,23 @@ class LumineVpnService : VpnService() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val action = intent?.action
+        if (action == ACTION_RELOAD) {
+            val reloadConfig = intent.getStringExtra(EXTRA_CONFIG_NAME)?.takeIf { it.isNotBlank() }
+                ?: repository.getLastRunningConfigName()
+            if (reloadConfig != null) {
+                configName = reloadConfig
+                repository.setSelectedConfigName(reloadConfig)
+                repository.setVpnShouldRun(true, reloadConfig)
+                VpnRuntimeState.setStatus("starting", "正在热更新配置")
+                if (Mobile.isRunning() || isStarting || isStopping || vpnInterface != null) {
+                    pendingReload = true
+                    stopVpn()
+                } else {
+                    startVpn()
+                }
+            }
+            return START_STICKY
+        }
         if (action == ACTION_STOP) {
             startForeground(NOTIFICATION_ID, buildNotification("正在停止代理"))
             repository.resetCrashCounter()
@@ -321,6 +339,7 @@ class LumineVpnService : VpnService() {
                 runCatching { tun?.close() }
 
                 withContext(Dispatchers.Main) {
+                    if (pendingReload) return@withContext
                     runCatching {
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                             stopForeground(STOP_FOREGROUND_REMOVE)
@@ -337,6 +356,10 @@ class LumineVpnService : VpnService() {
             } finally {
                 isStarting = false
                 isStopping = false
+            }
+            if (pendingReload) {
+                pendingReload = false
+                withContext(Dispatchers.Main) { startVpn() }
             }
         }
     }
@@ -670,6 +693,7 @@ class LumineVpnService : VpnService() {
 
     companion object {
         const val ACTION_STOP = "STOP"
+        const val ACTION_RELOAD = "RELOAD"
         const val EXTRA_CONFIG_NAME = "CONFIG_NAME"
         const val EXTRA_REQUEST_VPN_PERMISSION = "REQUEST_VPN_PERMISSION"
         private const val NOTIFICATION_CHANNEL_ID = "lumine_vpn"

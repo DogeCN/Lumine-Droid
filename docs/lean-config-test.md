@@ -49,8 +49,8 @@
   + IP 4 条（`10.0.0.0/8`、`172.16.0.0/12`、`192.168.0.0/16`、`fc00::/7` 直连），
   对照默认 101 个存储组 / 777 个展开匹配模式；
 - **与默认配置逐字节一致**的字段：`dns`、`ttl_probing`、`default_policy`、
-  `log_level`、`socks5_address`、`http_address`、`block_udp_443`
-  —— 保证 DNS、分流回退、UDP 443 拦截行为不变，唯一变量是规则；
+  `log_level`、`socks5_address`、`http_address`
+  —— 保证 DNS 与分流回退行为不变，唯一变量是规则；
 - 所有字段均为现有模型已知字段（Moshi `failOnUnknown` 可导入，Go `CheckConfig` 可通过），
   已由测试 `TestDocsLeanConfigStaysMinimal` 守护；
 - **注意**：内置 GFW 分域列表在 Go 核心里，与配置无关，两套配置下完全相同。

@@ -1,5 +1,6 @@
 package com.moi.lumine.ui.screens
 
+import android.content.Context
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -44,6 +45,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
@@ -52,8 +54,23 @@ import com.moi.lumine.network.NetworkMonitor
 import com.moi.lumine.ui.ConfigViewModel
 import com.moi.lumine.ui.components.RadioOptionRow
 import com.moi.lumine.ui.components.SectionHeader
+import org.json.JSONObject
 
 private const val DEFAULT_NAT64_PREFIX = "2001:67c:2960:6464::"
+private data class RuleNat64Profile(val name: String, val prefix: String)
+
+private fun loadRuleNat64Profiles(context: Context): List<RuleNat64Profile> = runCatching {
+    val raw = context.getSharedPreferences("lumine_profiles", Context.MODE_PRIVATE)
+        .getString("nat64_profiles", null) ?: return@runCatching emptyList()
+    val items = JSONObject(raw).optJSONArray("items") ?: return@runCatching emptyList()
+    buildList {
+        for (i in 0 until items.length()) {
+            val entry = items.getJSONObject(i)
+            val prefix = entry.optString("prefix").trim()
+            if (prefix.isNotEmpty()) add(RuleNat64Profile(entry.optString("name", prefix), prefix))
+        }
+    }
+}.getOrDefault(emptyList())
 
 private fun sanitizeHost(raw: String): String {
     val t = raw.trim()
@@ -98,19 +115,22 @@ fun RuleEditorScreen(navController: NavController, viewModel: ConfigViewModel, t
     var host by remember(ruleKey, initialPolicy) { mutableStateOf(initialPolicy.host ?: "") }
     var mapTo by remember(ruleKey, initialPolicy) { mutableStateOf(initialPolicy.mapTo ?: "") }
     var tls13Only by remember(ruleKey, initialPolicy) { mutableStateOf(initialPolicy.tls13Only ?: false) }
+    val context = LocalContext.current
+    val nat64Profiles = remember(context) { loadRuleNat64Profiles(context) }
     var nat64Enabled by remember(ruleKey, initialPolicy) {
         mutableStateOf(!initialPolicy.nat64Prefix.isNullOrBlank())
     }
     var nat64Prefix by remember(ruleKey, initialPolicy) {
         mutableStateOf(initialPolicy.nat64Prefix ?: DEFAULT_NAT64_PREFIX)
     }
+    var nat64ProfileMenuExpanded by remember(ruleKey) { mutableStateOf(false) }
+    var useCustomNat64 by remember(ruleKey, initialPolicy, nat64Profiles) {
+        mutableStateOf(nat64Profiles.none { it.prefix == initialPolicy.nat64Prefix })
+    }
     var dnsMode by remember(ruleKey, initialPolicy) {
         mutableStateOf(initialPolicy.dnsMode ?: "")
     }
     var dnsModeMenuExpanded by remember(ruleKey) { mutableStateOf(false) }
-    var blockUdp443 by remember(ruleKey, initialPolicy) {
-        mutableStateOf(initialPolicy.blockUdp443)
-    }
     var numRecordsText by remember(ruleKey, initialPolicy) {
         mutableStateOf(initialPolicy.numRecords?.toString() ?: "")
     }
@@ -152,7 +172,6 @@ fun RuleEditorScreen(navController: NavController, viewModel: ConfigViewModel, t
                             host = sanitizeHost(host).ifEmpty { null },
                             mapTo = mapTo.ifEmpty { null },
                             dnsMode = dnsMode.ifEmpty { null },
-                            blockUdp443 = blockUdp443,
                             tls13Only = tls13Only,
                             nat64Prefix = if (nat64Enabled && nat64Prefix.isNotBlank()) {
                                 nat64Prefix.trim()
@@ -357,55 +376,48 @@ fun RuleEditorScreen(navController: NavController, viewModel: ConfigViewModel, t
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Spacer(modifier = Modifier.height(8.dp))
-                OutlinedTextField(
-                    value = nat64Prefix,
-                    onValueChange = { nat64Prefix = it },
-                    enabled = nat64Enabled,
-                    label = { Text("NAT64 前缀") },
-                    modifier = Modifier.fillMaxWidth(),
-                    placeholder = { Text("2001:67c:2960:6464::") },
-                    supportingText = {
-                        Text(
-                            "支持裸前缀或 CIDR（如 2001:67c:2960:6464::/96）。" +
-                                "常用前缀：level66 2001:67c:2960:6464:: · nat64.net 2a01:4f9:c010:3f02:64:: · ZTVI 2602:fc59:11:64::"
-                        )
+                Box {
+                    OutlinedButton(
+                        onClick = { nat64ProfileMenuExpanded = true },
+                        enabled = nat64Enabled,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        val selected = nat64Profiles.firstOrNull { it.prefix == nat64Prefix }
+                        Text(if (useCustomNat64 || selected == null) "自定义 NAT64 前缀" else "${selected.name} · ${selected.prefix}")
                     }
-                )
-                TextButton(
-                    onClick = { nat64Prefix = DEFAULT_NAT64_PREFIX },
-                    enabled = nat64Enabled
-                ) {
-                    Text("填入默认前缀 $DEFAULT_NAT64_PREFIX")
-                }
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { blockUdp443 = blockUdp443 != true }
-                        .padding(vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Checkbox(checked = blockUdp443 == true, onCheckedChange = null)
-                    Column {
-                        Text(
-                            text = "Block UDP 443 (QUIC)",
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Text(
-                            text = if (blockUdp443 == null) {
-                                "当前沿用全局设置；开启/关闭后将覆盖全局值。"
-                            } else {
-                                "当前为规则级覆盖；可重置为沿用全局设置。"
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                    DropdownMenu(
+                        expanded = nat64ProfileMenuExpanded,
+                        onDismissRequest = { nat64ProfileMenuExpanded = false }
+                    ) {
+                        nat64Profiles.forEach { profile ->
+                            DropdownMenuItem(
+                                text = { Text("${profile.name} · ${profile.prefix}") },
+                                onClick = {
+                                    nat64Prefix = profile.prefix
+                                    useCustomNat64 = false
+                                    nat64ProfileMenuExpanded = false
+                                }
+                            )
+                        }
+                        DropdownMenuItem(
+                            text = { Text("自定义前缀") },
+                            onClick = {
+                                useCustomNat64 = true
+                                nat64ProfileMenuExpanded = false
+                            }
                         )
                     }
                 }
-                if (blockUdp443 != null) {
-                    TextButton(onClick = { blockUdp443 = null }) {
-                        Text("重置为全局设置")
-                    }
+                if (useCustomNat64 || nat64Profiles.isEmpty()) {
+                    OutlinedTextField(
+                        value = nat64Prefix,
+                        onValueChange = { nat64Prefix = it },
+                        enabled = nat64Enabled,
+                        label = { Text("自定义 NAT64 前缀") },
+                        modifier = Modifier.fillMaxWidth(),
+                        placeholder = { Text(DEFAULT_NAT64_PREFIX) },
+                        supportingText = { Text("也可先在「代理 → NAT64」中保存配置，再从列表选择。") }
+                    )
                 }
                 Spacer(modifier = Modifier.height(24.dp))
                 SectionHeader(text = "高级参数（可选）")

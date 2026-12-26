@@ -2,6 +2,9 @@ package com.moi.lumine.ui
 
 import android.app.Application
 import android.net.Uri
+import android.content.Intent
+import androidx.core.content.ContextCompat
+import com.moi.lumine.LumineVpnService
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.moi.lumine.RuntimeLogSnapshot
@@ -266,7 +269,18 @@ class ConfigViewModel(application: Application) : AndroidViewModel(application) 
         if (!configIsLoaded()) return
         val name = _selectedConfigName.value
         val config = _currentConfig.value
-        viewModelScope.launch { reportConfigFailure { repository.saveConfig(name, config) } }
+        viewModelScope.launch {
+            reportConfigFailure {
+                repository.saveConfig(name, config)
+                if (LumineVpnService.isServiceRunning) {
+                    val intent = Intent(getApplication(), LumineVpnService::class.java).apply {
+                        action = LumineVpnService.ACTION_RELOAD
+                        putExtra(LumineVpnService.EXTRA_CONFIG_NAME, name)
+                    }
+                    ContextCompat.startForegroundService(getApplication(), intent)
+                }
+            }
+        }
     }
 
     fun updateConfig(updated: LumineConfig) {

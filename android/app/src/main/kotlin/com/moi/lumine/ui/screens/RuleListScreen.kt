@@ -128,7 +128,6 @@ fun RuleListScreen(navController: NavController, viewModel: ConfigViewModel) {
                         type = "domain",
                         policy = config.domainPolicies[key] ?: Policy(),
                         defaultPolicy = config.defaultPolicy,
-                        globalBlockUdp443 = config.blockUdp443,
                         enabled = key !in disabledRules,
                         onToggle = { enabled -> viewModel.setRuleEnabled(key, enabled) },
                         onClick = {
@@ -150,7 +149,6 @@ fun RuleListScreen(navController: NavController, viewModel: ConfigViewModel) {
                         type = "ip",
                         policy = config.ipPolicies[key] ?: Policy(),
                         defaultPolicy = config.defaultPolicy,
-                        globalBlockUdp443 = config.blockUdp443,
                         enabled = key !in disabledRules,
                         onToggle = { enabled -> viewModel.setRuleEnabled(key, enabled) },
                         onClick = {
@@ -250,7 +248,6 @@ fun RuleItem(
     type: String,
     policy: Policy,
     defaultPolicy: Policy,
-    globalBlockUdp443: Boolean?,
     enabled: Boolean,
     onToggle: (Boolean) -> Unit,
     onClick: () -> Unit
@@ -275,17 +272,13 @@ fun RuleItem(
                 )
                 val effectiveNat64 = policy.nat64Prefix ?: defaultPolicy.nat64Prefix
                 val effectiveMode = policy.mode ?: defaultPolicy.mode
-                val effectiveBlockUdp443 = policy.blockUdp443
-                    ?: defaultPolicy.blockUdp443
-                    ?: globalBlockUdp443
-                if (!effectiveNat64.isNullOrBlank() || effectiveMode == "tls-rf" || effectiveBlockUdp443 == true) {
+                if (!effectiveNat64.isNullOrBlank() || effectiveMode == "tls-rf") {
                     Row(
                         horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(4.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         if (!effectiveNat64.isNullOrBlank()) PolicyBadge("NAT64")
                         if (effectiveMode == "tls-rf") PolicyBadge("TLS-RF")
-                        if (effectiveBlockUdp443 == true) PolicyBadge("Block UDP 443")
                     }
                 }
             }

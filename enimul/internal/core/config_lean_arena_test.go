@@ -108,9 +108,6 @@ func TestDocsLeanConfigStaysMinimal(t *testing.T) {
 		t.Fatalf("lean config must stay minimal, got %d domain / %d ip rules",
 			len(conf.DomainPolicies), len(conf.IpPolicies))
 	}
-	if !conf.BlockUDP443 {
-		t.Fatal("lean config must keep block_udp_443 = true (same as default)")
-	}
 	for _, key := range []string{"arena.ai", "*.arena.ai"} {
 		policy, ok := conf.DomainPolicies[key]
 		if !ok {
