@@ -42,7 +42,50 @@ class ConfigStore(context: Context) {
             if (beforeRoot.has(key)) beforeRoutes.put(key, beforeRoot.get(key))
             if (afterRoot.has(key)) afterRoutes.put(key, afterRoot.get(key))
         }
-        return if (beforeRoutes.similar(afterRoutes)) ApplyMode.HotSwap else ApplyMode.RebuildTunnel
+        return if (canonicalJson(beforeRoutes) == canonicalJson(afterRoutes)) {
+            ApplyMode.HotSwap
+        } else {
+            ApplyMode.RebuildTunnel
+        }
+    }
+
+    private fun canonicalJson(value: Any?): String = when (value) {
+        is JSONObject -> {
+            val sorted = JSONObject()
+            value.keys().asSequence().toList().sorted().forEach { key ->
+                sorted.put(key, canonicalValue(value.get(key)))
+            }
+            sorted.toString()
+        }
+        is JSONArray -> {
+            val normalized = JSONArray()
+            for (index in 0 until value.length()) {
+                normalized.put(canonicalValue(value.get(index)))
+            }
+            normalized.toString()
+        }
+        is String -> JSONObject.quote(value)
+        is Number, is Boolean -> value.toString()
+        JSONObject.NULL -> "null"
+        else -> throw IOException("Unsupported JSON value: ${value?.javaClass?.name}")
+    }
+
+    private fun canonicalValue(value: Any?): Any? = when (value) {
+        is JSONObject -> {
+            val sorted = JSONObject()
+            value.keys().asSequence().toList().sorted().forEach { key ->
+                sorted.put(key, canonicalValue(value.get(key)))
+            }
+            sorted
+        }
+        is JSONArray -> {
+            val normalized = JSONArray()
+            for (index in 0 until value.length()) {
+                normalized.put(canonicalValue(value.get(index)))
+            }
+            normalized
+        }
+        else -> value
     }
 
     fun writeRaw(name: String, rawJson: String): String {
