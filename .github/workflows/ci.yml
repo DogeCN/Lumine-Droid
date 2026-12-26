@@ -35,6 +35,22 @@ jobs:
             tun2socks/go.sum
           cache: true
 
+      - name: Check gofmt on changed Go files
+        shell: bash
+        run: |
+          files=(
+            enimul/internal/core/policy.go
+            enimul/internal/core/nat64.go
+            enimul/internal/core/nat64_test.go
+            enimul/internal/core/nat64_dns_policy_test.go
+          )
+          unformatted="$(gofmt -l "${files[@]}")"
+          if [[ -n "$unformatted" ]]; then
+            echo "::error::Go files need gofmt: $unformatted"
+            gofmt -d "${files[@]}"
+            exit 1
+          fi
+
       - name: Set up Java
         uses: actions/setup-java@v6
         with:
