@@ -5,8 +5,11 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.moi.lumine.RuntimeLogSnapshot
-import com.moi.lumine.VpnRuntimeState
-import com.moi.lumine.VpnStatus
+import com.moi.lumine.RuntimeLogStore
+import com.moi.lumine.ConnectionState
+import com.moi.lumine.VpnController
+import com.moi.lumine.core.bridge.LumineCoreGateway
+import com.moi.lumine.data.config.ApplyMode
 import com.moi.lumine.model.LumineConfig
 import com.moi.lumine.model.Policy
 import com.moi.lumine.repository.ExportedLogFile
@@ -37,6 +40,7 @@ class RuleListState(
 
 class ConfigViewModel(application: Application) : AndroidViewModel(application) {
     private val repository = ConfigRepository(application)
+    private val core = LumineCoreGateway.get(application)
 
     private var configLoadJob: Job? = null
     private var loadedConfigName: String? = null
@@ -137,11 +141,13 @@ class ConfigViewModel(application: Application) : AndroidViewModel(application) 
     private val _logExportMessage = MutableStateFlow<String?>(null)
     val logExportMessage: StateFlow<String?> = _logExportMessage
 
-    val logSnapshot: StateFlow<RuntimeLogSnapshot> = VpnRuntimeState.logSnapshot
-    val isVpnActive: StateFlow<Boolean> = VpnRuntimeState.isVpnActive
+    val logSnapshot: StateFlow<RuntimeLogSnapshot> = RuntimeLogStore.logSnapshot
+    val isVpnActive: StateFlow<Boolean> = VpnController.state
+        .map { it.tunnelActive }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, VpnController.state.value.tunnelActive)
 
-    val vpnStatus: StateFlow<VpnStatus> = VpnRuntimeState.status
-    val isLogCaptureEnabled: StateFlow<Boolean> = VpnRuntimeState.isLogCaptureEnabled
+    val vpnStatus: StateFlow<ConnectionState> = VpnController.state
+    val isLogCaptureEnabled: StateFlow<Boolean> = RuntimeLogStore.isLogCaptureEnabled
 
     private val _editingRuleKey = MutableStateFlow<String?>(null)
     val editingRuleKey: StateFlow<String?> = _editingRuleKey
@@ -153,11 +159,11 @@ class ConfigViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun clearLogs() {
-        VpnRuntimeState.clearLogs()
+        RuntimeLogStore.clearLogs()
     }
 
     fun toggleLogCapture() {
-        VpnRuntimeState.toggleLogCapture()
+        RuntimeLogStore.toggleLogCapture()
     }
 
     fun exportLogs() {
@@ -256,6 +262,20 @@ class ConfigViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    private suspend fun applySavedConfigIfActive(name: String) {
+        val state = VpnController.state.value
+        if (!state.coreRunning || state.activeConfig != name) return
+        val raw = repository.readRawConfig(name)
+            ?: throw IllegalStateException("保存后的配置无法读取")
+        val result = core.applyConfig(raw)
+        when {
+            result.isBlank() -> Unit
+            result.startsWith("rebuild_required:") -> VpnController.requestTunnelRebuild(getApplication(), name)
+            result.startsWith("restart_required:") -> VpnController.requestCoreRestart(getApplication(), name)
+            else -> throw IllegalStateException(result)
+        }
+    }
+
     private fun configIsLoaded(): Boolean {
         if (loadedConfigName == _selectedConfigName.value) return true
         _configError.value = "配置尚未成功加载，已阻止保存以保护原文件。"
@@ -266,7 +286,30 @@ class ConfigViewModel(application: Application) : AndroidViewModel(application) 
         if (!configIsLoaded()) return
         val name = _selectedConfigName.value
         val config = _currentConfig.value
-        viewModelScope.launch { reportConfigFailure { repository.saveConfig(name, config) } }
+        viewModelScope.launch {
+            reportConfigFailure {
+                val wasActive = VpnController.state.value.coreRunning &&
+                    VpnController.state.value.activeConfig == name
+                val previous = if (wasActive) repository.readRawConfig(name) else null
+                val mode = repository.saveConfig(name, config)
+                if (wasActive) {
+                    val raw = repository.readRawConfig(name)
+                        ?: throw IllegalStateException("保存后的配置无法读取")
+                    val result = if (mode == ApplyMode.HotSwap) core.applyConfig(raw) else "rebuild_required: route-affecting config changed"
+                    when {
+                        result.isBlank() -> Unit
+                        result.startsWith("rebuild_required:") ->
+                            VpnController.requestTunnelRebuild(getApplication(), name)
+                        result.startsWith("restart_required:") ->
+                            VpnController.requestCoreRestart(getApplication(), name)
+                        else -> {
+                            if (previous != null) repository.restoreRawConfig(name, previous)
+                            throw IllegalStateException(result)
+                        }
+                    }
+                }
+            }
+        }
     }
 
     fun updateConfig(updated: LumineConfig) {
@@ -304,7 +347,10 @@ class ConfigViewModel(application: Application) : AndroidViewModel(application) 
                     continue
                 }
                 _currentConfig.value = updated
-                reportConfigFailure { repository.saveConfig(name, updated) }
+                reportConfigFailure {
+                    repository.saveConfig(name, updated)
+                    applySavedConfigIfActive(name)
+                }
                 return@launch
             }
         }
@@ -317,6 +363,7 @@ class ConfigViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             reportConfigFailure {
                 repository.setRuleEnabled(name, config, key, enabled)
+                applySavedConfigIfActive(name)
                 val disabled = repository.disabledRuleKeys(name)
                 if (_selectedConfigName.value == name) _disabledRuleKeys.value = disabled
             }
@@ -330,6 +377,7 @@ class ConfigViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             reportConfigFailure {
                 val updated = repository.deleteRule(name, config, key)
+                applySavedConfigIfActive(name)
                 val disabled = repository.disabledRuleKeys(name)
                 if (_selectedConfigName.value == name && _currentConfig.value === config) {
                     _currentConfig.value = updated
@@ -341,6 +389,41 @@ class ConfigViewModel(application: Application) : AndroidViewModel(application) 
 
     fun applyConfig(name: String) {
         loadConfig(name)
+    }
+
+    fun activateConfig(name: String) {
+        val previous = VpnController.state.value.activeConfig
+        loadConfig(name)
+        viewModelScope.launch {
+            val state = VpnController.state.value
+            when {
+                state.coreRunning -> {
+                    val raw = repository.readRawConfig(name)
+                    if (raw == null) {
+                        _configError.value = "无法读取配置 $name，当前连接未更改。"
+                        return@launch
+                    }
+                    when (val result = core.applyConfig(raw)) {
+                        "" -> VpnController.requestSetActiveConfig(getApplication(), name)
+                        else -> when {
+                            result.startsWith("rebuild_required:") ->
+                                VpnController.requestTunnelRebuild(getApplication(), name)
+                            result.startsWith("restart_required:") ->
+                                VpnController.requestCoreRestart(getApplication(), name)
+                            else -> {
+                                if (previous != null) {
+                                    repository.setSelectedConfigName(previous)
+                                    loadConfig(previous)
+                                }
+                                _configError.value = "配置未应用：$result"
+                            }
+                        }
+                    }
+                }
+                state.phase == "starting" || state.phase == "stopping" || state.tunnelActive ->
+                    VpnController.requestTunnelRebuild(getApplication(), name)
+            }
+        }
     }
 
     fun addSubscription(name: String, url: String) {
@@ -371,7 +454,7 @@ class ConfigViewModel(application: Application) : AndroidViewModel(application) 
             )
             _subscriptionBusyId.value = NEW_SUBSCRIPTION_ID
             try {
-                val config = repository.downloadConfig(trimmedUrl) { status ->
+                val downloaded = repository.downloadConfigDocument(trimmedUrl) { status ->
                     _subscriptionImportState.value = status.toImportState(trimmedName)
                 }
                 _subscriptionImportState.value = SubscriptionImportState(
@@ -382,7 +465,7 @@ class ConfigViewModel(application: Application) : AndroidViewModel(application) 
                     isRunning = true
                 )
                 val configName = repository.generateConfigName(trimmedName)
-                repository.saveConfig(configName, config)
+                repository.saveRawConfig(configName, downloaded.rawJson)
 
                 val subscription = SubscriptionProfile(
                     id = configName,
@@ -421,8 +504,9 @@ class ConfigViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             _subscriptionBusyId.value = subscription.id
             try {
-                val config = repository.downloadConfig(subscription.url)
-                repository.saveConfig(subscription.configName, config)
+                val downloaded = repository.downloadConfigDocument(subscription.url)
+                repository.saveRawConfig(subscription.configName, downloaded.rawJson)
+                applySavedConfigIfActive(subscription.configName)
                 val updatedSubscription = subscription.copy(updatedAt = System.currentTimeMillis())
                 val updated = _subscriptions.value.map {
                     if (it.id == subscription.id) updatedSubscription else it
@@ -453,8 +537,9 @@ class ConfigViewModel(application: Application) : AndroidViewModel(application) 
             try {
                 for (subscription in items) {
                     _subscriptionBusyId.value = subscription.id
-                    val config = repository.downloadConfig(subscription.url)
-                    repository.saveConfig(subscription.configName, config)
+                    val downloaded = repository.downloadConfigDocument(subscription.url)
+                    repository.saveRawConfig(subscription.configName, downloaded.rawJson)
+                    applySavedConfigIfActive(subscription.configName)
                     _subscriptions.value = _subscriptions.value.map {
                         if (it.id == subscription.id) it.copy(updatedAt = System.currentTimeMillis()) else it
                     }

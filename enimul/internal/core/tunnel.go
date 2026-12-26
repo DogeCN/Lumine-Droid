@@ -207,6 +207,7 @@ func handleHTTP(
 func handleTLS(logger log.Logger, recordLen int,
 	p *Policy, originHost, oldTarget, target, originPort string,
 	br *bufio.Reader, cliConn, dstConn net.Conn) (_ net.Conn, _ bool) {
+	snapshot := CurrentRoutingSnapshot()
 	record := make([]byte, recordLen)
 	if _, err := io.ReadFull(br, record); err != nil {
 		logger.Error("Read first record: ", err)
@@ -238,7 +239,7 @@ func handleTLS(logger log.Logger, recordLen int,
 		logger.Info("Mismatched SNI: ", sniStr)
 		switch p.SniffOverrideMode {
 		case SniffOverrideRouteOnly:
-			if sniPolicy, exists := domainMatcher.Find(sniStr); exists {
+			if sniPolicy, exists := snapshot.DomainMatcher.Find(sniStr); exists {
 				if sniPolicy.Mode == ModeBlock {
 					logger.Info("Connection blocked: ", sniStr)
 					return
@@ -252,8 +253,8 @@ func handleTLS(logger log.Logger, recordLen int,
 				logger.Info("New policy: ", p)
 			}
 		case SniffOverrideAlways, SniffOverridePolicyExists:
-			newDst, sniPolicy, failed, blocked, policyNotExists := genPolicy(
-				logger, sniStr, false, p.SniffOverrideMode == SniffOverridePolicyExists)
+			newDst, sniPolicy, failed, blocked, policyNotExists := genPolicyFrom(
+				snapshot, logger, sniStr, false, p.SniffOverrideMode == SniffOverridePolicyExists)
 			switch {
 			case failed:
 				logger.Error("Failed to generate SNI policy; falling back to origin")

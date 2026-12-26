@@ -1,60 +1,68 @@
 package com.moi.lumine
 
-import android.content.Intent
 import android.net.VpnService
 import android.os.Bundle
 import android.os.SystemClock
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Dns
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.ui.Alignment
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.unit.dp
-import androidx.core.content.ContextCompat
-import androidx.core.view.WindowCompat
-import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavType
-import androidx.navigation.compose.*
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.moi.lumine.network.NetworkMonitor
 import com.moi.lumine.repository.ConfigRepository
 import com.moi.lumine.ui.ConfigViewModel
 import com.moi.lumine.ui.Screen
-import com.moi.lumine.ui.screens.*
+import com.moi.lumine.ui.screens.ActivityScreen
+import com.moi.lumine.ui.screens.ConnectScreen
+import com.moi.lumine.ui.screens.GlobalSettingsScreen
+import com.moi.lumine.ui.screens.RuleEditorScreen
+import com.moi.lumine.ui.screens.SubscriptionScreen
+import com.moi.lumine.ui.screens.TrafficScreen
 import com.moi.lumine.ui.theme.LumineTheme
-import mobile.Mobile
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        WindowCompat.setDecorFitsSystemWindows(window, false)
-        @Suppress("DEPRECATION")
-        window.statusBarColor = android.graphics.Color.TRANSPARENT
-        @Suppress("DEPRECATION")
-        window.navigationBarColor = android.graphics.Color.TRANSPARENT
+        enableEdgeToEdge()
         setContent {
             LumineTheme {
-                val darkTheme = isSystemInDarkTheme()
-                SideEffect {
-                    WindowInsetsControllerCompat(window, window.decorView).apply {
-                        isAppearanceLightStatusBars = !darkTheme
-                        isAppearanceLightNavigationBars = !darkTheme
-                    }
-                }
-                MainContainer(
+                RootScaffold(
                     requestVpnPermission = intent
                         ?.getBooleanExtra(LumineVpnService.EXTRA_REQUEST_VPN_PERMISSION, false) == true
                 )
@@ -63,12 +71,15 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun MainContainer(requestVpnPermission: Boolean = false) {
+fun RootScaffold(requestVpnPermission: Boolean = false) {
     val context = LocalContext.current
     val navController = rememberNavController()
     val viewModel: ConfigViewModel = viewModel()
     val vpnStatus by viewModel.vpnStatus.collectAsState()
+    val activeConfig by viewModel.currentConfig.collectAsState()
+    val networkStatus by NetworkMonitor.status.collectAsState()
     val configError by viewModel.configError.collectAsState()
     configError?.let { message ->
         AlertDialog(
@@ -78,12 +89,26 @@ fun MainContainer(requestVpnPermission: Boolean = false) {
             confirmButton = { TextButton(onClick = viewModel::dismissConfigError) { Text("确定") } }
         )
     }
+    LaunchedEffect(activeConfig.nat64Mode, activeConfig.defaultPolicy.nat64Prefix, networkStatus.nat64Prefix) {
+        if (activeConfig.nat64Mode == "auto") {
+            val detectedPrefix = networkStatus.nat64Prefix?.let { prefix ->
+                if (prefix.contains('/')) prefix else "$prefix/96"
+            }
+            if (activeConfig.defaultPolicy.nat64Prefix != detectedPrefix) {
+                viewModel.updateConfig(activeConfig.copy(defaultPolicy = activeConfig.defaultPolicy.copy(nat64Prefix = detectedPrefix)))
+                viewModel.saveConfig()
+            }
+        }
+    }
     var toggleLocked by rememberSaveable { mutableStateOf(false) }
     var lastToggleAt by rememberSaveable { mutableLongStateOf(0L) }
+    val currentRoute = navController.currentBackStackEntryAsState().value?.destination?.route
+    val primaryRoutes = setOf(Screen.Connect.route, Screen.Traffic.route, Screen.Activity.route)
+    val showMainNavigation = currentRoute?.let { it in primaryRoutes || it == Screen.RuleDetail.route } == true
 
     LaunchedEffect(vpnStatus.phase) {
-        if (vpnStatus.phase != "authorizing" && vpnStatus.phase != "starting" && vpnStatus.phase != "stopping") {
-            kotlinx.coroutines.delay(650)
+        if (vpnStatus.phase !in setOf("authorizing", "starting", "stopping")) {
+            kotlinx.coroutines.delay(650L)
             toggleLocked = false
         }
     }
@@ -91,42 +116,36 @@ fun MainContainer(requestVpnPermission: Boolean = false) {
     LaunchedEffect(Unit) {
         var showing = -1
         while (true) {
-            kotlinx.coroutines.delay(200)
+            kotlinx.coroutines.delay(200L)
             val remain = ToggleCooldown.remainingMs()
             if (remain > 0L) {
-                val seconds = ((remain + 999) / 1000).toInt().coerceAtLeast(1)
+                val seconds = ((remain + 999L) / 1000L).toInt().coerceAtLeast(1)
                 if (seconds != showing) {
                     showing = seconds
-                    val phase = VpnRuntimeState.status.value.phase
-                    VpnRuntimeState.setStatus(phase, "点击频率过高，请 $seconds 秒后再试")
+                    VpnController.setPhase(VpnController.state.value.phase, "点击频率过高，请 $seconds 秒后再试")
                 }
             } else if (showing >= 0) {
                 showing = -1
-                val phase = VpnRuntimeState.status.value.phase
+                val phase = VpnController.state.value.phase
                 val restored = when (phase) {
                     "running" -> "代理运行中"
                     "idle" -> "点此启动服务"
                     "error" -> "启动失败，点击重试"
                     else -> null
                 }
-                if (restored != null) {
-                    VpnRuntimeState.setStatus(phase, restored)
-                }
+                if (restored != null) VpnController.setPhase(phase, restored)
             }
         }
     }
-    
+
     val vpnRequestLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
     ) { result ->
         if (result.resultCode == android.app.Activity.RESULT_OK) {
-            VpnRuntimeState.setStatus("starting", "权限已授予，正在启动服务")
-            val intent = Intent(context, LumineVpnService::class.java).apply {
-                putExtra("CONFIG_NAME", viewModel.selectedConfigName.value)
-            }
-            ContextCompat.startForegroundService(context, intent)
+            VpnController.setPhase("starting", "权限已授予，正在启动服务")
+            VpnController.requestStart(context, viewModel.selectedConfigName.value)
         } else {
-            VpnRuntimeState.setStatus("idle", "VPN 权限未授予")
+            VpnController.setPhase("idle", "VPN 权限未授予")
             toggleLocked = false
         }
     }
@@ -135,133 +154,95 @@ fun MainContainer(requestVpnPermission: Boolean = false) {
         val shouldAutoRecover = requestVpnPermission ||
             (ConfigRepository(context).shouldVpnBeRunning() && !LumineVpnService.isServiceRunning)
         if (!shouldAutoRecover) return@LaunchedEffect
-
         val vpnIntent = VpnService.prepare(context)
         if (vpnIntent != null) {
-            VpnRuntimeState.setStatus("authorizing", "需要重新授权 VPN 权限")
+            VpnController.setPhase("authorizing", "需要重新授权 VPN 权限")
             vpnRequestLauncher.launch(vpnIntent)
         } else {
-            VpnRuntimeState.setStatus("starting", "正在恢复代理")
-            val intent = Intent(context, LumineVpnService::class.java).apply {
-                putExtra("CONFIG_NAME", viewModel.selectedConfigName.value)
-            }
-            ContextCompat.startForegroundService(context, intent)
+            VpnController.setPhase("starting", "正在恢复代理")
+            VpnController.requestStart(context, viewModel.selectedConfigName.value)
         }
     }
 
-    fun startVpn() {
+    fun toggleVpn() {
         val now = SystemClock.elapsedRealtime()
-        if (toggleLocked || now - lastToggleAt < 650L) {
-            return
-        }
+        if (toggleLocked || now - lastToggleAt < 650L) return
+        if (ToggleCooldown.acquire() != ToggleCooldown.Result.ALLOWED) return
         toggleLocked = true
         lastToggleAt = now
-        val vpnIntent = VpnService.prepare(context)
-        if (vpnIntent != null) {
-            VpnRuntimeState.setStatus("authorizing", "等待 VPN 权限授权")
-            vpnRequestLauncher.launch(vpnIntent)
+        if (VpnController.state.value.tunnelActive) {
+            VpnController.setPhase("stopping", "正在停止代理")
+            VpnController.requestStop(context)
         } else {
-            VpnRuntimeState.setStatus("starting", "正在启动服务")
-            val intent = Intent(context, LumineVpnService::class.java).apply {
-                putExtra("CONFIG_NAME", viewModel.selectedConfigName.value)
+            val vpnIntent = VpnService.prepare(context)
+            if (vpnIntent != null) {
+                VpnController.setPhase("authorizing", "等待 VPN 权限授权")
+                vpnRequestLauncher.launch(vpnIntent)
+            } else {
+                VpnController.setPhase("starting", "正在启动服务")
+                VpnController.requestStart(context, viewModel.selectedConfigName.value)
             }
-            ContextCompat.startForegroundService(context, intent)
-        }
-    }
-
-    fun stopVpn() {
-        val now = SystemClock.elapsedRealtime()
-        if (toggleLocked || now - lastToggleAt < 650L) {
-            return
-        }
-        toggleLocked = true
-        lastToggleAt = now
-        VpnRuntimeState.setStatus("stopping", "正在停止代理")
-        val intent = Intent(context, LumineVpnService::class.java).apply {
-            action = "STOP"
-        }
-        runCatching {
-            context.startService(intent)
-        }.onFailure {
-            VpnRuntimeState.setStatus("error", "停止服务失败")
-            toggleLocked = false
-        }
-    }
-
-    fun handleToggle() {
-        if (ToggleCooldown.acquire() != ToggleCooldown.Result.ALLOWED) {
-            return
-        }
-        if (VpnRuntimeState.isVpnActive.value) {
-            stopVpn()
-        } else {
-            startVpn()
         }
     }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
-        contentWindowInsets = WindowInsets(0, 0, 0, 0)
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        topBar = {
+            if (currentRoute == Screen.Connect.route) {
+                TopAppBar(
+                    title = { Text("Lumine") },
+                    actions = {
+                        IconButton(onClick = { navController.navigate(Screen.Settings.route) }) {
+                            Icon(Icons.Default.Settings, contentDescription = "设置")
+                        }
+                    }
+                )
+            }
+        },
+        bottomBar = {
+            if (showMainNavigation) {
+                NavigationBar {
+                    listOf(
+                        Triple(Screen.Connect.route, "连接", Icons.Default.Home),
+                        Triple(Screen.Traffic.route, "流量", Icons.Default.Dns),
+                        Triple(Screen.Activity.route, "动态", Icons.Default.Description)
+                    ).forEach { (route, label, icon) ->
+                        NavigationBarItem(
+                            selected = currentRoute == route || (currentRoute == Screen.RuleDetail.route && route == Screen.Traffic.route),
+                            onClick = {
+                                navController.navigate(route) {
+                                    popUpTo(Screen.Connect.route) { saveState = true }
+                                    launchSingleTop = true
+                                    restoreState = true
+                                }
+                            },
+                            icon = { Icon(icon, contentDescription = label) },
+                            label = { Text(label) }
+                        )
+                    }
+                }
+            }
+        }
     ) { innerPadding ->
         NavHost(
             navController = navController,
-            startDestination = Screen.Home.route,
+            startDestination = Screen.Connect.route,
             modifier = Modifier.padding(innerPadding)
         ) {
-            composable(Screen.Home.route) {
-                HomeScreen(
-                    navController = navController,
-                    viewModel = viewModel,
-                    onToggle = { handleToggle() }
-                )
+            composable(Screen.Connect.route) {
+                ConnectScreen(navController, viewModel, onToggle = { toggleVpn() })
             }
+            composable(Screen.Traffic.route) { TrafficScreen(navController, viewModel) }
+            composable(Screen.Activity.route) { ActivityScreen(navController, viewModel) }
             composable(Screen.Subscriptions.route) { SubscriptionScreen(navController, viewModel) }
-            composable(Screen.Rules.route) { RuleListScreen(navController, viewModel) }
             composable(
                 Screen.RuleDetail.route,
-                arguments = listOf(
-                    navArgument("type") { type = NavType.StringType }
-                )
-            ) { backStackEntry ->
-                val type = backStackEntry.arguments?.getString("type") ?: ""
-                RuleEditorScreen(navController, viewModel, type)
+                arguments = listOf(navArgument("type") { type = NavType.StringType })
+            ) { entry ->
+                RuleEditorScreen(navController, viewModel, entry.arguments?.getString("type") ?: "")
             }
             composable(Screen.Settings.route) { GlobalSettingsScreen(navController, viewModel) }
-            composable(Screen.Logs.route) { LogScreen(navController, viewModel) }
-            composable(Screen.Proxies.route) { ProxiesScreen(navController, viewModel) }
-            composable(Screen.Routing.route) { RoutingScreen(navController, viewModel) }
-            composable(Screen.AppRouting.route) { AppRoutingScreen(navController, viewModel) }
-            composable(Screen.Dns.route) { DnsScreen(navController, viewModel) }
-            composable(Screen.Evolution.route) { EvolutionScreen(navController, viewModel) }
-            composable(Screen.KeepAlive.route) {
-                com.moi.lumine.keepalive.KeepAliveGuideScreen(navController)
-            }
-            composable(Screen.About.route) { AboutScreen(navController) }
-        }
-    }
-}
-
-@Composable
-fun TestScreen(onStart: () -> Unit) {
-    var version by remember { mutableStateOf("Loading...") }
-    val spliceMsg = remember { Mobile.helloSplice() }
-
-    LaunchedEffect(Unit) {
-        version = Mobile.getVersion()
-    }
-
-    Column(
-        modifier = Modifier.fillMaxSize(),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Text(text = "Lumine Mobile", style = MaterialTheme.typography.headlineMedium)
-        Spacer(modifier = Modifier.height(8.dp))
-        Text(text = "Version: $version")
-        Text(text = "Syscall Test: $spliceMsg")
-        Spacer(modifier = Modifier.height(16.dp))
-        Button(onClick = onStart) {
-            Text("Start VPN")
         }
     }
 }

@@ -40,6 +40,28 @@ func TestDNSUpstreamsLegacyNormalizationAndPrecedence(t *testing.T) {
 	}
 }
 
+func TestDNSBootstrapIPValidation(t *testing.T) {
+	valid := DNSConfig{Upstreams: []DNSUpstream{{
+		Type: "https", Addr: "https://dns.example/dns-query", BootstrapIP: " 2001:4860:4860::8888 ",
+	}}}
+	upstreams, err := normalizeDNSUpstreams(valid)
+	if err != nil {
+		t.Fatalf("valid IPv6 bootstrap address rejected: %v", err)
+	}
+	if got := upstreams[0].BootstrapIP; got != "2001:4860:4860::8888" {
+		t.Fatalf("bootstrap address was not normalized: %q", got)
+	}
+
+	for _, upstream := range []DNSUpstream{
+		{Type: "https", Addr: "https://dns.example/dns-query", BootstrapIP: "not-an-ip"},
+		{Type: "udp", Addr: "127.0.0.1:53", BootstrapIP: "1.1.1.1"},
+	} {
+		if _, err := normalizeDNSUpstreams(DNSConfig{Upstreams: []DNSUpstream{upstream}}); err == nil {
+			t.Errorf("invalid bootstrap configuration accepted: %#v", upstream)
+		}
+	}
+}
+
 func TestDNSBuildAcceptsMixedTLSAndUDPNodes(t *testing.T) {
 	if _, _, _, err := buildDNSUpstreamExchange(DNSUpstream{Type: "tls", Addr: "public.dns.iij.jp:853"}, DNSConfig{}, time.Second); err != nil {
 		t.Fatalf("valid DoT hostname was rejected: %v", err)

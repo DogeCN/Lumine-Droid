@@ -15,7 +15,7 @@ const configDefaultPath = "../../../android/app/src/main/assets/config_default.j
 const nat64PrefixUnderTest = "2001:67c:2960:6464::"
 
 type rawDefaultConfig struct {
-	BlockUDP443    bool              `json:"block_udp_443"`
+	DNS            DNSConfig         `json:"dns"`
 	DefaultPolicy  Policy            `json:"default_policy"`
 	DomainPolicies map[string]Policy `json:"domain_policies"`
 }
@@ -64,11 +64,32 @@ func buildDomainMatcherFrom(t *testing.T, conf *rawDefaultConfig) *addrtrie.Doma
 	return m
 }
 
-// TestConfigDefaultMetaDomainCoverage audits the Meta生态 rules shipped in
+// TestConfigDefaultPixivAPIRoute keeps Pixiv's API hostname on the same
+// known endpoint as the other Pixiv app and authentication hosts. Without an
+// explicit host, app-api.pixiv.net can resolve to a shared CDN IP and inherit
+// an unrelated IP-based redirect.
+func TestConfigDefaultPixivAPIRoute(t *testing.T) {
+	raw, err := os.ReadFile(configDefaultPath)
+	if err != nil {
+		t.Fatalf("read %s: %v", configDefaultPath, err)
+	}
+	var conf rawDefaultConfig
+	if err := json.Unmarshal(raw, &conf); err != nil {
+		t.Fatalf("parse %s: %v", configDefaultPath, err)
+	}
+
+	matcher := buildDomainMatcherFrom(t, &conf)
+	got, ok := matcher.Find("app-api.pixiv.net")
+	if !ok || got.Host != "210.140.139.152" {
+		t.Fatalf("app-api.pixiv.net policy = %+v, matched=%v; want host 210.140.139.152", got, ok)
+	}
+}
+
+// TestConfigDefaultMetaDomainCoverage audits the Meta ecosystem rules shipped in
 // config_default.json — the base of config_custom_ready.json. Every domain
 // the meta.ai page depends on (React bundle CDN, login/identity hosts,
 // chat backends) must resolve to an explicit rule carrying TLS record
-// fragmentation, the NAT64 prefix, and the global block_udp_443 default —
+// fragmentation and the NAT64 prefix —
 // never fall through to default_policy (which has no nat64_prefix).
 func TestConfigDefaultMetaDomainCoverage(t *testing.T) {
 	raw, err := os.ReadFile(configDefaultPath)
@@ -83,14 +104,6 @@ func TestConfigDefaultMetaDomainCoverage(t *testing.T) {
 	if conf.DefaultPolicy.Nat64Prefix != "" {
 		t.Fatalf("default_policy must stay NAT64-free so fallbacks keep working, got %q", conf.DefaultPolicy.Nat64Prefix)
 	}
-	if !conf.BlockUDP443 {
-		t.Fatal("top-level block_udp_443 must be true (covers *.fbcdn.net / *.facebook.com subdomains)")
-	}
-
-	oldGlobal := globalBlockUDP443.Load()
-	globalBlockUDP443.Store(conf.BlockUDP443)
-	defer globalBlockUDP443.Store(oldGlobal)
-
 	matcher := buildDomainMatcherFrom(t, &conf)
 
 	cases := []struct {
@@ -128,9 +141,6 @@ func TestConfigDefaultMetaDomainCoverage(t *testing.T) {
 		}
 		if got := merged.Nat64Prefix; tc.wantNat64 && got != nat64PrefixUnderTest {
 			t.Errorf("%s: nat64_prefix = %q, want %q", tc.domain, got, nat64PrefixUnderTest)
-		}
-		if !ShouldBlockUDP443(*merged) {
-			t.Errorf("%s: block_udp_443 resolves to false despite global default", tc.domain)
 		}
 	}
 }
@@ -174,43 +184,5 @@ func TestConfigDefaultMetaRulePrecedence(t *testing.T) {
 	}
 	if p.Mode != ModeTLSRF || p.Nat64Prefix != nat64PrefixUnderTest {
 		t.Fatalf("connect.facebook.net matched wrong rule: mode=%s nat64=%q", p.Mode, p.Nat64Prefix)
-	}
-}
-
-// TestConfigDefaultMetaRulesExplicitlyBlockUDP443 verifies that the Meta
-// domain-specific overrides remain enabled even if the global switch is off.
-func TestConfigDefaultMetaRulesExplicitlyBlockUDP443(t *testing.T) {
-	raw, err := os.ReadFile(configDefaultPath)
-	if err != nil {
-		t.Fatalf("read %s: %v", configDefaultPath, err)
-	}
-	var conf rawDefaultConfig
-	if err := json.Unmarshal(raw, &conf); err != nil {
-		t.Fatalf("parse %s: %v", configDefaultPath, err)
-	}
-
-	oldGlobal := globalBlockUDP443.Load()
-	globalBlockUDP443.Store(false)
-	defer globalBlockUDP443.Store(oldGlobal)
-
-	rules := []string{
-		"facebook.com", "*.facebook.com",
-		"facebook.net", "*.facebook.net",
-		"fb.com", "*.fb.com",
-		"fbcdn.net", "*.fbcdn.net",
-		"fbsbx.com", "*.fbsbx.com",
-		"meta.com", "*.meta.com",
-		"meta.ai", "*.meta.ai",
-	}
-	for _, rule := range rules {
-		t.Run(rule, func(t *testing.T) {
-			policy, ok := conf.DomainPolicies[rule]
-			if !ok {
-				t.Fatalf("domain rule %q missing from default config", rule)
-			}
-			if policy.BlockUDP443.IsUnset() || !ShouldBlockUDP443(policy) {
-				t.Fatalf("rule %q must explicitly block UDP 443 when global setting is false", rule)
-			}
-		})
 	}
 }

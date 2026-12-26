@@ -5,6 +5,8 @@ param(
     [int]$AndroidApi = 24,
     [string]$ModuleDir = "enimul",
     [string]$Package = "./mobile",
+    [string]$Ldflags = "-s -w -buildid=",
+    [switch]$TrimPath = $true,
     [ValidateSet("all", "arm", "arm64", "386", "amd64")]
     [string]$Arch = "all"
 )
@@ -67,6 +69,12 @@ try {
         "-target=$target"
         "-androidapi"
         "$AndroidApi"
+        "-ldflags=$Ldflags"
+    )
+    if ($TrimPath) {
+        $gomobileArgs += "-trimpath"
+    }
+    $gomobileArgs += @(
         "-o"
         $Output
         $Package

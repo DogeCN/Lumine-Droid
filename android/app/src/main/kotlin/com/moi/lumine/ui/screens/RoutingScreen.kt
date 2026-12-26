@@ -1,26 +1,19 @@
 package com.moi.lumine.ui.screens
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
@@ -31,153 +24,67 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
-import com.moi.lumine.VpnRuntimeState
 import com.moi.lumine.ui.ConfigViewModel
 import com.moi.lumine.ui.components.RadioOptionRow
-import com.moi.lumine.ui.components.SectionHeader
-import kotlinx.coroutines.flow.collect
+
+private data class StrategyChoice(val id: String, val title: String, val subtitle: String)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun RoutingScreen(navController: NavController, viewModel: ConfigViewModel) {
+fun RoutingScreen(navController: NavController, viewModel: ConfigViewModel, embedded: Boolean = false) {
     val config by viewModel.currentConfig.collectAsState()
-    val isConnected by viewModel.isVpnActive.collectAsState()
     var mode by remember { mutableStateOf(config.defaultPolicy.mode ?: "direct") }
-    var recentFlow by remember { mutableStateOf<List<String>>(emptyList()) }
+    LaunchedEffect(config.defaultPolicy.mode) { mode = config.defaultPolicy.mode ?: "direct" }
 
-    LaunchedEffect(config.defaultPolicy.mode) {
-        mode = config.defaultPolicy.mode ?: "direct"
-    }
-
-    LaunchedEffect(isConnected) {
-        if (!isConnected) {
-            recentFlow = emptyList()
-            return@LaunchedEffect
-        }
-        VpnRuntimeState.logSnapshot.collect { snapshot ->
-            recentFlow = snapshot.entries
-                .map { it.raw }
-                .filter { it.contains("[TCP]") || it.contains("[UDP]") }
-                .takeLast(4)
-        }
-    }
+    val choices = listOf(
+        StrategyChoice("tls-rf", "TLS 分片", "适合 TLS 流量，降低 SNI 干扰。"),
+        StrategyChoice("direct", "直连", "按系统网络直接连接，不做额外处理。"),
+        StrategyChoice("raw", "原始直连", "保留原始数据路径，不启用分片处理。"),
+        StrategyChoice("ttl-d", "TTL 探测", "通过 TTL 探测尝试绕过干扰。"),
+        StrategyChoice("block", "阻断", "丢弃匹配到的流量。")
+    )
 
     Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text("自动分流") },
-                navigationIcon = {
-                    IconButton(onClick = { navController.popBackStack() }) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
-                    }
-                }
-            )
-        }
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        topBar = { if (!embedded) TopAppBar(title = { Text("自动策略") }) }
     ) { inner ->
         LazyColumn(
             modifier = Modifier.fillMaxSize().padding(inner),
-            contentPadding = PaddingValues(16.dp),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            item { SectionHeader(text = "流量流向") }
+            item { Text("默认出口策略", style = MaterialTheme.typography.titleMedium) }
             item {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(20.dp),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
                 ) {
-                    Column(modifier = Modifier.padding(14.dp)) {
-                        if (recentFlow.isEmpty()) {
-                            Text(
-                                text = if (isConnected) "等待流量中..." else "代理未连接",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                    Column(Modifier.padding(vertical = 6.dp)) {
+                        choices.forEach { choice ->
+                            RadioOptionRow(
+                                label = choice.title,
+                                description = choice.subtitle,
+                                selected = mode == choice.id,
+                                onClick = { mode = choice.id },
+                                modifier = Modifier.padding(vertical = 2.dp)
                             )
-                        } else {
-                            recentFlow.forEach { line ->
-                                Text(
-                                    text = line.take(110),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.padding(vertical = 2.dp)
-                                )
-                            }
                         }
                     }
                 }
             }
-
-            item { SectionHeader(text = "自动分流策略") }
             item {
-                Text(
-                    text = "手动定义的「分流规则」条目拥有最高优先级。若均未命中，则按下方默认策略与内置 GFWList 回落处理。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            item {
-                val defaultMode = listOf(
-                    "tls-rf" to "TLS 分片（智能默认）",
-                    "direct" to "直连",
-                    "raw" to "原始直连",
-                    "ttl-d" to "TTL 探测（desync）",
-                    "block" to "阻断"
-                )
-                defaultMode.forEach { (id, label) ->
-                    RadioOptionRow(
-                        label = label,
-                        selected = mode == id,
-                        onClick = { mode = id }
-                    )
-                }
-            }
-
-            item { SectionHeader(text = "GFWList 状态检测") }
-            item {
-                InfoRowCard(
-                    title = "内置规则源",
-                    desc = "已预加载 GFWList 回落规则，规则源保持激活。"
-                )
-            }
-
-            item { SectionHeader(text = "功能说明") }
-            item { InfoRowCard(title = "智能模式", desc = "优先检测是否为 Cloudflare 站点，是则使用优选 IP 池，否则走 TLS 分片躲避 SNI 阻断。") }
-            item { InfoRowCard(title = "优先级逻辑", desc = "手动定义的【分流规则】页面条目拥有最高优先级。若均未命中且分流开启，则走此处的自动逻辑。") }
-
-            item {
-                OutlinedButton(
+                Button(
                     onClick = {
-                        viewModel.updateConfig(
-                            config.copy(defaultPolicy = config.defaultPolicy.copy(mode = mode))
-                        )
+                        viewModel.updateConfig(config.copy(defaultPolicy = config.defaultPolicy.copy(mode = mode)))
                         viewModel.saveConfig()
                     },
                     modifier = Modifier.fillMaxWidth()
-                ) { Text("应用并保存设置") }
+                ) { Text("应用并保存") }
             }
-        }
-    }
-}
-
-@Composable
-private fun InfoRowCard(title: String, desc: String) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
-    ) {
-        Column(modifier = Modifier.padding(14.dp)) {
-            Text(title, style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.onSurface)
-            Spacer(modifier = Modifier.width(0.dp))
-            Text(desc, style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 2.dp))
         }
     }
 }

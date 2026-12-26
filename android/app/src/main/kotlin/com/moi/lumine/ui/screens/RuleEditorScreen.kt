@@ -1,5 +1,6 @@
 package com.moi.lumine.ui.screens
 
+import android.content.Context
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -44,6 +45,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
@@ -52,8 +54,40 @@ import com.moi.lumine.network.NetworkMonitor
 import com.moi.lumine.ui.ConfigViewModel
 import com.moi.lumine.ui.components.RadioOptionRow
 import com.moi.lumine.ui.components.SectionHeader
+import org.json.JSONObject
+import java.net.Inet6Address
+import java.net.InetAddress
 
-private const val DEFAULT_NAT64_PREFIX = "2001:67c:2960:6464::"
+private const val DEFAULT_NAT64_PREFIX = "2001:67c:2960:6464::/96"
+private const val NAT64_RULE_INHERIT = "inherit"
+private const val NAT64_RULE_OFF = "off"
+private const val NAT64_RULE_CUSTOM = "custom"
+private data class RuleNat64Profile(val name: String, val prefix: String)
+
+private fun normalizeRuleNat64Prefix(raw: String?): String? {
+    val value = raw?.trim()?.takeIf(String::isNotEmpty) ?: return null
+    val parts = value.split('/')
+    if (parts.size > 2 || (parts.size == 2 && parts[1] != "96") || !parts[0].contains(':')) return null
+    return runCatching {
+        val address = InetAddress.getByName(parts[0]) as? Inet6Address ?: return null
+        val bytes = address.address
+        if (bytes.size != 16 || bytes.takeLast(4).any { it.toInt() != 0 }) return null
+        "${Inet6Address.getByAddress(null, bytes, -1).hostAddress.substringBefore('%')}/96"
+    }.getOrNull()
+}
+
+private fun loadRuleNat64Profiles(context: Context): List<RuleNat64Profile> = runCatching {
+    val raw = context.getSharedPreferences("lumine_profiles", Context.MODE_PRIVATE)
+        .getString("nat64_profiles", null) ?: return@runCatching emptyList()
+    val items = JSONObject(raw).optJSONArray("items") ?: return@runCatching emptyList()
+    buildList {
+        for (i in 0 until items.length()) {
+            val entry = items.getJSONObject(i)
+            val prefix = normalizeRuleNat64Prefix(entry.optString("prefix")) ?: continue
+            add(RuleNat64Profile(entry.optString("name", prefix), prefix))
+        }
+    }
+}.getOrDefault(emptyList())
 
 private fun sanitizeHost(raw: String): String {
     val t = raw.trim()
@@ -62,7 +96,7 @@ private fun sanitizeHost(raw: String): String {
     return if (hasSingleColon) t.substringBefore(':').trim() else t
 }
 
-private data class ModeOpt(val id: String, val label: String, val desc: String, val usable: Boolean)
+private data class ModeOpt(val id: String, val label: String, val desc: String)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -93,24 +127,42 @@ fun RuleEditorScreen(navController: NavController, viewModel: ConfigViewModel, t
     val initialPolicy = existingPolicy ?: Policy()
     val networkStatus by NetworkMonitor.status.collectAsState()
     val ipv6Available = networkStatus.ipv6Available != false
+    val globalNat64Mode = config.nat64Mode ?: when {
+        config.defaultPolicy.nat64Prefix.isNullOrBlank() || config.defaultPolicy.nat64Prefix.equals("off", true) || config.defaultPolicy.nat64Prefix.equals("none", true) -> "off"
+        config.defaultPolicy.nat64Prefix == "64:ff9b::/96" -> "public"
+        else -> "custom"
+    }
+    val inheritedNat64Description = when (globalNat64Mode) {
+        "auto" -> normalizeRuleNat64Prefix(networkStatus.nat64Prefix)?.let { "当前：自动探测 · $it" }
+            ?: "当前：自动探测 · 未检测到有效前缀"
+        "public" -> "当前：公共前缀"
+        "custom" -> "当前：自定义前缀 · ${config.defaultPolicy.nat64Prefix.orEmpty()}"
+        else -> "当前：已关闭"
+    }
 
     var mode by remember(ruleKey, initialPolicy) { mutableStateOf(initialPolicy.mode ?: "tls-rf") }
     var host by remember(ruleKey, initialPolicy) { mutableStateOf(initialPolicy.host ?: "") }
     var mapTo by remember(ruleKey, initialPolicy) { mutableStateOf(initialPolicy.mapTo ?: "") }
     var tls13Only by remember(ruleKey, initialPolicy) { mutableStateOf(initialPolicy.tls13Only ?: false) }
-    var nat64Enabled by remember(ruleKey, initialPolicy) {
-        mutableStateOf(!initialPolicy.nat64Prefix.isNullOrBlank())
+    val context = LocalContext.current
+    val nat64Profiles = remember(context) { loadRuleNat64Profiles(context) }
+    var nat64RuleMode by remember(ruleKey, initialPolicy) {
+        mutableStateOf(
+            when {
+                initialPolicy.nat64Prefix.equals("off", ignoreCase = true) || initialPolicy.nat64Prefix.equals("none", ignoreCase = true) -> NAT64_RULE_OFF
+                !initialPolicy.nat64Prefix.isNullOrBlank() -> NAT64_RULE_CUSTOM
+                else -> NAT64_RULE_INHERIT
+            }
+        )
     }
     var nat64Prefix by remember(ruleKey, initialPolicy) {
-        mutableStateOf(initialPolicy.nat64Prefix ?: DEFAULT_NAT64_PREFIX)
+        mutableStateOf(initialPolicy.nat64Prefix?.takeUnless { it.equals("off", true) || it.equals("none", true) } ?: DEFAULT_NAT64_PREFIX)
     }
+    var nat64ProfileMenuExpanded by remember(ruleKey) { mutableStateOf(false) }
     var dnsMode by remember(ruleKey, initialPolicy) {
         mutableStateOf(initialPolicy.dnsMode ?: "")
     }
     var dnsModeMenuExpanded by remember(ruleKey) { mutableStateOf(false) }
-    var blockUdp443 by remember(ruleKey, initialPolicy) {
-        mutableStateOf(initialPolicy.blockUdp443)
-    }
     var numRecordsText by remember(ruleKey, initialPolicy) {
         mutableStateOf(initialPolicy.numRecords?.toString() ?: "")
     }
@@ -135,16 +187,18 @@ fun RuleEditorScreen(navController: NavController, viewModel: ConfigViewModel, t
                     IconButton(onClick = {
                         navController.popBackStack()
                     }) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
                     }
                 },
                 actions = {
                     if (!isNewRule) {
                         IconButton(onClick = { showDeleteDialog = true }) {
-                            Icon(Icons.Default.Delete, contentDescription = "Delete", tint = MaterialTheme.colorScheme.error)
+                            Icon(Icons.Default.Delete, contentDescription = "删除规则", tint = MaterialTheme.colorScheme.error)
                         }
                     }
-                    IconButton(onClick = {
+                    IconButton(
+                        enabled = nat64RuleMode != NAT64_RULE_CUSTOM || normalizeRuleNat64Prefix(nat64Prefix) != null,
+                        onClick = {
                         val newKey = editableRuleKey.trim()
                         if (newKey.isEmpty()) return@IconButton
                         val updatedPolicy = initialPolicy.copy(
@@ -152,12 +206,11 @@ fun RuleEditorScreen(navController: NavController, viewModel: ConfigViewModel, t
                             host = sanitizeHost(host).ifEmpty { null },
                             mapTo = mapTo.ifEmpty { null },
                             dnsMode = dnsMode.ifEmpty { null },
-                            blockUdp443 = blockUdp443,
                             tls13Only = tls13Only,
-                            nat64Prefix = if (nat64Enabled && nat64Prefix.isNotBlank()) {
-                                nat64Prefix.trim()
-                            } else {
-                                null
+                            nat64Prefix = when (nat64RuleMode) {
+                                NAT64_RULE_OFF -> "off"
+                                NAT64_RULE_CUSTOM -> normalizeRuleNat64Prefix(nat64Prefix)
+                                else -> null
                             },
                             numRecords = numRecordsText.toIntOrNull()?.takeIf { it > 0 },
                             numSegs = numSegsText.toIntOrNull()?.takeIf { it > 0 },
@@ -167,7 +220,7 @@ fun RuleEditorScreen(navController: NavController, viewModel: ConfigViewModel, t
                         viewModel.saveRule(type, ruleKey, newKey, updatedPolicy)
                         navController.popBackStack()
                     }) {
-                        Icon(Icons.Default.Save, contentDescription = "Save")
+                        Icon(Icons.Default.Save, contentDescription = "保存规则")
                     }
                 }
             )
@@ -216,27 +269,20 @@ fun RuleEditorScreen(navController: NavController, viewModel: ConfigViewModel, t
             }
 
             val modeOptions = listOf(
-                ModeOpt("tls-rf", "TLS 分片", "TLS 分片/记录重排，抗 SNI 阻断", true),
-                ModeOpt("transparent", "透传", "不解密 TLS，仅透传", true),
-                ModeOpt("raw", "原始直连", "不经任何处理的原始直连", true),
-                ModeOpt("ttl-d", "TTL 探测", "TTL desync 抗封锁探测", true),
-                ModeOpt("block", "阻断", "匹配后直接阻断连接", true),
-                ModeOpt("mitm", "MITM", "需 CA 证书，移动端不支持", false),
-                ModeOpt("quic", "QUIC 分片混淆", "桌面代理专有，移动端不支持", false),
-                ModeOpt("migration", "会话恢复", "TLS 会话恢复迁移，桌面代理专有", false)
+                ModeOpt("tls-rf", "TLS 分片", "TLS 分片与记录重排"),
+                ModeOpt("transparent", "透传", "不修改 TLS 数据"),
+                ModeOpt("raw", "原始直连", "原样建立连接"),
+                ModeOpt("ttl-d", "TTL 探测", "使用 TTL 探测策略"),
+                ModeOpt("block", "阻断", "匹配后拒绝连接")
             )
             val modeValue = if (mode == "direct") "transparent" else mode
             items(modeOptions.size, key = { modeOptions[it].id }) { index ->
-                val (id, label, desc, usable) = modeOptions[index]
+                val (id, label, desc) = modeOptions[index]
                 val selected = modeValue == id
                 RadioOptionRow(
                     label = label,
                     selected = selected,
-                    onClick = {
-                        if (usable) {
-                            mode = if (id == "transparent") "direct" else id
-                        }
-                    },
+                    onClick = { mode = if (id == "transparent") "direct" else id },
                     description = desc,
                     modifier = Modifier
                 )
@@ -244,12 +290,12 @@ fun RuleEditorScreen(navController: NavController, viewModel: ConfigViewModel, t
 
             item {
                 Spacer(modifier = Modifier.height(8.dp))
-                SectionHeader(text = "上游服务器 (Upstream)")
+                SectionHeader(text = "上游服务器")
                 Spacer(modifier = Modifier.height(4.dp))
                 OutlinedTextField(
                     value = host,
                     onValueChange = { host = it },
-                    label = { Text("上游服务器 (Upstream)") },
+                    label = { Text("上游服务器") },
                     modifier = Modifier.fillMaxWidth(),
                     placeholder = { Text("留空直连，或填写 IP / 域名（如 1.2.3.4）") },
                     supportingText = { Text("仅接受单个 IP 或域名；填写 ip:port 时仅取 IP 部分。") }
@@ -258,7 +304,7 @@ fun RuleEditorScreen(navController: NavController, viewModel: ConfigViewModel, t
                 OutlinedTextField(
                     value = mapTo,
                     onValueChange = { mapTo = it },
-                    label = { Text("映射到 (Map To)") },
+                    label = { Text("重定向目标") },
                     modifier = Modifier.fillMaxWidth(),
                     placeholder = { Text("例如 127.0.0.1:8080") }
                 )
@@ -280,11 +326,11 @@ fun RuleEditorScreen(navController: NavController, viewModel: ConfigViewModel, t
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = "DNS Mode: $selectedDnsLabel",
+                            text = "DNS 解析模式：$selectedDnsLabel",
                             modifier = Modifier.weight(1f),
                             maxLines = 1
                         )
-                        Icon(Icons.Default.ArrowDropDown, contentDescription = "选择 DNS Mode")
+                        Icon(Icons.Default.ArrowDropDown, contentDescription = "选择 DNS 解析模式")
                     }
                     DropdownMenu(
                         expanded = dnsModeMenuExpanded,
@@ -304,10 +350,13 @@ fun RuleEditorScreen(navController: NavController, viewModel: ConfigViewModel, t
                     }
                 }
                 Text(
-                    text = if (nat64Enabled && nat64Prefix.isNotBlank()) {
-                        "已配置 NAT64：底层 DNS 解析会自动收敛为 ipv4_only。保存的 DNS Mode 仍保留，以便关闭 NAT64 后恢复。"
+                    text = if (
+                        (nat64RuleMode == NAT64_RULE_CUSTOM && normalizeRuleNat64Prefix(nat64Prefix) != null) ||
+                        (nat64RuleMode == NAT64_RULE_INHERIT && !config.defaultPolicy.nat64Prefix.isNullOrBlank() && !config.defaultPolicy.nat64Prefix.equals("off", true) && !config.defaultPolicy.nat64Prefix.equals("none", true))
+                    ) {
+                        "NAT64 生效时仅查询 IPv4，并合成 IPv6 目标。"
                     } else if (!ipv6Available) {
-                        "当前网络不可用 IPv6；IPv6 模式仍可保存，但暂时无法使用。"
+                        "当前网络不可用 IPv6；IPv6 模式暂不可用。"
                     } else {
                         "选择此规则的 DNS 地址族策略。"
                     },
@@ -330,82 +379,62 @@ fun RuleEditorScreen(navController: NavController, viewModel: ConfigViewModel, t
                     )
                 }
                 Spacer(modifier = Modifier.height(16.dp))
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable {
-                            nat64Enabled = !nat64Enabled
-                            if (!nat64Enabled) {
-                                nat64Prefix = ""
-                            } else if (nat64Prefix.isBlank()) {
-                                nat64Prefix = DEFAULT_NAT64_PREFIX
+                SectionHeader(text = "NAT64 前缀")
+                RadioOptionRow(
+                    label = "继承默认",
+                    selected = nat64RuleMode == NAT64_RULE_INHERIT,
+                    onClick = { nat64RuleMode = NAT64_RULE_INHERIT },
+                    description = inheritedNat64Description
+                )
+                RadioOptionRow(
+                    label = "强制关闭",
+                    selected = nat64RuleMode == NAT64_RULE_OFF,
+                    onClick = { nat64RuleMode = NAT64_RULE_OFF },
+                    description = "此规则不执行 NAT64 合成"
+                )
+                RadioOptionRow(
+                    label = "自定义覆盖",
+                    selected = nat64RuleMode == NAT64_RULE_CUSTOM,
+                    onClick = { nat64RuleMode = NAT64_RULE_CUSTOM },
+                    description = "为此规则指定独立的 IPv6 /96 前缀"
+                )
+                if (nat64RuleMode == NAT64_RULE_CUSTOM) {
+                    if (nat64Profiles.isNotEmpty()) {
+                        Box {
+                            OutlinedButton(
+                                onClick = { nat64ProfileMenuExpanded = true },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("选择已保存的前缀（可选）")
+                            }
+                            DropdownMenu(
+                                expanded = nat64ProfileMenuExpanded,
+                                onDismissRequest = { nat64ProfileMenuExpanded = false }
+                            ) {
+                                nat64Profiles.forEach { profile ->
+                                    DropdownMenuItem(
+                                        text = { Text("${profile.name} · ${profile.prefix}") },
+                                        onClick = {
+                                            nat64Prefix = profile.prefix
+                                            nat64ProfileMenuExpanded = false
+                                        }
+                                    )
+                                }
                             }
                         }
-                        .padding(vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Checkbox(checked = nat64Enabled, onCheckedChange = null)
-                    Text(
-                        text = "NAT64 (IPv4 → IPv6 映射)",
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onSurface
+                    }
+                    OutlinedTextField(
+                        value = nat64Prefix,
+                        onValueChange = { nat64Prefix = it },
+                        label = { Text("IPv6 /96 前缀") },
+                        modifier = Modifier.fillMaxWidth(),
+                        placeholder = { Text(DEFAULT_NAT64_PREFIX) },
+                        supportingText = {
+                            Text(if (normalizeRuleNat64Prefix(nat64Prefix) == null) "请输入规范的 IPv6 /96 前缀。" else "将此规则目标映射到该 IPv6 前缀。")
+                        },
+                        isError = normalizeRuleNat64Prefix(nat64Prefix) == null,
+                        singleLine = true
                     )
-                }
-                Text(
-                    text = "把规则目标 IPv4 映射到 NAT64 前缀，叠加 tls-rf/ttl-d 等模式使用。需要出口具备真实 IPv6 连通性。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-                OutlinedTextField(
-                    value = nat64Prefix,
-                    onValueChange = { nat64Prefix = it },
-                    enabled = nat64Enabled,
-                    label = { Text("NAT64 前缀") },
-                    modifier = Modifier.fillMaxWidth(),
-                    placeholder = { Text("2001:67c:2960:6464::") },
-                    supportingText = {
-                        Text(
-                            "支持裸前缀或 CIDR（如 2001:67c:2960:6464::/96）。" +
-                                "常用前缀：level66 2001:67c:2960:6464:: · nat64.net 2a01:4f9:c010:3f02:64:: · ZTVI 2602:fc59:11:64::"
-                        )
-                    }
-                )
-                TextButton(
-                    onClick = { nat64Prefix = DEFAULT_NAT64_PREFIX },
-                    enabled = nat64Enabled
-                ) {
-                    Text("填入默认前缀 $DEFAULT_NAT64_PREFIX")
-                }
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { blockUdp443 = blockUdp443 != true }
-                        .padding(vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Checkbox(checked = blockUdp443 == true, onCheckedChange = null)
-                    Column {
-                        Text(
-                            text = "Block UDP 443 (QUIC)",
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Text(
-                            text = if (blockUdp443 == null) {
-                                "当前沿用全局设置；开启/关闭后将覆盖全局值。"
-                            } else {
-                                "当前为规则级覆盖；可重置为沿用全局设置。"
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-                if (blockUdp443 != null) {
-                    TextButton(onClick = { blockUdp443 = null }) {
-                        Text("重置为全局设置")
-                    }
                 }
                 Spacer(modifier = Modifier.height(24.dp))
                 SectionHeader(text = "高级参数（可选）")
@@ -414,7 +443,7 @@ fun RuleEditorScreen(navController: NavController, viewModel: ConfigViewModel, t
                     OutlinedTextField(
                         value = numRecordsText,
                         onValueChange = { numRecordsText = it.filter(Char::isDigit) },
-                        label = { Text("记录数 (num_records)") },
+                        label = { Text("记录数") },
                         modifier = Modifier.weight(1f),
                         keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
                             keyboardType = androidx.compose.ui.text.input.KeyboardType.Number
@@ -424,7 +453,7 @@ fun RuleEditorScreen(navController: NavController, viewModel: ConfigViewModel, t
                     OutlinedTextField(
                         value = numSegsText,
                         onValueChange = { numSegsText = it.filter(Char::isDigit) },
-                        label = { Text("分段数 (num_segs)") },
+                        label = { Text("分段数") },
                         modifier = Modifier.weight(1f),
                         keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
                             keyboardType = androidx.compose.ui.text.input.KeyboardType.Number

@@ -171,12 +171,16 @@ var (
 )
 
 func classifyDomainRoute(domain string) domainRouteClass {
+	return classifyDomainRouteFrom(CurrentRoutingSnapshot(), domain)
+}
+
+func classifyDomainRouteFrom(snapshot *RoutingSnapshot, domain string) domainRouteClass {
 	domain = strings.ToLower(domain)
 	if domain == "" {
 		return domainRoutePlain
 	}
-	if domainMatcher != nil {
-		if _, found := domainMatcher.Find(domain); found {
+	if snapshot.DomainMatcher != nil {
+		if _, found := snapshot.DomainMatcher.Find(domain); found {
 			return domainRouteRule
 		}
 	}

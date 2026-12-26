@@ -14,7 +14,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import mobile.Mobile
+import com.moi.lumine.core.bridge.LumineCoreGateway
 
 class LumineApp : Application() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -38,8 +38,10 @@ class LumineApp : Application() {
         val debuggable = (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
         if (flag || debuggable) {
             Log.w("LumineApp", "fdsan warn-always enabled (flag=$flag debuggable=$debuggable)")
-            runCatching { Mobile.setFdsanWarnOnly(true) }
-                .onFailure { Log.e("LumineApp", "setFdsanWarnOnly failed: ${it.message}") }
+            scope.launch {
+                runCatching { LumineCoreGateway.get(this@LumineApp).setFdsanWarnOnly(true) }
+                    .onFailure { Log.e("LumineApp", "setFdsanWarnOnly failed: ${it.message}") }
+            }
         }
     }
 
@@ -50,14 +52,14 @@ class LumineApp : Application() {
                 val dir = File(filesDir, "logs").apply { mkdirs() }
                 val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
                 val crashFile = File(dir, "crash_$stamp.txt")
-                val recent = VpnRuntimeState.logSnapshot.value.entries.takeLast(150)
+                val recent = RuntimeLogStore.logSnapshot.value.entries.takeLast(150)
                 val fdSnap = FdDiag.dump(filesDir, "java_crash", thread.name)
                 crashFile.writeText(
                     buildString {
                         appendLine("Crash time: " + SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date()))
                         appendLine("Thread: ${thread.name}")
-                        appendLine("Phase: ${VpnRuntimeState.status.value.phase}")
-                        appendLine("Active: ${VpnRuntimeState.isVpnActive.value}")
+                        appendLine("Phase: ${VpnController.state.value.phase}")
+                        appendLine("Active: ${VpnController.state.value.tunnelActive}")
                         fdSnap?.let { appendLine("Fd snapshot: ${it.name}") }
                         appendLine()
                         appendLine("Recent log lines: ${recent.size}")

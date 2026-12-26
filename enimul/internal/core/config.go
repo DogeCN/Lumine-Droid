@@ -5,7 +5,6 @@ import (
 	"os"
 	"sort"
 	"strings"
-	"sync/atomic"
 
 	"github.com/lzpls/enimul/internal/addrtrie"
 	"github.com/lzpls/enimul/internal/dial"
@@ -14,18 +13,7 @@ import (
 	"github.com/cespare/xxhash/v2"
 )
 
-var globalBlockUDP443 atomic.Bool
-
-// ShouldBlockUDP443 resolves a rule override against the global default.
-func ShouldBlockUDP443(p Policy) bool {
-	if !p.BlockUDP443.IsUnset() {
-		return p.BlockUDP443.IsTrue()
-	}
-	return globalBlockUDP443.Load()
-}
-
 type Config struct {
-	BlockUDP443      bool               `json:"block_udp_443"`
 	LogLevel         log.Level          `json:"log_level"`
 	LogOutput        string             `json:"log_output"`
 	Socks5Addr       string             `json:"socks5_address"`
@@ -48,16 +36,14 @@ type Config struct {
 }
 
 func LoadConfig(filePath string) (string, string, error) {
-	file, err := os.Open(filePath)
+	raw, err := os.ReadFile(filePath)
 	if err != nil {
 		return "", "", err
 	}
 	var conf Config
-	if err = json.NewDecoder(file).Decode(&conf); err != nil {
-		file.Close()
+	if err = json.Unmarshal(raw, &conf); err != nil {
 		return "", "", err
 	}
-	file.Close()
 
 	if err := setLogOutput(conf.LogOutput); err != nil {
 		return "", "", err
@@ -162,7 +148,9 @@ func LoadConfig(filePath string) (string, string, error) {
 		return "", "", err
 	}
 
-	globalBlockUDP443.Store(conf.BlockUDP443)
+	hotConfigMu.Lock()
+	loadedConfig = append(loadedConfig[:0], raw...)
+	hotConfigMu.Unlock()
 	return conf.Socks5Addr, conf.HttpAddr, nil
 }
 

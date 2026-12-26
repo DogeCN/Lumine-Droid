@@ -2,6 +2,7 @@ package mobile
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
@@ -15,19 +16,19 @@ import (
 	"github.com/xjasonlyu/tun2socks/v2/proxy/proto"
 )
 
-type LumineProxy struct{}
+type lumineProxy struct{}
 
 var tcpDialID, udpDialID lumine.Counter
 
-func (p *LumineProxy) Addr() string {
+func (p *lumineProxy) Addr() string {
 	return "lumine"
 }
 
-func (p *LumineProxy) Proto() proto.Proto {
+func (p *lumineProxy) Proto() proto.Proto {
 	return proto.Direct
 }
 
-func (p *LumineProxy) DialContext(ctx context.Context, m *metadata.Metadata) (net.Conn, error) {
+func (p *lumineProxy) DialContext(ctx context.Context, m *metadata.Metadata) (net.Conn, error) {
 	if m == nil || !m.DstIP.IsValid() {
 		return nil, fmt.Errorf("invalid tcp metadata: %+v", m)
 	}
@@ -55,8 +56,19 @@ func (p *LumineProxy) DialContext(ctx context.Context, m *metadata.Metadata) (ne
 	}
 
 	target := plan.TargetAddress()
-	dialer := &net.Dialer{Timeout: lumine.DefaultDialTimeout(plan.Policy)}
-	conn, err := dialer.DialContext(ctx, "tcp", target)
+	var conn net.Conn
+	route := appRoute(6, m.SrcIP, m.SrcPort, m.DstIP, m.DstPort)
+	switch route {
+	case 1:
+		logger.Info("App route: WARP ->", target)
+		conn, err = dialWarpTCP(ctx, target)
+	case -1:
+		logger.Error("Cannot identify app owner for WARP app routing; refusing direct fallback: ", m.SourceAddress(), " -> ", m.DestinationAddress())
+		return nil, errors.New("cannot identify app owner for WARP app routing; refusing direct fallback")
+	default:
+		dialer := &net.Dialer{Timeout: lumine.DefaultDialTimeout(plan.Policy)}
+		conn, err = dialer.DialContext(ctx, "tcp", target)
+	}
 	if err != nil {
 		logger.Error("Connection failed:", err)
 		return nil, err
@@ -74,13 +86,28 @@ func (p *LumineProxy) DialContext(ctx context.Context, m *metadata.Metadata) (ne
 	}
 }
 
-func (p *LumineProxy) DialUDP(m *metadata.Metadata) (net.PacketConn, error) {
+func (p *lumineProxy) DialUDP(m *metadata.Metadata) (net.PacketConn, error) {
 	logger := lumine.NewSessionLogger(F.ConnIDToHex5('U', udpDialID.Next()))
 	if m == nil || !m.DstIP.IsValid() {
 		logger.Error("Invalid UDP metadata:", m)
 		return nil, fmt.Errorf("invalid udp metadata: %+v", m)
 	}
-	pc, err := lumine.NewDirectPacketConn(30 * time.Second)
+	var packetConn net.PacketConn
+	var err error
+	route := int32(0)
+	if !lumine.IsVPNDNSAddress(m.DstIP.String(), int(m.DstPort)) {
+		route = appRoute(17, m.SrcIP, m.SrcPort, m.DstIP, m.DstPort)
+	}
+	switch route {
+	case 1:
+		logger.Info("App route: WARP UDP ->", m.DestinationAddress())
+		packetConn, err = newWarpPacketConn()
+	case -1:
+		logger.Error("Cannot identify app owner for WARP app routing; refusing direct fallback: ", m.SourceAddress(), " -> ", m.DestinationAddress())
+		return nil, errors.New("cannot identify app owner for WARP app routing; refusing direct fallback")
+	default:
+		packetConn, err = lumine.NewDirectPacketConn(30 * time.Second)
+	}
 	if err != nil {
 		logger.Error("Open UDP packet conn:", err)
 		return nil, err
@@ -88,7 +115,7 @@ func (p *LumineProxy) DialUDP(m *metadata.Metadata) (net.PacketConn, error) {
 	lumine.IncUDPConn()
 	logger.Debug("UDP relay ready for", m.DestinationAddress())
 	return &luminePacketConn{
-		PacketConn: newQueuedPacketConn(lumine.NewSessionPacketConn(pc)),
+		PacketConn: newQueuedPacketConn(lumine.NewSessionPacketConn(packetConn)),
 		logger:     logger,
 	}, nil
 }
@@ -133,11 +160,6 @@ func (pc *luminePacketConn) WriteTo(b []byte, addr net.Addr) (int, error) {
 		lumine.AddBlockedConn()
 		return 0, fmt.Errorf("blocked by policy: %s", originHost)
 	}
-	if udpAddr.Port == 443 && lumine.ShouldBlockUDP443(plan.Policy) {
-		pc.logger.Info("Drop UDP 443: ", originHost)
-		return len(b), nil
-	}
-
 	dst, err := net.ResolveUDPAddr("udp", plan.TargetAddress())
 	if err != nil {
 		return 0, err

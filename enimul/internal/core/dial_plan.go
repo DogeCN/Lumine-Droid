@@ -32,6 +32,7 @@ type RequestContext struct {
 }
 
 type DialPlan struct {
+	RoutingSnapshot *RoutingSnapshot
 	Source          RequestSource
 	OriginHost      string
 	OriginPort      int
@@ -64,6 +65,7 @@ func (p DialPlan) OriginAddress() string {
 // (genPolicy already applies these), and a built-in GFW-list fallback for
 // domains with no explicit rule (genPolicy has no such fallback concept).
 func PlanRequest(req RequestContext, logger log.Logger) (DialPlan, error) {
+	snapshot := CurrentRoutingSnapshot()
 	if req.Host == "" {
 		return DialPlan{}, E.New("request host is empty")
 	}
@@ -90,18 +92,19 @@ func PlanRequest(req RequestContext, logger log.Logger) (DialPlan, error) {
 	// and so we know whether the GFW-list fallback below should apply.
 	matchedDomain, matchedIP := false, false
 	if isIP {
-		_, matchedIP = getIPPolicy(planningHost)
+		_, matchedIP = getIPPolicyFrom(snapshot, planningHost)
 	} else {
-		_, matchedDomain = domainMatcher.Find(planningHost)
+		_, matchedDomain = snapshot.DomainMatcher.Find(planningHost)
 	}
 
 	returnWhenDomainNotFound := req.DomainTargetMode == PreserveDomainTarget
-	dstHost, policy, failed, blocked, domainNotFound := genPolicy(logger, planningHost, isIP, returnWhenDomainNotFound)
+	dstHost, policy, failed, blocked, domainNotFound := genPolicyFrom(snapshot, logger, planningHost, isIP, returnWhenDomainNotFound)
 	if failed {
 		return DialPlan{}, E.New("failed to resolve dial plan")
 	}
 	if blocked {
 		return DialPlan{
+			RoutingSnapshot: snapshot,
 			Source:          req.Source,
 			OriginHost:      req.Host,
 			OriginPort:      req.Port,
@@ -116,21 +119,21 @@ func PlanRequest(req RequestContext, logger log.Logger) (DialPlan, error) {
 		// stopped short of resolving, per PreserveDomainTarget); keep the
 		// request's own host as the target and fall back to defaultPolicy.
 		dstHost = planningHost
-		policy = &defaultPolicy
+		policy = &snapshot.DefaultPolicy
 	}
 
 	if !isIP && !matchedDomain {
-		switch classifyDomainRoute(planningHost) {
+		switch classifyDomainRouteFrom(snapshot, planningHost) {
 		case domainRouteGFW:
-			policy = mergePolicies(&gfwFallbackPolicy, &defaultPolicy)
+			policy = mergePolicies(&gfwFallbackPolicy, &snapshot.DefaultPolicy)
 			matchedDomain = true
 		case domainRoutePlain:
-			policy = mergePolicies(&plainFallbackPolicy, &defaultPolicy)
+			policy = mergePolicies(&plainFallbackPolicy, &snapshot.DefaultPolicy)
 		}
 	}
 
 	if !matchedIP && dstHost != "" && net.ParseIP(dstHost) != nil {
-		if _, found := getIPPolicy(dstHost); found {
+		if _, found := getIPPolicyFrom(snapshot, dstHost); found {
 			matchedIP = true
 		}
 	}
@@ -152,6 +155,7 @@ func PlanRequest(req RequestContext, logger log.Logger) (DialPlan, error) {
 	}
 
 	plan := DialPlan{
+		RoutingSnapshot: snapshot,
 		Source:          req.Source,
 		OriginHost:      req.Host,
 		OriginPort:      req.Port,

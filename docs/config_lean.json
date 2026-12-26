@@ -68,6 +68,5 @@
     "xwfpeb16ii.cloudflare-gateway.com": {
       "host": "cdn.rpnet.cc"
     }
-  },
-  "block_udp_443": true
+  }
 }

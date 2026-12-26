@@ -102,7 +102,7 @@ fun SubscriptionScreen(navController: NavController, viewModel: ConfigViewModel)
                 title = { Text("配置订阅") },
                 navigationIcon = {
                     IconButton(onClick = { navController.popBackStack() }) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
                     }
                 },
                 actions = {
@@ -113,11 +113,11 @@ fun SubscriptionScreen(navController: NavController, viewModel: ConfigViewModel)
                         if (isRefreshingAll) {
                             CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                         } else {
-                            Icon(Icons.Default.Refresh, contentDescription = "Refresh All")
+                            Icon(Icons.Default.Refresh, contentDescription = "刷新全部订阅")
                         }
                     }
                     IconButton(onClick = { showAddDialog = true }) {
-                        Icon(Icons.Default.Add, contentDescription = "Add Subscription")
+                        Icon(Icons.Default.Add, contentDescription = "添加订阅")
                     }
                 }
             )
@@ -191,7 +191,7 @@ private fun EmptySubscriptionState(modifier: Modifier = Modifier, onAdd: () -> U
                     color = MaterialTheme.colorScheme.onSurface
                 )
                 Text(
-                    text = "添加一个 URL 订阅后，就可以像 Clash 一样在多个配置之间切换。",
+                    text = "添加订阅后，可在连接页切换订阅配置。",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodyMedium
                 )
@@ -285,7 +285,7 @@ private fun SubscriptionCard(
                         if (isBusy) {
                             CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
                         } else {
-                            Icon(Icons.Default.MoreVert, contentDescription = "More")
+                            Icon(Icons.Default.MoreVert, contentDescription = "更多操作")
                         }
                     }
                     DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {

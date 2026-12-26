@@ -61,6 +61,48 @@ func setLogOutput(out string) error {
 	return nil
 }
 
+type dynamicLogger struct {
+	sink log.Logger
+}
+
+func (l *dynamicLogger) enabled(level log.Level) bool {
+	configured := logLevel
+	if routingSnapshot.Load() != nil {
+		configured = log.Level(logLevelAtomic.Load())
+	}
+	return configured != log.Disabled && level >= configured
+}
+
+func (l *dynamicLogger) Trace(args ...any) {
+	if l.enabled(log.LevelTrace) {
+		l.sink.Trace(args...)
+	}
+}
+
+func (l *dynamicLogger) Debug(args ...any) {
+	if l.enabled(log.LevelDebug) {
+		l.sink.Debug(args...)
+	}
+}
+
+func (l *dynamicLogger) Info(args ...any) {
+	if l.enabled(log.LevelInfo) {
+		l.sink.Info(args...)
+	}
+}
+
+func (l *dynamicLogger) Warn(args ...any) {
+	if l.enabled(log.LevelWarn) {
+		l.sink.Warn(args...)
+	}
+}
+
+func (l *dynamicLogger) Error(args ...any) {
+	if l.enabled(log.LevelError) {
+		l.sink.Error(args...)
+	}
+}
+
 func newLogger(prefix string) log.Logger {
-	return log.New(swappableWriter{}, prefix, logLevel)
+	return &dynamicLogger{sink: log.New(swappableWriter{}, prefix, log.LevelTrace)}
 }

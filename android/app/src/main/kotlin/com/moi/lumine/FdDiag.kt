@@ -16,7 +16,7 @@ object FdDiag {
         file.writeText(
             buildString {
                 appendLine("reason=$reason note=$note time=$stamp open_fds=${entries.size}")
-                appendLine("phase=${VpnRuntimeState.status.value.phase} active=${VpnRuntimeState.isVpnActive.value}")
+                appendLine("phase=${VpnController.state.value.phase} active=${VpnController.state.value.tunnelActive}")
                 entries.forEach { e ->
                     val target = runCatching { e.canonicalPath }.getOrDefault("?")
                     appendLine("${e.name} -> $target")

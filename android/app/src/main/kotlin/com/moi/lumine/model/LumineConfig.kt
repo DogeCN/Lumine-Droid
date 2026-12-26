@@ -5,8 +5,7 @@ import com.squareup.moshi.JsonClass
 
 @JsonClass(generateAdapter = true)
 data class LumineConfig(
-    @Json(name = "block_udp_443") val blockUdp443: Boolean? = null,
-    @Json(name = "log_level") val logLevel: String = "INFO",
+    @Json(name = "log_level") val logLevel: String = "DEBUG",
     @Json(name = "log_output") val logOutput: String? = null,
     @Json(name = "socks5_address") val socks5Address: String = "127.0.0.1:1080",
     @Json(name = "http_address") val httpAddress: String = "127.0.0.1:1225",
@@ -24,7 +23,10 @@ data class LumineConfig(
     @Json(name = "hosts") val hosts: Map<String, String>? = null,
     @Json(name = "default_policy") val defaultPolicy: Policy = Policy(),
     @Json(name = "ip_policies") val ipPolicies: Map<String, Policy> = emptyMap(),
-    @Json(name = "domain_policies") val domainPolicies: Map<String, Policy> = emptyMap()
+    @Json(name = "domain_policies") val domainPolicies: Map<String, Policy> = emptyMap(),
+    // Android-only preference. The Go core ignores this field; default_policy.nat64_prefix
+    // always carries the effective prefix (or null) sent to the engine.
+    @Json(name = "nat64_mode") val nat64Mode: String? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -60,7 +62,8 @@ data class IPPool(
 @JsonClass(generateAdapter = true)
 data class DnsUpstream(
     @Json(name = "type") val type: String,
-    @Json(name = "addr") val addr: String
+    @Json(name = "addr") val addr: String,
+    @Json(name = "bootstrap_ip") val bootstrapIp: String? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -109,8 +112,6 @@ data class TtlProbingConfig(
 
 @JsonClass(generateAdapter = true)
 data class Policy(
-    /** Null inherits the configured default; true/false explicitly overrides it for this policy. */
-    @Json(name = "block_udp_443") val blockUdp443: Boolean? = null,
     @Json(name = "reply_first") val replyFirst: Boolean? = null,
     @Json(name = "sniff_override") val sniffOverride: String? = null,
     /** prefer_ipv4, ipv4_only, prefer_ipv6, or ipv6_only; NAT64 makes resolution effectively ipv4_only. */
