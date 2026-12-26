@@ -180,8 +180,6 @@ type Policy struct {
 	ConnectTimeout    time.Duration
 	Host              string
 	MapTo             string
-	// Nat64Prefix is inherited when empty, overridden by an IPv6 /96 when set,
-	// and explicitly disabled by the case-insensitive sentinel "off"/"none".
 	Nat64Prefix       string
 	Port              int
 	HttpStatus        int
