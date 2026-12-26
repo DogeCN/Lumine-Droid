@@ -4,6 +4,9 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -16,6 +19,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
@@ -30,6 +34,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -51,6 +56,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
@@ -65,10 +71,13 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 
-@OptIn(ExperimentalMaterial3Api::class)
+private data class NodeTestResult(val ok: Boolean, val latencyMillis: Long?, val detail: String)
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun DnsScreen(navController: NavController, viewModel: ConfigViewModel, embedded: Boolean = false) {
     val config by viewModel.currentConfig.collectAsState()
+    val darkTheme = isSystemInDarkTheme()
     val nat64RuleCount = remember(config.defaultPolicy, config.domainPolicies, config.ipPolicies) {
         (config.domainPolicies.values + config.ipPolicies.values)
             .count { !it.nat64Prefix.isNullOrBlank() }
@@ -88,8 +97,13 @@ fun DnsScreen(navController: NavController, viewModel: ConfigViewModel, embedded
     var showAdd by remember { mutableStateOf(false) }
     var deletingIdx by remember { mutableStateOf<Int?>(null) }
     var testing by remember { mutableStateOf(false) }
-    var results by remember { mutableStateOf<Map<Int, String>>(emptyMap()) }
+    var results by remember { mutableStateOf<Map<Int, NodeTestResult>>(emptyMap()) }
     var notice by remember { mutableStateOf<String?>(null) }
+    var customPrefix by remember { mutableStateOf(config.defaultPolicy.nat64Prefix.orEmpty()) }
+
+    LaunchedEffect(config.defaultPolicy.nat64Prefix) {
+        customPrefix = config.defaultPolicy.nat64Prefix.orEmpty()
+    }
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(config.dns) {
@@ -119,19 +133,26 @@ fun DnsScreen(navController: NavController, viewModel: ConfigViewModel, embedded
                             ))
                             if (result.optBoolean("ok")) {
                                 val answers = result.optJSONArray("answers")
-                                val answerText = if (answers == null || answers.length() == 0) "" else " · A=${answers.optString(0)}"
-                                val adText = if (result.optBoolean("dnssec_ad")) "DNS 上游标记 AD" else "DNS 查询成功（无 AD 标记）"
-                                "$adText$answerText · ${result.optLong("rtt_ms")}ms"
+                                val answerText = if (answers == null || answers.length() == 0) "解析成功" else "解析成功 · ${answers.optString(0)}"
+                                NodeTestResult(true, result.optLong("rtt_ms"), answerText)
                             } else {
-                                "失败：${result.optString("error", "无响应")}".take(180)
+                                NodeTestResult(false, null, result.optString("error", "无响应").take(120))
                             }
-                        }.getOrElse { "失败：${it.message ?: "探测错误"}".take(180) }
+                        }.getOrElse { NodeTestResult(false, null, it.message ?: "探测失败") }
                     }
                 }.awaitAll().toMap()
             }
             if (nodes == list) results = out
             testing = false
         }
+    }
+
+    fun saveDefaultNat64(prefix: String) {
+        customPrefix = prefix
+        results = emptyMap()
+        viewModel.updateConfig(config.copy(defaultPolicy = config.defaultPolicy.copy(nat64Prefix = prefix.ifBlank { null })))
+        viewModel.saveConfig()
+        notice = "默认 NAT64 前缀已保存"
     }
 
     Scaffold(
@@ -155,23 +176,53 @@ fun DnsScreen(navController: NavController, viewModel: ConfigViewModel, embedded
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             item {
-                Text(
-                    text = "运行时并发询问已配置节点，首个有效响应返回；每个节点都会看到查询域名。测速并行直连 example.com A 查询，展示答案、单次 RTT 和上游 DNSSEC AD 标记（AD 不作为连通成功条件）。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            item {
-                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
-                    Column(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
+                Card(
+                    shape = MaterialTheme.shapes.extraLarge,
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         Text("NAT64", style = MaterialTheme.typography.titleMedium)
                         Text(
-                            "默认前缀：${config.defaultPolicy.nat64Prefix?.takeIf(String::isNotBlank) ?: "未设置"} · 映射规则：$nat64RuleCount",
-                            style = MaterialTheme.typography.bodyMedium,
+                            "当前前缀：${config.defaultPolicy.nat64Prefix?.takeIf(String::isNotBlank) ?: "关闭"} · 映射规则 $nat64RuleCount 条",
+                            style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilterChip(
+                                selected = config.defaultPolicy.nat64Prefix.isNullOrBlank(),
+                                onClick = { saveDefaultNat64("") },
+                                label = { Text("关闭") }
+                            )
+                            FilterChip(
+                                selected = config.defaultPolicy.nat64Prefix == "64:ff9b::/96",
+                                onClick = { saveDefaultNat64("64:ff9b::/96") },
+                                label = { Text("公共前缀") }
+                            )
+                            FilterChip(
+                                selected = config.defaultPolicy.nat64Prefix == "64:ff9b:1::/48",
+                                onClick = { saveDefaultNat64("64:ff9b:1::/48") },
+                                label = { Text("本地前缀") }
+                            )
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(
+                                value = customPrefix,
+                                onValueChange = { customPrefix = it.take(64) },
+                                modifier = Modifier.weight(1f),
+                                label = { Text("自定义前缀") },
+                                placeholder = { Text("64:ff9b::/96") },
+                                singleLine = true
+                            )
+                            TextButton(
+                                onClick = { saveDefaultNat64(customPrefix.trim()) },
+                                enabled = customPrefix.isBlank() || customPrefix.contains('/')
+                            ) { Text("应用") }
+                        }
                         TextButton(onClick = { navController.navigate(com.moi.lumine.ui.Screen.Rules.route) }) {
-                            Text("编辑分流规则")
+                            Text("编辑映射规则")
                         }
                     }
                 }
@@ -202,11 +253,30 @@ fun DnsScreen(navController: NavController, viewModel: ConfigViewModel, embedded
                     }
                     Spacer(modifier = Modifier.width(14.dp))
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            "${if (i == 0) "主节点" else "备用 $i"} · ${typeOptions.firstOrNull { it.first == nodes[i].type }?.second ?: nodes[i].type}",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary
-                        )
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                "${if (i == 0) "主节点" else "备用 $i"} · ${typeOptions.firstOrNull { it.first == nodes[i].type }?.second ?: nodes[i].type}",
+                                modifier = Modifier.weight(1f),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1
+                            )
+                            results[i]?.let { result ->
+                                Surface(
+                                    shape = RoundedCornerShape(50),
+                                    color = if (result.ok) MaterialTheme.colorScheme.tertiaryContainer
+                                    else if (darkTheme) Color(0xFF5A4300) else Color(0xFFFFF1C2)
+                                ) {
+                                    Text(
+                                        if (result.ok) "${result.latencyMillis ?: 0} ms" else "失败",
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (result.ok) MaterialTheme.colorScheme.onTertiaryContainer
+                                        else if (darkTheme) Color(0xFFFFE082) else Color(0xFF5A4300)
+                                    )
+                                }
+                            }
+                        }
                         Text(
                             nodes[i].addr,
                             style = MaterialTheme.typography.bodyMedium,
@@ -217,11 +287,8 @@ fun DnsScreen(navController: NavController, viewModel: ConfigViewModel, embedded
                             Text("DoH 引导 IP · $ip", style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                         }
-                        val st = results[i]
-                        if (st != null) {
-                            Text(st, style = MaterialTheme.typography.bodySmall,
-                                color = if (st.startsWith("失败")) MaterialTheme.colorScheme.error
-                                else MaterialTheme.colorScheme.onSurfaceVariant)
+                        results[i]?.let { result ->
+                            Text(result.detail, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                         }
                     }
                     if (i > 0) {

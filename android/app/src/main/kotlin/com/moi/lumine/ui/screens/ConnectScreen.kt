@@ -19,9 +19,9 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -30,17 +30,21 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.PowerSettingsNew
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.UploadFile
+import androidx.compose.material.icons.filled.List
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -78,6 +82,7 @@ fun ConnectScreen(navController: NavController, viewModel: ConfigViewModel, onTo
     val connected by viewModel.isVpnActive.collectAsState()
     val status by viewModel.vpnStatus.collectAsState()
     val configNames by viewModel.configList.collectAsState()
+    val subscriptions by viewModel.subscriptions.collectAsState()
     val selectedConfig by viewModel.selectedConfigName.collectAsState()
     val selectedLabel by viewModel.selectedConfigDisplayName.collectAsState()
     val refreshingSubscriptions by viewModel.isRefreshingAllSubscriptions.collectAsState()
@@ -89,6 +94,13 @@ fun ConnectScreen(navController: NavController, viewModel: ConfigViewModel, onTo
         if (uri != null) scope.launch {
             viewModel.importConfigUri(uri)
             viewModel.refreshConfigList()
+        }
+    }
+
+    LaunchedEffect(showConfigSheet) {
+        if (showConfigSheet) {
+            viewModel.refreshConfigList()
+            viewModel.refreshSubscriptions()
         }
     }
 
@@ -171,40 +183,100 @@ fun ConnectScreen(navController: NavController, viewModel: ConfigViewModel, onTo
     }
 
     if (showConfigSheet) {
+        val subscriptionByConfig = remember(subscriptions) { subscriptions.associateBy { it.configName } }
+        val allConfigNames = remember(configNames, subscriptions, selectedConfig) {
+            (configNames + subscriptions.map { it.configName } + selectedConfig)
+                .filter(String::isNotBlank)
+                .distinct()
+        }
         ModalBottomSheet(onDismissRequest = { showConfigSheet = false }) {
-            Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
-                Text("选择配置", style = MaterialTheme.typography.headlineSmall)
-                Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TextButton(onClick = { viewModel.refreshAllSubscriptions() }, enabled = !refreshingSubscriptions) {
-                        Text(if (refreshingSubscriptions) "正在刷新…" else "刷新订阅")
-                    }
-                    TextButton(onClick = { importLauncher.launch(arrayOf("application/json", "text/*", "*/*")) }) {
-                        Text("导入文件")
-                    }
-                    TextButton(onClick = {
-                        showConfigSheet = false
-                        navController.navigate(Screen.Subscriptions.route)
-                    }) { Text("订阅管理") }
-                }
-            }
-            LazyColumn(
-                modifier = Modifier.fillMaxWidth().height(320.dp),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                items(configNames, key = { it }) { name ->
-                    val chosen = name == selectedConfig
-                    Surface(
-                        modifier = Modifier.fillMaxWidth().clickable {
-                            viewModel.activateConfig(name)
-                            showConfigSheet = false
-                        },
-                        color = if (chosen) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
-                        shape = RoundedCornerShape(18.dp)
+            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+                Text("选择配置", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(horizontal = 4.dp))
+                Row(
+                    Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilledTonalButton(
+                        onClick = { viewModel.refreshAllSubscriptions() },
+                        enabled = !refreshingSubscriptions,
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp)
                     ) {
-                        Row(Modifier.padding(horizontal = 16.dp, vertical = 13.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text(name, modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
-                            if (chosen) Text("当前", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelMedium)
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Text(if (refreshingSubscriptions) "刷新中" else "刷新订阅", maxLines = 1, style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                    FilledTonalButton(
+                        onClick = { importLauncher.launch(arrayOf("application/json", "text/*", "*/*")) },
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp)
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Icon(Icons.Default.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Text("导入配置", maxLines = 1, style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                    FilledTonalButton(
+                        onClick = {
+                            showConfigSheet = false
+                            navController.navigate(Screen.Subscriptions.route)
+                        },
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp)
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Icon(Icons.Default.List, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Text("管理订阅", maxLines = 1, style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                }
+                if (allConfigNames.isEmpty()) {
+                    Text(
+                        "暂无配置。可导入配置文件或添加订阅。",
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 28.dp),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp, max = 420.dp),
+                        contentPadding = PaddingValues(vertical = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        items(allConfigNames, key = { it }) { name ->
+                            val chosen = name == selectedConfig
+                            val subscription = subscriptionByConfig[name]
+                            Surface(
+                                modifier = Modifier.fillMaxWidth().clickable {
+                                    viewModel.activateConfig(name)
+                                    showConfigSheet = false
+                                },
+                                color = if (chosen) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
+                                shape = RoundedCornerShape(18.dp)
+                            ) {
+                                Row(
+                                    Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            subscription?.name ?: name,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            if (subscription == null) "本地配置 · $name" else "订阅配置 · $name",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    RadioButton(selected = chosen, onClick = null)
+                                }
+                            }
                         }
                     }
                 }

@@ -56,7 +56,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
@@ -65,15 +64,11 @@ import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
 import com.moi.lumine.RuntimeLogEntry
 import com.moi.lumine.RuntimeLogLevel
-import com.moi.lumine.core.bridge.LumineCoreGateway
 import com.moi.lumine.network.NetworkMonitor
 import com.moi.lumine.ui.ConfigViewModel
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import org.json.JSONObject
 import java.net.InetAddress
 
 private enum class ActivityLogFilter(val title: String) {
@@ -243,6 +238,29 @@ private fun TerminalLogRow(log: RuntimeLogEntry) {
 }
 
 @Composable
+private fun NetworkStatusBadge(label: String, value: String, positive: Boolean, modifier: Modifier = Modifier) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(16.dp),
+        color = if (positive) MaterialTheme.colorScheme.tertiaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh
+    ) {
+        Column(
+            Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+            Text(
+                value,
+                style = MaterialTheme.typography.titleSmall,
+                color = if (positive) MaterialTheme.colorScheme.onTertiaryContainer else MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                softWrap = false
+            )
+        }
+    }
+}
+
+@Composable
 private fun DiagnosticsPanel(modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val status by NetworkMonitor.status.collectAsState()
@@ -257,14 +275,34 @@ private fun DiagnosticsPanel(modifier: Modifier = Modifier) {
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
-            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow), shape = RoundedCornerShape(20.dp)) {
-                Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("网络状态", style = MaterialTheme.typography.titleLarge)
-                    Text("默认网络：${if (status.hasDefaultNetwork) "可用" else "不可用"}")
-                    Text("IPv6：${status.ipv6Available?.let { if (it) "可用" else "不可用" } ?: "检测中"}")
-                    Text("NAT64：${status.nat64Prefix ?: "未检测到前缀"}", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text(status.lastEvent ?: "暂无网络事件", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Button(onClick = { NetworkMonitor.refresh(context) }) { Text("刷新网络状态") }
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+                shape = RoundedCornerShape(20.dp)
+            ) {
+                Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        NetworkStatusBadge(
+                            label = "网络",
+                            value = if (status.hasDefaultNetwork) "可用" else "断开",
+                            positive = status.hasDefaultNetwork,
+                            modifier = Modifier.weight(1f)
+                        )
+                        NetworkStatusBadge(
+                            label = "IPv6",
+                            value = status.ipv6Available?.let { if (it) "可用" else "不可用" } ?: "检测中",
+                            positive = status.ipv6Available == true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        NetworkStatusBadge(
+                            label = "NAT64",
+                            value = if (status.nat64Prefix.isNullOrBlank()) "未检测" else "已检测",
+                            positive = !status.nat64Prefix.isNullOrBlank(),
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    TextButton(onClick = { NetworkMonitor.refresh(context) }, modifier = Modifier.align(Alignment.End)) {
+                        Text("刷新状态")
+                    }
                 }
             }
         }
