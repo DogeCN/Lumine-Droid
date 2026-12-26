@@ -25,10 +25,10 @@ func TestDefaultConfigRuleGroupingPreservesPolicyMap(t *testing.T) {
 	}
 
 	tests := []struct {
-		section       string
-		groups        int
-		patterns      int
-		maxKeyBytes   int
+		section         string
+		groups          int
+		patterns        int
+		maxKeyBytes     int
 		wantFingerprint string
 	}{
 		{"domain_policies", 95, 614, 400, "33922ce8cc5016f0d8e7455f26f9a51c16ee1e0e345741d570041d2af89c2c67"},

@@ -79,7 +79,7 @@ private fun sanitizeHost(raw: String): String {
     return if (hasSingleColon) t.substringBefore(':').trim() else t
 }
 
-private data class ModeOpt(val id: String, val label: String, val desc: String, val usable: Boolean)
+private data class ModeOpt(val id: String, val label: String, val desc: String)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -235,27 +235,20 @@ fun RuleEditorScreen(navController: NavController, viewModel: ConfigViewModel, t
             }
 
             val modeOptions = listOf(
-                ModeOpt("tls-rf", "TLS 分片", "TLS 分片/记录重排，抗 SNI 阻断", true),
-                ModeOpt("transparent", "透传", "不解密 TLS，仅透传", true),
-                ModeOpt("raw", "原始直连", "不经任何处理的原始直连", true),
-                ModeOpt("ttl-d", "TTL 探测", "TTL desync 抗封锁探测", true),
-                ModeOpt("block", "阻断", "匹配后直接阻断连接", true),
-                ModeOpt("mitm", "MITM", "需 CA 证书，移动端不支持", false),
-                ModeOpt("quic", "QUIC 分片混淆", "桌面代理专有，移动端不支持", false),
-                ModeOpt("migration", "会话恢复", "TLS 会话恢复迁移，桌面代理专有", false)
+                ModeOpt("tls-rf", "TLS 分片", "TLS 分片与记录重排"),
+                ModeOpt("transparent", "透传", "不修改 TLS 数据"),
+                ModeOpt("raw", "原始直连", "原样建立连接"),
+                ModeOpt("ttl-d", "TTL 探测", "使用 TTL 探测策略"),
+                ModeOpt("block", "阻断", "匹配后拒绝连接")
             )
             val modeValue = if (mode == "direct") "transparent" else mode
             items(modeOptions.size, key = { modeOptions[it].id }) { index ->
-                val (id, label, desc, usable) = modeOptions[index]
+                val (id, label, desc) = modeOptions[index]
                 val selected = modeValue == id
                 RadioOptionRow(
                     label = label,
                     selected = selected,
-                    onClick = {
-                        if (usable) {
-                            mode = if (id == "transparent") "direct" else id
-                        }
-                    },
+                    onClick = { mode = if (id == "transparent") "direct" else id },
                     description = desc,
                     modifier = Modifier
                 )

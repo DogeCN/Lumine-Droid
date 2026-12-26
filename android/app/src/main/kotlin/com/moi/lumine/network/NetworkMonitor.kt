@@ -5,6 +5,7 @@ import android.net.ConnectivityManager
 import android.net.LinkProperties
 import android.net.Network
 import android.util.Log
+import com.moi.lumine.core.bridge.LumineCoreGateway
 import com.moi.lumine.model.DnsConfig
 import com.moi.lumine.model.LumineConfig
 import com.moi.lumine.repository.ConfigRepository
@@ -98,12 +99,14 @@ object NetworkMonitor {
     }
 
     private fun handleEvent(app: Context, cm: ConnectivityManager, network: Network?, label: String) {
-        runCatching { mobile.Mobile.onNetworkChanged() }
-            .onSuccess { error ->
-                if (error.isBlank()) Log.i(TAG, "$label: engine caches cleared")
-                else Log.w(TAG, "$label: onNetworkChanged failed: $error")
-            }
-            .onFailure { Log.w(TAG, "$label: onNetworkChanged failed", it) }
+        scope.launch {
+            runCatching { LumineCoreGateway.get(app).onNetworkChanged() }
+                .onSuccess { error ->
+                    if (error.isBlank()) Log.i(TAG, "$label: engine caches cleared")
+                    else Log.w(TAG, "$label: onNetworkChanged failed: $error")
+                }
+                .onFailure { Log.w(TAG, "$label: onNetworkChanged failed", it) }
+        }
         scheduleDetection(app, cm, network, label)
     }
 

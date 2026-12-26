@@ -16,19 +16,19 @@ import (
 	"github.com/xjasonlyu/tun2socks/v2/proxy/proto"
 )
 
-type LumineProxy struct{}
+type lumineProxy struct{}
 
 var tcpDialID, udpDialID lumine.Counter
 
-func (p *LumineProxy) Addr() string {
+func (p *lumineProxy) Addr() string {
 	return "lumine"
 }
 
-func (p *LumineProxy) Proto() proto.Proto {
+func (p *lumineProxy) Proto() proto.Proto {
 	return proto.Direct
 }
 
-func (p *LumineProxy) DialContext(ctx context.Context, m *metadata.Metadata) (net.Conn, error) {
+func (p *lumineProxy) DialContext(ctx context.Context, m *metadata.Metadata) (net.Conn, error) {
 	if m == nil || !m.DstIP.IsValid() {
 		return nil, fmt.Errorf("invalid tcp metadata: %+v", m)
 	}
@@ -86,7 +86,7 @@ func (p *LumineProxy) DialContext(ctx context.Context, m *metadata.Metadata) (ne
 	}
 }
 
-func (p *LumineProxy) DialUDP(m *metadata.Metadata) (net.PacketConn, error) {
+func (p *lumineProxy) DialUDP(m *metadata.Metadata) (net.PacketConn, error) {
 	logger := lumine.NewSessionLogger(F.ConnIDToHex5('U', udpDialID.Next()))
 	if m == nil || !m.DstIP.IsValid() {
 		logger.Error("Invalid UDP metadata:", m)

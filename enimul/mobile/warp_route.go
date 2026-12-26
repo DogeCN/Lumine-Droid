@@ -27,9 +27,9 @@ type AppRouteResolver interface {
 }
 
 type warpRouteState struct {
-	mu     sync.RWMutex
-	client *warp.Client
-	cancel context.CancelFunc
+	mu            sync.RWMutex
+	client        *warp.Client
+	cancel        context.CancelFunc
 	ready         atomic.Bool
 	everReady     atomic.Bool
 	probeFailures atomic.Int32
@@ -162,7 +162,7 @@ func startWarpRoute(dataDir string) {
 func newWarpClient(dataDir string, socks netip.AddrPort, id *warp.Identity, endpoints []string) (*warp.Client, error) {
 	return warp.NewClient(warp.Config{
 		DataDir:   filepath.Join(dataDir, "warp"),
-		Identity: id,
+		Identity:  id,
 		SOCKS:     &socks,
 		Endpoints: endpoints,
 		OnSOCKSDial: func(target string, dialErr error, took time.Duration) {
@@ -391,7 +391,9 @@ func openSocksUDP(proxyAddr string) (net.PacketConn, error) {
 	}
 	var method [2]byte
 	if _, err = io.ReadFull(control, method[:]); err != nil || method != [2]byte{5, 0} {
-		if err == nil { err = errors.New("WARP SOCKS5 proxy rejected UDP no-auth method") }
+		if err == nil {
+			err = errors.New("WARP SOCKS5 proxy rejected UDP no-auth method")
+		}
 		return fail(err)
 	}
 	request := []byte{5, 3, 0, 1, 0, 0, 0, 0, 0, 0}
@@ -399,13 +401,19 @@ func openSocksUDP(proxyAddr string) (net.PacketConn, error) {
 		return fail(err)
 	}
 	addr, reply, err := readSocksBoundAddress(control)
-	if err != nil { return fail(err) }
-	if reply != 0 { return fail(fmt.Errorf("WARP SOCKS5 UDP ASSOCIATE failed with status %d", reply)) }
+	if err != nil {
+		return fail(err)
+	}
+	if reply != 0 {
+		return fail(fmt.Errorf("WARP SOCKS5 UDP ASSOCIATE failed with status %d", reply))
+	}
 	if !addr.Addr().IsValid() || addr.Addr().IsUnspecified() {
 		addr = netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), addr.Port())
 	}
 	udp, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
-	if err != nil { return fail(err) }
+	if err != nil {
+		return fail(err)
+	}
 	_ = control.SetDeadline(time.Time{})
 	return &socksUDPConn{control: control, udp: udp, relay: addr}, nil
 }
@@ -418,40 +426,56 @@ type socksUDPConn struct {
 
 func (c *socksUDPConn) WriteTo(payload []byte, target net.Addr) (int, error) {
 	host, portText, err := net.SplitHostPort(target.String())
-	if err != nil { return 0, err }
+	if err != nil {
+		return 0, err
+	}
 	port, err := strconv.ParseUint(portText, 10, 16)
-	if err != nil { return 0, err }
+	if err != nil {
+		return 0, err
+	}
 	frame := []byte{0, 0, 0}
 	frame, err = appendSocksAddress(frame, host)
-	if err != nil { return 0, err }
+	if err != nil {
+		return 0, err
+	}
 	frame = binary.BigEndian.AppendUint16(frame, uint16(port))
 	frame = append(frame, payload...)
 	_, err = c.udp.WriteToUDPAddrPort(frame, c.relay)
-	if err != nil { return 0, err }
+	if err != nil {
+		return 0, err
+	}
 	return len(payload), nil
 }
 
 func (c *socksUDPConn) ReadFrom(b []byte) (int, net.Addr, error) {
 	frame := make([]byte, 65535)
 	n, _, err := c.udp.ReadFromUDPAddrPort(frame)
-	if err != nil { return 0, nil, err }
+	if err != nil {
+		return 0, nil, err
+	}
 	addr, offset, err := parseSocksUDPAddress(frame[:n])
-	if err != nil { return 0, nil, err }
+	if err != nil {
+		return 0, nil, err
+	}
 	payload := frame[offset:]
 	copyN := copy(b, payload)
-	if copyN != len(payload) { return copyN, addr, io.ErrShortBuffer }
+	if copyN != len(payload) {
+		return copyN, addr, io.ErrShortBuffer
+	}
 	return copyN, addr, nil
 }
 
 func (c *socksUDPConn) Close() error {
 	udpErr := c.udp.Close()
 	controlErr := c.control.Close()
-	if udpErr != nil { return udpErr }
+	if udpErr != nil {
+		return udpErr
+	}
 	return controlErr
 }
-func (c *socksUDPConn) LocalAddr() net.Addr { return c.udp.LocalAddr() }
-func (c *socksUDPConn) SetDeadline(t time.Time) error { return c.udp.SetDeadline(t) }
-func (c *socksUDPConn) SetReadDeadline(t time.Time) error { return c.udp.SetReadDeadline(t) }
+func (c *socksUDPConn) LocalAddr() net.Addr                { return c.udp.LocalAddr() }
+func (c *socksUDPConn) SetDeadline(t time.Time) error      { return c.udp.SetDeadline(t) }
+func (c *socksUDPConn) SetReadDeadline(t time.Time) error  { return c.udp.SetReadDeadline(t) }
 func (c *socksUDPConn) SetWriteDeadline(t time.Time) error { return c.udp.SetWriteDeadline(t) }
 
 func appendSocksAddress(dst []byte, host string) ([]byte, error) {
@@ -463,25 +487,39 @@ func appendSocksAddress(dst []byte, host string) ([]byte, error) {
 		a := ip.As16()
 		return append(append(dst, 4), a[:]...), nil
 	}
-	if len(host) == 0 || len(host) > 255 { return nil, fmt.Errorf("invalid SOCKS5 host %q", host) }
+	if len(host) == 0 || len(host) > 255 {
+		return nil, fmt.Errorf("invalid SOCKS5 host %q", host)
+	}
 	dst = append(dst, 3, byte(len(host)))
 	return append(dst, host...), nil
 }
 
 func readSocksReply(r io.Reader) (byte, error) {
 	var head [4]byte
-	if _, err := io.ReadFull(r, head[:]); err != nil { return 0, err }
-	if head[0] != 5 { return 0, errors.New("invalid WARP SOCKS5 response") }
-	if _, _, err := readSocksAddressTail(r, head[3]); err != nil { return 0, err }
+	if _, err := io.ReadFull(r, head[:]); err != nil {
+		return 0, err
+	}
+	if head[0] != 5 {
+		return 0, errors.New("invalid WARP SOCKS5 response")
+	}
+	if _, _, err := readSocksAddressTail(r, head[3]); err != nil {
+		return 0, err
+	}
 	return head[1], nil
 }
 
 func readSocksBoundAddress(r io.Reader) (netip.AddrPort, byte, error) {
 	var head [4]byte
-	if _, err := io.ReadFull(r, head[:]); err != nil { return netip.AddrPort{}, 0, err }
-	if head[0] != 5 { return netip.AddrPort{}, 0, errors.New("invalid WARP SOCKS5 response") }
+	if _, err := io.ReadFull(r, head[:]); err != nil {
+		return netip.AddrPort{}, 0, err
+	}
+	if head[0] != 5 {
+		return netip.AddrPort{}, 0, errors.New("invalid WARP SOCKS5 response")
+	}
 	addr, port, err := readSocksAddressTail(r, head[3])
-	if err != nil { return netip.AddrPort{}, 0, err }
+	if err != nil {
+		return netip.AddrPort{}, 0, err
+	}
 	return netip.AddrPortFrom(addr, port), head[1], nil
 }
 
@@ -490,21 +528,31 @@ func readSocksAddressTail(r io.Reader, atyp byte) (netip.Addr, uint16, error) {
 	switch atyp {
 	case 1:
 		var b [4]byte
-		if _, err := io.ReadFull(r, b[:]); err != nil { return ip, 0, err }
+		if _, err := io.ReadFull(r, b[:]); err != nil {
+			return ip, 0, err
+		}
 		ip = netip.AddrFrom4(b)
 	case 4:
 		var b [16]byte
-		if _, err := io.ReadFull(r, b[:]); err != nil { return ip, 0, err }
+		if _, err := io.ReadFull(r, b[:]); err != nil {
+			return ip, 0, err
+		}
 		ip = netip.AddrFrom16(b)
 	case 3:
 		var l [1]byte
-		if _, err := io.ReadFull(r, l[:]); err != nil { return ip, 0, err }
-		if _, err := io.CopyN(io.Discard, r, int64(l[0])); err != nil { return ip, 0, err }
+		if _, err := io.ReadFull(r, l[:]); err != nil {
+			return ip, 0, err
+		}
+		if _, err := io.CopyN(io.Discard, r, int64(l[0])); err != nil {
+			return ip, 0, err
+		}
 	default:
 		return ip, 0, fmt.Errorf("unsupported SOCKS5 address type %d", atyp)
 	}
 	var p [2]byte
-	if _, err := io.ReadFull(r, p[:]); err != nil { return ip, 0, err }
+	if _, err := io.ReadFull(r, p[:]); err != nil {
+		return ip, 0, err
+	}
 	return ip, binary.BigEndian.Uint16(p[:]), nil
 }
 
@@ -518,21 +566,29 @@ func parseSocksUDPAddress(frame []byte) (net.Addr, int, error) {
 	var host string
 	switch atyp {
 	case 1:
-		if len(frame) < pos+4+2 { return nil, 0, io.ErrUnexpectedEOF }
+		if len(frame) < pos+4+2 {
+			return nil, 0, io.ErrUnexpectedEOF
+		}
 		host = netip.AddrFrom4([4]byte{frame[pos], frame[pos+1], frame[pos+2], frame[pos+3]}).String()
 		pos += 4
 	case 4:
-		if len(frame) < pos+16+2 { return nil, 0, io.ErrUnexpectedEOF }
+		if len(frame) < pos+16+2 {
+			return nil, 0, io.ErrUnexpectedEOF
+		}
 		var raw [16]byte
 		copy(raw[:], frame[pos:pos+16])
 		host = netip.AddrFrom16(raw).String()
 		pos += 16
 	case 3:
-		if len(frame) < pos+1 { return nil, 0, io.ErrUnexpectedEOF }
+		if len(frame) < pos+1 {
+			return nil, 0, io.ErrUnexpectedEOF
+		}
 		nameLen := int(frame[pos])
 		pos++
-		if len(frame) < pos+nameLen+2 { return nil, 0, io.ErrUnexpectedEOF }
-		host = string(frame[pos:pos+nameLen])
+		if len(frame) < pos+nameLen+2 {
+			return nil, 0, io.ErrUnexpectedEOF
+		}
+		host = string(frame[pos : pos+nameLen])
 		pos += nameLen
 	default:
 		return nil, 0, fmt.Errorf("unsupported WARP SOCKS5 UDP address type %d", atyp)

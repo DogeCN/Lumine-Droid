@@ -141,22 +141,11 @@ fun LogScreen(navController: NavController, viewModel: ConfigViewModel) {
                     }
                 },
                 actions = {
-                    IconButton(onClick = { viewModel.toggleLogCapture() }) {
-                        Icon(
-                            Icons.Default.BugReport,
-                            contentDescription = if (isLogCaptureEnabled) "停止捕捉日志" else "开始捕捉日志",
-                            tint = if (isLogCaptureEnabled) {
-                                MaterialTheme.colorScheme.error
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            }
-                        )
+                    TextButton(onClick = { viewModel.toggleLogCapture() }) {
+                        Text(if (isLogCaptureEnabled) "停止捕获" else "开始捕获")
                     }
-                    IconButton(onClick = { isAutoScrollEnabled = !isAutoScrollEnabled }) {
-                        Icon(
-                            if (isAutoScrollEnabled) Icons.Default.Pause else Icons.Default.PlayArrow,
-                            contentDescription = "Toggle Auto-scroll"
-                        )
+                    TextButton(onClick = { isAutoScrollEnabled = !isAutoScrollEnabled }) {
+                        Text(if (isAutoScrollEnabled) "暂停滚动" else "恢复滚动")
                     }
                     IconButton(
                         onClick = { viewModel.exportLogs() },

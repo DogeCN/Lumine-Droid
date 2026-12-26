@@ -45,6 +45,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.drawable.toBitmap
 import androidx.navigation.NavController
+import com.moi.lumine.VpnController
 import com.moi.lumine.repository.AppRoutingMode
 import com.moi.lumine.repository.ConfigRepository
 import com.moi.lumine.ui.ConfigViewModel
@@ -108,15 +109,29 @@ fun AppRoutingScreen(navController: NavController, viewModel: ConfigViewModel) {
         AppRoutingMode.ALL -> "代理全部应用"
     }
 
+    fun applySystemRoutes() {
+        val state = VpnController.state.value
+        if (state.tunnelActive) {
+            VpnController.requestTunnelRebuild(
+                context,
+                state.activeConfig ?: repository.getSelectedConfigName()
+            )
+        }
+    }
+
     fun applyChange(nextMode: AppRoutingMode? = null, nextChecked: Set<String>? = null) {
-        if (nextMode != null && nextMode != mode) {
-            repository.setAppRoutingMode(nextMode)
-            mode = nextMode
-        }
-        if (nextChecked != null) {
-            repository.setAppRoutingPackages(nextChecked)
-            checked = nextChecked
-        }
+        val updatedMode = nextMode ?: mode
+        val updatedPackages = nextChecked ?: checked
+        if (!repository.updateAppRouting(updatedMode, updatedPackages, warpChecked)) return
+        mode = updatedMode
+        checked = updatedPackages
+        applySystemRoutes()
+    }
+
+    fun applyWarpChange(next: Set<String>) {
+        if (!repository.updateAppRouting(mode, checked, next)) return
+        warpChecked = next
+        applySystemRoutes()
     }
 
     fun applyWarpChange(next: Set<String>) {

@@ -52,8 +52,8 @@ var (
 var runtimeStateMu sync.RWMutex
 
 type DNSUpstream struct {
-	Type       string `json:"type"`
-	Addr       string `json:"addr"`
+	Type        string `json:"type"`
+	Addr        string `json:"addr"`
 	BootstrapIP string `json:"bootstrap_ip,omitempty"`
 }
 

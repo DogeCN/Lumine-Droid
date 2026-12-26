@@ -128,6 +128,10 @@ func (c *tunPolicyConn) handleTLSLocked(record []byte) error {
 	}
 
 	p := c.plan.Policy
+	snapshot := c.plan.RoutingSnapshot
+	if snapshot == nil {
+		snapshot = CurrentRoutingSnapshot()
+	}
 	if p.Mode == ModeTLSAlert {
 		c.closed = true
 		sendTLSAlert(c.logger, c.Conn, prtVer, tlsAlertAccessDenied, tlsAlertLevelFatal)
@@ -151,8 +155,8 @@ func (c *tunPolicyConn) handleTLSLocked(record []byte) error {
 		c.logger.Info("ECH detected, ignored")
 		mode = ModeDirect
 	} else if sniStr := string(record[sniStart : sniStart+sniLen]); sniStr != "" {
-		if domainPolicy, exists := domainMatcher.Find(sniStr); exists {
-			sniPolicy := mergePolicies(domainPolicy, &defaultPolicy)
+		if domainPolicy, exists := snapshot.DomainMatcher.Find(sniStr); exists {
+			sniPolicy := mergePolicies(domainPolicy, &snapshot.DefaultPolicy)
 			switch sniPolicy.Mode {
 			case ModeBlock:
 				c.logger.Info("Connection blocked: ", sniStr)

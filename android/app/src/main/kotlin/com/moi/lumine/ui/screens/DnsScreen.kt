@@ -24,6 +24,8 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -48,12 +50,13 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
 import com.moi.lumine.model.DnsUpstream
 import com.moi.lumine.ui.ConfigViewModel
 import com.moi.lumine.ui.components.SectionHeader
-import mobile.Mobile
+import com.moi.lumine.core.bridge.LumineCoreGateway
 import org.json.JSONObject
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -65,6 +68,12 @@ import kotlinx.coroutines.launch
 @Composable
 fun DnsScreen(navController: NavController, viewModel: ConfigViewModel) {
     val config by viewModel.currentConfig.collectAsState()
+    val nat64RuleCount = remember(config.defaultPolicy, config.domainPolicies, config.ipPolicies) {
+        (config.domainPolicies.values + config.ipPolicies.values)
+            .count { !it.nat64Prefix.isNullOrBlank() }
+    }
+    val context = LocalContext.current
+    val core = remember(context) { LumineCoreGateway.get(context) }
 
     val typeOptions = listOf(
         "https" to "DoH (HTTPS)",
@@ -102,7 +111,7 @@ fun DnsScreen(navController: NavController, viewModel: ConfigViewModel) {
                 list.mapIndexed { i, upstream ->
                     async(Dispatchers.IO) {
                         i to runCatching {
-                            val result = JSONObject(Mobile.testDNSUpstreamWithBootstrap(
+                            val result = JSONObject(core.testDnsWithBootstrap(
                                 upstream.type,
                                 upstream.addr,
                                 upstream.bootstrapIp.orEmpty()
@@ -147,6 +156,21 @@ fun DnsScreen(navController: NavController, viewModel: ConfigViewModel) {
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+            }
+            item {
+                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
+                    Column(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
+                        Text("NAT64", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            "默认前缀：${config.defaultPolicy.nat64Prefix?.takeIf(String::isNotBlank) ?: "未设置"} · 映射规则：$nat64RuleCount",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        TextButton(onClick = { navController.navigate(com.moi.lumine.ui.Screen.Rules.route) }) {
+                            Text("Edit routing rules")
+                        }
+                    }
+                }
             }
             item { SectionHeader(text = "DNS 节点（协议 · 地址 · 引导 IP）") }
             if (nodes.isEmpty()) {

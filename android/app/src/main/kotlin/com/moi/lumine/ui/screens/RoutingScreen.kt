@@ -36,7 +36,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
-import com.moi.lumine.VpnRuntimeState
+import com.moi.lumine.RuntimeLogStore
 import com.moi.lumine.ui.ConfigViewModel
 import com.moi.lumine.ui.components.RadioOptionRow
 import com.moi.lumine.ui.components.SectionHeader
@@ -59,7 +59,7 @@ fun RoutingScreen(navController: NavController, viewModel: ConfigViewModel) {
             recentFlow = emptyList()
             return@LaunchedEffect
         }
-        VpnRuntimeState.logSnapshot.collect { snapshot ->
+        RuntimeLogStore.logSnapshot.collect { snapshot ->
             recentFlow = snapshot.entries
                 .map { it.raw }
                 .filter { it.contains("[TCP]") || it.contains("[UDP]") }

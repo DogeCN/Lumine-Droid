@@ -36,16 +36,14 @@ type Config struct {
 }
 
 func LoadConfig(filePath string) (string, string, error) {
-	file, err := os.Open(filePath)
+	raw, err := os.ReadFile(filePath)
 	if err != nil {
 		return "", "", err
 	}
 	var conf Config
-	if err = json.NewDecoder(file).Decode(&conf); err != nil {
-		file.Close()
+	if err = json.Unmarshal(raw, &conf); err != nil {
 		return "", "", err
 	}
-	file.Close()
 
 	if err := setLogOutput(conf.LogOutput); err != nil {
 		return "", "", err
@@ -150,6 +148,9 @@ func LoadConfig(filePath string) (string, string, error) {
 		return "", "", err
 	}
 
+	hotConfigMu.Lock()
+	loadedConfig = append(loadedConfig[:0], raw...)
+	hotConfigMu.Unlock()
 	return conf.Socks5Addr, conf.HttpAddr, nil
 }
 
