@@ -91,7 +91,7 @@ class ConfigStore(context: Context) {
     fun writeRaw(name: String, rawJson: String): String {
         validateName(name)
         val normalized = try {
-            JSONObject(rawJson).toString(2)
+            JSONObject(rawJson).toString()
         } catch (error: Exception) {
             throw IOException("配置不是有效 JSON", error)
         }
