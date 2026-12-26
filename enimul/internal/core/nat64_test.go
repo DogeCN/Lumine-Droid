@@ -46,6 +46,11 @@ func TestIsNAT64Enabled(t *testing.T) {
 	if !isNAT64Enabled(&Policy{Nat64Prefix: "2001:67c:2960:6464::"}) {
 		t.Fatal("set prefix must enable NAT64")
 	}
+	for _, sentinel := range []string{"off", "OFF", "none", "NoNe"} {
+		if isNAT64Enabled(&Policy{Nat64Prefix: sentinel}) {
+			t.Fatalf("%q must explicitly disable NAT64", sentinel)
+		}
+	}
 }
 
 func TestPlanNat64DisabledOrPassthrough(t *testing.T) {
@@ -96,15 +101,33 @@ func TestPolicyNat64PrefixJSON(t *testing.T) {
 		t.Fatalf("unmarshal empty prefix failed: %v", err)
 	}
 	if p.Nat64Prefix != "" {
-		t.Fatalf("empty nat64_prefix must stay disabled, got %q", p.Nat64Prefix)
+		t.Fatalf("empty nat64_prefix must remain unset for inheritance, got %q", p.Nat64Prefix)
 	}
 
-	p, err = unmarshal(`{"nat64_prefix":"off"}`)
+	p, err = unmarshal(`{"nat64_prefix":null}`)
 	if err != nil {
-		t.Fatalf("unmarshal off prefix failed: %v", err)
+		t.Fatalf("unmarshal null prefix failed: %v", err)
 	}
 	if p.Nat64Prefix != "" {
-		t.Fatalf("'off' nat64_prefix must disable, got %q", p.Nat64Prefix)
+		t.Fatalf("null nat64_prefix must remain unset for inheritance, got %q", p.Nat64Prefix)
+	}
+
+	for _, tc := range []struct {
+		value string
+		want  string
+	}{
+		{`"off"`, "off"},
+		{`"OFF"`, "off"},
+		{`"none"`, "off"},
+		{`"NoNe"`, "off"},
+	} {
+		p, err = unmarshal(`{"nat64_prefix":` + tc.value + `}`)
+		if err != nil {
+			t.Fatalf("unmarshal explicit disable %s failed: %v", tc.value, err)
+		}
+		if p.Nat64Prefix != tc.want {
+			t.Fatalf("explicit disable %s canonicalized to %q, want %q", tc.value, p.Nat64Prefix, tc.want)
+		}
 	}
 
 	p, err = unmarshal(`{"nat64_prefix":"  2001:67c:2960:6464::  "}`)
@@ -136,6 +159,13 @@ func TestMergePoliciesNat64(t *testing.T) {
 	merged = mergePolicies(&domain, &base)
 	if merged.Nat64Prefix != "2001:67c:2960:6464::" {
 		t.Fatalf("explicit rule prefix must win over default: %q", merged.Nat64Prefix)
+	}
+
+	domain = Policy{Nat64Prefix: "off"}
+	base = Policy{Nat64Prefix: "2a01:4f9:c010:3f02:64::"}
+	merged = mergePolicies(&domain, &base)
+	if merged.Nat64Prefix != "off" || isNAT64Enabled(merged) {
+		t.Fatalf("explicit rule disable must survive merge and suppress default, got %q", merged.Nat64Prefix)
 	}
 }
 

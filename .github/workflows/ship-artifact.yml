@@ -87,7 +87,7 @@ jobs:
 
           **Validation:** Go tests and race checks, Android debug APK build and unit tests, APK package/signature/ABI checks, and Android emulator instrumentation tests (6 cases, 0 failures).
 
-          This is a prerelease test build. Configuration edits trigger a VPN core restart so saved changes are applied immediately; NAT64 rule editors can select saved prefixes from the Proxies screen.
+          This is a prerelease test build. Configuration edits apply to the running VPN core when supported; NAT64 defaults are configured on the Network tab, and individual rules inherit by default or can override/disable NAT64.
           EOF
           )"
           assets=("$apk")

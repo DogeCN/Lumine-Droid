@@ -180,6 +180,8 @@ type Policy struct {
 	ConnectTimeout    time.Duration
 	Host              string
 	MapTo             string
+	// Nat64Prefix is inherited when empty, overridden by an IPv6 /96 when set,
+	// and explicitly disabled by the case-insensitive sentinel "off"/"none".
 	Nat64Prefix       string
 	Port              int
 	HttpStatus        int
@@ -264,9 +266,13 @@ func (p *Policy) UnmarshalJSON(data []byte) error {
 		p.Nat64Prefix = ""
 	} else {
 		prefix := strings.TrimSpace(*tmp.Nat64Prefix)
-		if prefix == "\x00" || prefix == "" || prefix == "off" {
+		switch {
+		case prefix == "\x00" || prefix == "":
 			p.Nat64Prefix = ""
-		} else {
+		case strings.EqualFold(prefix, "off"), strings.EqualFold(prefix, "none"):
+			// Preserve an explicit rule-level opt-out through policy merging.
+			p.Nat64Prefix = "off"
+		default:
 			if _, err := parseNAT64Prefix(prefix); err != nil {
 				return err
 			}

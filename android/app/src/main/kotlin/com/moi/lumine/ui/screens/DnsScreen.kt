@@ -4,8 +4,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -34,7 +32,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -61,6 +59,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
 import com.moi.lumine.model.DnsUpstream
+import com.moi.lumine.network.NetworkMonitor
 import com.moi.lumine.ui.ConfigViewModel
 import com.moi.lumine.ui.components.SectionHeader
 import com.moi.lumine.core.bridge.LumineCoreGateway
@@ -70,18 +69,55 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import java.net.Inet6Address
+import java.net.InetAddress
+
+private const val NAT64_MODE_OFF = "off"
+private const val NAT64_MODE_AUTO = "auto"
+private const val NAT64_MODE_PUBLIC = "public"
+private const val NAT64_MODE_CUSTOM = "custom"
+private const val NAT64_PUBLIC_PREFIX = "64:ff9b::/96"
+
+private fun normalizeNat64Prefix(raw: String?): String? {
+    val value = raw?.trim()?.takeIf(String::isNotEmpty) ?: return null
+    val parts = value.split('/')
+    if (parts.size > 2 || (parts.size == 2 && parts[1] != "96")) return null
+    val address = parts[0]
+    if (!address.contains(':')) return null
+    return runCatching {
+        val parsed = InetAddress.getByName(address) as? Inet6Address ?: return null
+        val bytes = parsed.address
+        if (bytes.size != 16 || bytes.takeLast(4).any { it.toInt() != 0 }) return null
+        val normalized = Inet6Address.getByAddress(null, bytes, -1).hostAddress.substringBefore('%')
+        "$normalized/96"
+    }.getOrNull()
+}
 
 private data class NodeTestResult(val ok: Boolean, val latencyMillis: Long?, val detail: String)
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun DnsScreen(navController: NavController, viewModel: ConfigViewModel, embedded: Boolean = false) {
+fun DnsScreen(
+    navController: NavController,
+    viewModel: ConfigViewModel,
+    embedded: Boolean = false,
+    onViewNat64Rules: (() -> Unit)? = null
+) {
     val config by viewModel.currentConfig.collectAsState()
+    val networkStatus by NetworkMonitor.status.collectAsState()
     val darkTheme = isSystemInDarkTheme()
-    val nat64RuleCount = remember(config.defaultPolicy, config.domainPolicies, config.ipPolicies) {
+    val nat64RuleCount = remember(config.domainPolicies, config.ipPolicies) {
         (config.domainPolicies.values + config.ipPolicies.values)
             .count { !it.nat64Prefix.isNullOrBlank() }
     }
+    var nat64Mode by remember(config.nat64Mode, config.defaultPolicy.nat64Prefix) {
+        mutableStateOf(config.nat64Mode ?: when {
+            config.defaultPolicy.nat64Prefix.isNullOrBlank() || config.defaultPolicy.nat64Prefix.equals("off", true) || config.defaultPolicy.nat64Prefix.equals("none", true) -> NAT64_MODE_OFF
+            config.defaultPolicy.nat64Prefix == NAT64_PUBLIC_PREFIX -> NAT64_MODE_PUBLIC
+            else -> NAT64_MODE_CUSTOM
+        })
+    }
+    val detectedPrefix = normalizeNat64Prefix(networkStatus.nat64Prefix)
     val context = LocalContext.current
     val core = remember(context) { LumineCoreGateway.get(context) }
 
@@ -147,12 +183,32 @@ fun DnsScreen(navController: NavController, viewModel: ConfigViewModel, embedded
         }
     }
 
-    fun saveDefaultNat64(prefix: String) {
-        customPrefix = prefix
+    fun saveDefaultNat64(mode: String, prefix: String? = null) {
+        val normalizedPrefix = when (mode) {
+            NAT64_MODE_PUBLIC -> NAT64_PUBLIC_PREFIX
+            NAT64_MODE_CUSTOM -> normalizeNat64Prefix(prefix)
+            NAT64_MODE_AUTO -> detectedPrefix
+            else -> null
+        }
+        if (mode == NAT64_MODE_CUSTOM && normalizedPrefix == null) {
+            notice = "请输入有效的 IPv6 /96 前缀"
+            return
+        }
+        customPrefix = normalizedPrefix.orEmpty()
+        nat64Mode = mode
         results = emptyMap()
-        viewModel.updateConfig(config.copy(defaultPolicy = config.defaultPolicy.copy(nat64Prefix = prefix.ifBlank { null })))
+        viewModel.updateConfig(
+            config.copy(
+                defaultPolicy = config.defaultPolicy.copy(nat64Prefix = normalizedPrefix),
+                nat64Mode = mode
+            )
+        )
         viewModel.saveConfig()
-        notice = "默认 NAT64 前缀已保存"
+        notice = if (mode == NAT64_MODE_AUTO && normalizedPrefix == null) {
+            "已启用自动探测，当前未检测到有效前缀"
+        } else {
+            "默认 NAT64 设置已保存"
+        }
     }
 
     Scaffold(
@@ -184,46 +240,68 @@ fun DnsScreen(navController: NavController, viewModel: ConfigViewModel, embedded
                         modifier = Modifier.fillMaxWidth().padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text("NAT64", style = MaterialTheme.typography.titleMedium)
+                        Text("NAT64 默认前缀", style = MaterialTheme.typography.titleMedium)
                         Text(
-                            "当前前缀：${config.defaultPolicy.nat64Prefix?.takeIf(String::isNotBlank) ?: "关闭"} · 映射规则 $nat64RuleCount 条",
+                            "选择规则继承的默认前缀。规则级 NAT64 设置 $nat64RuleCount 条。",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            FilterChip(
-                                selected = config.defaultPolicy.nat64Prefix.isNullOrBlank(),
-                                onClick = { saveDefaultNat64("") },
-                                label = { Text("关闭") }
-                            )
-                            FilterChip(
-                                selected = config.defaultPolicy.nat64Prefix == "64:ff9b::/96",
-                                onClick = { saveDefaultNat64("64:ff9b::/96") },
-                                label = { Text("公共前缀") }
-                            )
-                            FilterChip(
-                                selected = config.defaultPolicy.nat64Prefix == "64:ff9b:1::/48",
-                                onClick = { saveDefaultNat64("64:ff9b:1::/48") },
-                                label = { Text("本地前缀") }
-                            )
+                        val nat64Choices = listOf(
+                            NAT64_MODE_OFF to "关闭",
+                            NAT64_MODE_AUTO to "自动探测",
+                            NAT64_MODE_PUBLIC to "公共前缀 (64:ff9b::/96)",
+                            NAT64_MODE_CUSTOM to "自定义前缀"
+                        )
+                        nat64Choices.forEach { (value, label) ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth().clickable {
+                                    if (value == NAT64_MODE_CUSTOM) {
+                                        nat64Mode = value
+                                    } else {
+                                        saveDefaultNat64(value)
+                                    }
+                                },
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                RadioButton(selected = nat64Mode == value, onClick = null)
+                                Text(label, style = MaterialTheme.typography.bodyMedium)
+                            }
                         }
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedTextField(
-                                value = customPrefix,
-                                onValueChange = { customPrefix = it.take(64) },
-                                modifier = Modifier.weight(1f),
-                                label = { Text("自定义前缀") },
-                                placeholder = { Text("64:ff9b::/96") },
-                                singleLine = true
-                            )
-                            TextButton(
-                                onClick = { saveDefaultNat64(customPrefix.trim()) },
-                                enabled = customPrefix.isBlank() || customPrefix.contains('/')
-                            ) { Text("应用") }
+                        val activePrefixLabel = when (nat64Mode) {
+                            NAT64_MODE_AUTO -> detectedPrefix ?: "未检测到有效前缀"
+                            NAT64_MODE_PUBLIC -> NAT64_PUBLIC_PREFIX
+                            NAT64_MODE_CUSTOM -> normalizeNat64Prefix(customPrefix) ?: "请设置有效前缀"
+                            else -> "关闭"
                         }
-                        TextButton(onClick = { navController.navigate(com.moi.lumine.ui.Screen.Rules.route) }) {
-                            Text("编辑映射规则")
+                        Text("当前生效前缀：$activePrefixLabel", style = MaterialTheme.typography.bodySmall)
+                        Text(
+                            detectedPrefix?.let { "网络探测：已探测 $it" } ?: "网络探测：未检测到有效前缀",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        if (nat64Mode == NAT64_MODE_AUTO) {
+                            TextButton(onClick = { NetworkMonitor.refresh(context) }) { Text("重新探测") }
                         }
+                        if (nat64Mode == NAT64_MODE_CUSTOM) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedTextField(
+                                    value = customPrefix,
+                                    onValueChange = { customPrefix = it.take(64) },
+                                    modifier = Modifier.weight(1f),
+                                    label = { Text("IPv6 /96 前缀") },
+                                    placeholder = { Text("64:ff9b::/96") },
+                                    singleLine = true
+                                )
+                                TextButton(
+                                    onClick = { saveDefaultNat64(NAT64_MODE_CUSTOM, customPrefix) },
+                                    enabled = normalizeNat64Prefix(customPrefix) != null
+                                ) { Text("应用") }
+                            }
+                        }
+                        TextButton(
+                            onClick = { onViewNat64Rules?.invoke() },
+                            enabled = onViewNat64Rules != null
+                        ) { Text("查看 NAT64 规则") }
                     }
                 }
             }
@@ -459,14 +537,18 @@ private fun NodeDialog(
                     OutlinedTextField(
                         value = bootstrapIp,
                         onValueChange = { bootstrapIp = it },
-                        label = { Text("可选 DoH 引导 IP（IPv4/IPv6）") },
+                        label = { Text("连接引导 IP（可选）") },
                         placeholder = { Text("例如 8.8.8.8 或 2001:4860:4860::8888") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
                 Text(
-                    text = "HTTPS 填完整 URL；可选引导 IP 仅替换 TCP 连接目标，TLS 主机名仍按 URL 验证；TLS/QUIC 默认端口 853；UDP/TCP 需填 IP:端口。",
+                    text = when (type) {
+                        "https" -> "填写完整 HTTPS URL；引导 IP 仅用于连接，主机名仍按 URL 校验。"
+                        "tls", "quic" -> "默认端口 853。"
+                        else -> "请填写 IP:端口。"
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 6.dp)
@@ -509,12 +591,12 @@ private fun NodeDialog(
 private data class DnsPreset(val label: String, val upstream: DnsUpstream)
 
 private val DNS_PRESETS = listOf(
-    DnsPreset("原默认 Cloudflare Gateway（保留）", DnsUpstream("https", "https://xwfpeb16ii.cloudflare-gateway.com/dns-query")),
-    DnsPreset("Google DNS64 IPv6 · 用户已测可用", DnsUpstream("https", "https://[2001:4860:4860::64]/dns-query")),
-    DnsPreset("Google DNS64 DoH 主机名 · IPv6 引导 ::6464（需 NAT64）", DnsUpstream("https", "https://dns64.dns.google/dns-query", "2001:4860:4860::6464")),
-    DnsPreset("Google 标准 DoH · IPv6 引导（备选待测）", DnsUpstream("https", "https://dns.google/dns-query", "2001:4860:4860::8888")),
-    DnsPreset("Cloudflare 标准 DoH · IPv6 引导（备选待测）", DnsUpstream("https", "https://cloudflare-dns.com/dns-query", "2606:4700:4700::1111")),
-    DnsPreset("Quad9 DoH · IPv6 引导（备选待测）", DnsUpstream("https", "https://dns.quad9.net/dns-query", "2620:fe::fe")),
-    DnsPreset("IIJ (DoH)", DnsUpstream("https", "https://public.dns.iij.jp/dns-query")),
-    DnsPreset("IIJ (DoT)", DnsUpstream("tls", "public.dns.iij.jp:853"))
+    DnsPreset("Cloudflare Gateway（默认）", DnsUpstream("https", "https://xwfpeb16ii.cloudflare-gateway.com/dns-query")),
+    DnsPreset("Google DNS64（IPv6）", DnsUpstream("https", "https://[2001:4860:4860::64]/dns-query")),
+    DnsPreset("Google DNS64（引导 IP）", DnsUpstream("https", "https://dns64.dns.google/dns-query", "2001:4860:4860::6464")),
+    DnsPreset("Google DNS（IPv6 引导）", DnsUpstream("https", "https://dns.google/dns-query", "2001:4860:4860::8888")),
+    DnsPreset("Cloudflare DNS（IPv6 引导）", DnsUpstream("https", "https://cloudflare-dns.com/dns-query", "2606:4700:4700::1111")),
+    DnsPreset("Quad9 DNS（IPv6 引导）", DnsUpstream("https", "https://dns.quad9.net/dns-query", "2620:fe::fe")),
+    DnsPreset("IIJ DNS（HTTPS）", DnsUpstream("https", "https://public.dns.iij.jp/dns-query")),
+    DnsPreset("IIJ DNS（TLS）", DnsUpstream("tls", "public.dns.iij.jp:853"))
 )

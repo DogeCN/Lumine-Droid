@@ -21,17 +21,14 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -48,23 +45,27 @@ import com.moi.lumine.ui.ConfigViewModel
 import com.moi.lumine.ui.Screen
 import com.moi.lumine.ui.components.RadioOptionRow
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun RuleListScreen(navController: NavController, viewModel: ConfigViewModel) {
-    Scaffold(topBar = { TopAppBar(title = { Text("规则") }) }) { inner ->
-        RuleListContent(navController, viewModel, Modifier.fillMaxSize().padding(inner))
-    }
-}
-
-@Composable
-fun RuleListContent(navController: NavController, viewModel: ConfigViewModel, modifier: Modifier = Modifier) {
+fun RuleListContent(
+    navController: NavController,
+    viewModel: ConfigViewModel,
+    modifier: Modifier = Modifier,
+    nat64Only: Boolean = false,
+    onNat64FilterChange: ((Boolean) -> Unit)? = null
+) {
     val config by viewModel.currentConfig.collectAsState()
     val disabledRules by viewModel.disabledRuleKeys.collectAsState()
     val ruleList by viewModel.ruleListState.collectAsState()
     val searchText by viewModel.ruleSearchQuery.collectAsState()
     var showCreateDialog by remember { mutableStateOf(false) }
-    val domainRules = ruleList.domainRules
-    val ipRules = ruleList.ipRules
+    fun hasNat64(policy: Policy?): Boolean {
+        val rulePrefix = policy?.nat64Prefix
+        if (rulePrefix.equals("off", ignoreCase = true) || rulePrefix.equals("none", ignoreCase = true)) return false
+        val defaultPrefix = config.defaultPolicy.nat64Prefix
+        return !rulePrefix.isNullOrBlank() || (!defaultPrefix.isNullOrBlank() && !defaultPrefix.equals("off", true) && !defaultPrefix.equals("none", true))
+    }
+    val domainRules = ruleList.domainRules.filter { key -> !nat64Only || hasNat64(config.domainPolicies[key]) }
+    val ipRules = ruleList.ipRules.filter { key -> !nat64Only || hasNat64(config.ipPolicies[key]) }
 
     Column(modifier.fillMaxSize()) {
         Row(
@@ -85,13 +86,22 @@ fun RuleListContent(navController: NavController, viewModel: ConfigViewModel, mo
                 Icon(Icons.Default.Add, contentDescription = "新建规则", tint = MaterialTheme.colorScheme.primary)
             }
         }
+        if (nat64Only) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("仅看 NAT64 规则", modifier = Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
+                TextButton(onClick = { onNat64FilterChange?.invoke(false) }) { Text("清除筛选") }
+            }
+        }
         LazyColumn(
             modifier = Modifier.weight(1f),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             if (domainRules.isEmpty() && ipRules.isEmpty()) {
-                item { Text("未找到规则", modifier = Modifier.padding(12.dp), color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                item { Text(if (nat64Only) "未找到 NAT64 规则" else "未找到规则", modifier = Modifier.padding(12.dp), color = MaterialTheme.colorScheme.onSurfaceVariant) }
             }
             if (domainRules.isNotEmpty()) item { RuleGroupHeader("域名规则", domainRules.size) }
             items(domainRules, key = { "domain:$it" }) { key ->
@@ -160,7 +170,12 @@ private fun RuleCard(
     val domains = remember(key) { key.split(Regex("[;,\\s]+" )).filter(String::isNotBlank) }
     val title = if (isDomain && domains.isNotEmpty()) domains.first().removePrefix("+.").removePrefix("*.") else key
     val displayTitle = if (isDomain && domains.size > 1) "$title 等 ${domains.size} 个域名" else title
-    val effectiveNat64 = policy.nat64Prefix ?: defaultPolicy.nat64Prefix
+    val ruleNat64Off = policy.nat64Prefix.equals("off", ignoreCase = true) || policy.nat64Prefix.equals("none", ignoreCase = true)
+    val effectiveNat64 = when {
+        ruleNat64Off -> null
+        !policy.nat64Prefix.isNullOrBlank() -> policy.nat64Prefix
+        else -> defaultPolicy.nat64Prefix?.takeUnless { it.equals("off", true) || it.equals("none", true) }
+    }
     val mode = policy.mode ?: defaultPolicy.mode
     val action = when {
         !effectiveNat64.isNullOrBlank() -> "NAT64"

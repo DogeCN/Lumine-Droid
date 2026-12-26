@@ -311,7 +311,7 @@ private fun DiagnosticsPanel(modifier: Modifier = Modifier) {
             Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow), shape = RoundedCornerShape(20.dp)) {
                 Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("网络诊断", style = MaterialTheme.typography.titleLarge)
-                    Text("使用系统解析器查询单个域名；VPN 启用时按当前路由策略处理。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("测试当前 DNS 配置对该域名的解析；VPN 运行时按当前路由策略处理。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     OutlinedTextField(
                         value = domain,
                         onValueChange = { domain = it.take(253) },

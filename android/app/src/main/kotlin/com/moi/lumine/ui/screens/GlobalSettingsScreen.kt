@@ -84,7 +84,7 @@ fun GlobalSettingsScreen(navController: NavController, viewModel: ConfigViewMode
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Settings") },
+                title = { Text("设置") },
                 navigationIcon = {
                     androidx.compose.material3.IconButton(onClick = { navController.popBackStack() }) {
                         androidx.compose.material3.Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
@@ -117,10 +117,11 @@ fun GlobalSettingsScreen(navController: NavController, viewModel: ConfigViewMode
                 ) { Text("应用日志级别") }
             }
 
-            SettingsSection(title = "后台运行", subtitle = "这里只显示系统可实际查询的状态") {
+            SettingsSection(title = "后台运行", subtitle = "系统权限状态") {
                 StatusRow("电池优化豁免", if (batteryExempt) "已允许" else "受系统管理")
                 StatusRow("通知", if (notificationsEnabled) "已允许" else "已关闭")
-                StatusRow("Lumine 无障碍服务", if (accessibilityEnabled) "已开启" else "未开启")
+                StatusRow("无障碍保活服务", if (accessibilityEnabled) "已开启" else "未开启")
+                Text("可选，用于后台服务恢复", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 OutlinedButton(
                     onClick = { openSystemSettings(context, Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS) },
                     modifier = Modifier.fillMaxWidth()
@@ -132,7 +133,7 @@ fun GlobalSettingsScreen(navController: NavController, viewModel: ConfigViewMode
                 OutlinedButton(
                     onClick = { openSystemSettings(context, Settings.ACTION_ACCESSIBILITY_SETTINGS) },
                     modifier = Modifier.fillMaxWidth()
-                ) { Text("无障碍设置") }
+                ) { Text("管理无障碍权限") }
             }
 
             SettingsSection(title = "关于", subtitle = "Lumine · $versionName") {

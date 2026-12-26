@@ -44,17 +44,14 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.moi.lumine.network.NetworkMonitor
 import com.moi.lumine.repository.ConfigRepository
 import com.moi.lumine.ui.ConfigViewModel
 import com.moi.lumine.ui.Screen
 import com.moi.lumine.ui.screens.ActivityScreen
-import com.moi.lumine.ui.screens.AppRoutingScreen
 import com.moi.lumine.ui.screens.ConnectScreen
-import com.moi.lumine.ui.screens.DnsScreen
 import com.moi.lumine.ui.screens.GlobalSettingsScreen
 import com.moi.lumine.ui.screens.RuleEditorScreen
-import com.moi.lumine.ui.screens.RuleListScreen
-import com.moi.lumine.ui.screens.RoutingScreen
 import com.moi.lumine.ui.screens.SubscriptionScreen
 import com.moi.lumine.ui.screens.TrafficScreen
 import com.moi.lumine.ui.theme.LumineTheme
@@ -81,6 +78,8 @@ fun RootScaffold(requestVpnPermission: Boolean = false) {
     val navController = rememberNavController()
     val viewModel: ConfigViewModel = viewModel()
     val vpnStatus by viewModel.vpnStatus.collectAsState()
+    val activeConfig by viewModel.currentConfig.collectAsState()
+    val networkStatus by NetworkMonitor.status.collectAsState()
     val configError by viewModel.configError.collectAsState()
     configError?.let { message ->
         AlertDialog(
@@ -90,11 +89,22 @@ fun RootScaffold(requestVpnPermission: Boolean = false) {
             confirmButton = { TextButton(onClick = viewModel::dismissConfigError) { Text("确定") } }
         )
     }
+    LaunchedEffect(activeConfig.nat64Mode, activeConfig.defaultPolicy.nat64Prefix, networkStatus.nat64Prefix) {
+        if (activeConfig.nat64Mode == "auto") {
+            val detectedPrefix = networkStatus.nat64Prefix?.let { prefix ->
+                if (prefix.contains('/')) prefix else "$prefix/96"
+            }
+            if (activeConfig.defaultPolicy.nat64Prefix != detectedPrefix) {
+                viewModel.updateConfig(activeConfig.copy(defaultPolicy = activeConfig.defaultPolicy.copy(nat64Prefix = detectedPrefix)))
+                viewModel.saveConfig()
+            }
+        }
+    }
     var toggleLocked by rememberSaveable { mutableStateOf(false) }
     var lastToggleAt by rememberSaveable { mutableLongStateOf(0L) }
     val currentRoute = navController.currentBackStackEntryAsState().value?.destination?.route
     val primaryRoutes = setOf(Screen.Connect.route, Screen.Traffic.route, Screen.Activity.route)
-    val showMainNavigation = currentRoute?.let { it in primaryRoutes } == true
+    val showMainNavigation = currentRoute?.let { it in primaryRoutes || it == Screen.RuleDetail.route } == true
 
     LaunchedEffect(vpnStatus.phase) {
         if (vpnStatus.phase !in setOf("authorizing", "starting", "stopping")) {
@@ -199,7 +209,7 @@ fun RootScaffold(requestVpnPermission: Boolean = false) {
                         Triple(Screen.Activity.route, "动态", Icons.Default.Description)
                     ).forEach { (route, label, icon) ->
                         NavigationBarItem(
-                            selected = currentRoute == route,
+                            selected = currentRoute == route || (currentRoute == Screen.RuleDetail.route && route == Screen.Traffic.route),
                             onClick = {
                                 navController.navigate(route) {
                                     popUpTo(Screen.Connect.route) { saveState = true }
@@ -226,7 +236,6 @@ fun RootScaffold(requestVpnPermission: Boolean = false) {
             composable(Screen.Traffic.route) { TrafficScreen(navController, viewModel) }
             composable(Screen.Activity.route) { ActivityScreen(navController, viewModel) }
             composable(Screen.Subscriptions.route) { SubscriptionScreen(navController, viewModel) }
-            composable(Screen.Rules.route) { RuleListScreen(navController, viewModel) }
             composable(
                 Screen.RuleDetail.route,
                 arguments = listOf(navArgument("type") { type = NavType.StringType })
@@ -234,9 +243,6 @@ fun RootScaffold(requestVpnPermission: Boolean = false) {
                 RuleEditorScreen(navController, viewModel, entry.arguments?.getString("type") ?: "")
             }
             composable(Screen.Settings.route) { GlobalSettingsScreen(navController, viewModel) }
-            composable(Screen.Routing.route) { RoutingScreen(navController, viewModel) }
-            composable(Screen.AppRouting.route) { AppRoutingScreen(navController, viewModel) }
-            composable(Screen.Dns.route) { DnsScreen(navController, viewModel) }
         }
     }
 }

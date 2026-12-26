@@ -21,6 +21,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -82,6 +86,7 @@ fun AppRoutingScreen(navController: NavController, viewModel: ConfigViewModel, e
     var warpChecked by remember { mutableStateOf(repository.getWarpRoutingPackages()) }
     var query by remember { mutableStateOf("") }
     var manualInput by remember { mutableStateOf("") }
+    var showManualEntry by remember { mutableStateOf(false) }
     val appList = remember(context) { loadLaunchableApps(context) }
     val keyword = query.trim()
     val filtered = remember(appList, keyword) {
@@ -111,6 +116,7 @@ fun AppRoutingScreen(navController: NavController, viewModel: ConfigViewModel, e
         nextWarp: Set<String> = warpChecked
     ) {
         val reconnectRequired = VpnController.state.value.tunnelActive
+        val modeChanged = nextMode != mode
         if (!repository.updateAppRouting(nextMode, nextChecked, nextWarp)) {
             scope.launch { snackbarHostState.showSnackbar("保存失败，请重试") }
             return
@@ -119,7 +125,17 @@ fun AppRoutingScreen(navController: NavController, viewModel: ConfigViewModel, e
         checked = nextChecked
         warpChecked = nextWarp
         applySystemRoutes()
-        if (reconnectRequired) scope.launch { snackbarHostState.showSnackbar("已保存，重启连接后生效") }
+        val messages = buildList {
+            if (modeChanged) {
+                add(when (nextMode) {
+                    AppRoutingMode.ALL -> "已切换：默认代理全部应用，WARP 指定项除外"
+                    AppRoutingMode.WHITELIST -> "已切换：默认直连，仅代理所选应用，WARP 指定项除外"
+                    AppRoutingMode.BYPASS -> "已切换：默认代理，所选应用直连，WARP 指定项除外"
+                })
+            }
+            if (reconnectRequired) add("重启连接后生效")
+        }
+        if (messages.isNotEmpty()) scope.launch { snackbarHostState.showSnackbar(messages.joinToString(" · ")) }
     }
 
     fun setEgress(packageName: String, egress: AppEgress) {
@@ -149,10 +165,18 @@ fun AppRoutingScreen(navController: NavController, viewModel: ConfigViewModel, e
         if (packages.isNotEmpty()) {
             saveRouting(nextChecked = checked + packages)
             manualInput = ""
+            showManualEntry = false
         }
     }
 
     val routeChoices = if (mode == AppRoutingMode.ALL) listOf(AppEgress.PROXY, AppEgress.WARP) else AppEgress.entries
+    val knownPackages = (appList.map { it.packageName } + checked + warpChecked).toSet()
+    val proxyCount = when (mode) {
+        AppRoutingMode.ALL -> (knownPackages - warpChecked).size
+        AppRoutingMode.WHITELIST -> (checked - warpChecked).size
+        AppRoutingMode.BYPASS -> (knownPackages - checked - warpChecked).size
+    }
+    val defaultEgress = if (mode == AppRoutingMode.WHITELIST) "默认直连" else "默认代理"
     Scaffold(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         snackbarHost = { SnackbarHost(snackbarHostState) },
@@ -173,29 +197,46 @@ fun AppRoutingScreen(navController: NavController, viewModel: ConfigViewModel, e
                     RadioOptionRow("绕过所选应用", mode == AppRoutingMode.BYPASS, { saveRouting(nextMode = AppRoutingMode.BYPASS) })
                 }
             }
-            OutlinedTextField(
-                value = query,
-                onValueChange = { query = it },
-                modifier = Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 4.dp),
-                label = { Text("搜索应用") },
-                singleLine = true
+            Text(
+                "$defaultEgress · 已选代理 $proxyCount · WARP ${warpChecked.size}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(start = 8.dp, top = 8.dp)
             )
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
-                    value = manualInput,
-                    onValueChange = { manualInput = it },
-                    modifier = Modifier.weight(1f),
-                    label = { Text("手动添加包名") },
-                    placeholder = { Text("com.example.app") },
+                    value = query,
+                    onValueChange = { query = it },
+                    modifier = Modifier.weight(1f).padding(top = 8.dp, bottom = 4.dp),
+                    label = { Text("搜索应用") },
                     singleLine = true
                 )
-                TextButton(onClick = { addManualPackages() }, enabled = manualInput.isNotBlank()) { Text("添加") }
+                IconButton(
+                    onClick = { showManualEntry = !showManualEntry },
+                    modifier = Modifier.padding(top = 4.dp),
+                ) {
+                    Icon(Icons.Default.Add, contentDescription = if (showManualEntry) "关闭手动添加" else "手动添加包名")
+                }
+            }
+            if (showManualEntry) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = manualInput,
+                        onValueChange = { manualInput = it },
+                        modifier = Modifier.weight(1f),
+                        label = { Text("应用包名") },
+                        placeholder = { Text("支持空格、逗号或分号分隔") },
+                        singleLine = true
+                    )
+                    TextButton(onClick = { addManualPackages() }, enabled = manualInput.isNotBlank()) { Text("添加") }
+                    TextButton(onClick = { showManualEntry = false; manualInput = "" }) { Text("取消") }
+                }
             }
             Text(
                 "选择每个应用的实际出口",
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(start = 8.dp, top = 12.dp, bottom = 4.dp)
+                modifier = Modifier.padding(start = 8.dp, top = 8.dp, bottom = 4.dp)
             )
             LazyColumn(
                 modifier = Modifier.weight(1f),

@@ -45,7 +45,11 @@ func mapNAT64Addr(ipStr string, prefix string) (string, bool) {
 }
 
 func isNAT64Enabled(p *Policy) bool {
-	return p != nil && strings.TrimSpace(p.Nat64Prefix) != ""
+	if p == nil {
+		return false
+	}
+	prefix := strings.TrimSpace(p.Nat64Prefix)
+	return prefix != "" && !strings.EqualFold(prefix, "off") && !strings.EqualFold(prefix, "none")
 }
 
 // dnsModeForPolicy returns the DNS resolution mode used for host lookups

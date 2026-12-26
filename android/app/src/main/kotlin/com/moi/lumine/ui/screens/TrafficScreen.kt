@@ -15,6 +15,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -27,6 +28,7 @@ import com.moi.lumine.ui.ConfigViewModel
 @Composable
 fun TrafficScreen(navController: NavController, viewModel: ConfigViewModel) {
     var selected by rememberSaveable { mutableIntStateOf(0) }
+    var nat64Only by rememberSaveable { mutableStateOf(false) }
     val sections = listOf("规则", "策略", "应用", "网络")
 
     Column(
@@ -55,10 +57,24 @@ fun TrafficScreen(navController: NavController, viewModel: ConfigViewModel) {
         }
         androidx.compose.foundation.layout.Box(Modifier.weight(1f).fillMaxWidth()) {
             when (selected) {
-                0 -> RuleListContent(navController, viewModel, Modifier.fillMaxSize())
+                0 -> RuleListContent(
+                    navController,
+                    viewModel,
+                    Modifier.fillMaxSize(),
+                    nat64Only = nat64Only,
+                    onNat64FilterChange = { nat64Only = it }
+                )
                 1 -> RoutingScreen(navController, viewModel, embedded = true)
                 2 -> AppRoutingScreen(navController, viewModel, embedded = true)
-                else -> DnsScreen(navController, viewModel, embedded = true)
+                else -> DnsScreen(
+                    navController,
+                    viewModel,
+                    embedded = true,
+                    onViewNat64Rules = {
+                        nat64Only = true
+                        selected = 0
+                    }
+                )
             }
         }
     }

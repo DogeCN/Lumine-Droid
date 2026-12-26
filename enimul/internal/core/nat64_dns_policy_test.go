@@ -119,6 +119,58 @@ func TestPlanRequestNat64DomainNeverTargetsNativeAAAA(t *testing.T) {
 	}
 }
 
+func TestPlanRequestNat64InheritOverrideAndExplicitDisable(t *testing.T) {
+	cases := []struct {
+		name       string
+		rulePrefix string
+		wantPrefix string
+		wantTarget string
+	}{
+		{
+			name:       "inherit default",
+			wantPrefix: nat64TestPrefix,
+			wantTarget: "2001:67c:2960:6464::c000:201",
+		},
+		{
+			name:       "rule override",
+			rulePrefix: "64:ff9b::/96",
+			wantPrefix: "64:ff9b::/96",
+			wantTarget: "64:ff9b::c000:201",
+		},
+		{
+			name:       "explicit disable",
+			rulePrefix: "off",
+			wantPrefix: "off",
+			wantTarget: "192.0.2.1",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			withDialPlanFixtures(t)
+			defaultPolicy.Nat64Prefix = nat64TestPrefix
+			ipMatcher.Insert("192.0.2.1/32", &Policy{
+				Mode:        ModeDirect,
+				Nat64Prefix: tc.rulePrefix,
+				Host:        unsetString,
+				MapTo:       unsetString,
+				Port:        unsetInt,
+			})
+
+			plan, err := PlanRequest(RequestContext{Host: "192.0.2.1", Port: 443}, testLogger)
+			if err != nil {
+				t.Fatalf("PlanRequest failed: %v", err)
+			}
+			if plan.TargetHost != tc.wantTarget {
+				t.Fatalf("TargetHost = %q, want %q", plan.TargetHost, tc.wantTarget)
+			}
+			if plan.Policy.Nat64Prefix != tc.wantPrefix {
+				t.Fatalf("merged nat64_prefix = %q, want %q", plan.Policy.Nat64Prefix, tc.wantPrefix)
+			}
+		})
+	}
+}
+
 // TestPlanRequestNativeAAAALiteralFailsClosedUnderNAT64IPPolicy documents
 // the IP-literal path: a native AAAA matched by an ip_policies rule that
 // carries nat64_prefix must be rejected (fail closed) instead of being

@@ -23,7 +23,10 @@ data class LumineConfig(
     @Json(name = "hosts") val hosts: Map<String, String>? = null,
     @Json(name = "default_policy") val defaultPolicy: Policy = Policy(),
     @Json(name = "ip_policies") val ipPolicies: Map<String, Policy> = emptyMap(),
-    @Json(name = "domain_policies") val domainPolicies: Map<String, Policy> = emptyMap()
+    @Json(name = "domain_policies") val domainPolicies: Map<String, Policy> = emptyMap(),
+    // Android-only preference. The Go core ignores this field; default_policy.nat64_prefix
+    // always carries the effective prefix (or null) sent to the engine.
+    @Json(name = "nat64_mode") val nat64Mode: String? = null
 )
 
 @JsonClass(generateAdapter = true)
