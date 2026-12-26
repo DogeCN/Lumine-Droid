@@ -134,11 +134,6 @@ fun AppRoutingScreen(navController: NavController, viewModel: ConfigViewModel) {
         applySystemRoutes()
     }
 
-    fun applyWarpChange(next: Set<String>) {
-        repository.setWarpRoutingPackages(next)
-        warpChecked = next
-    }
-
     fun addManualPackages() {
         val pkgs = manualInput.split(Regex("[\\s,;，；]+"))
             .map { it.trim() }
