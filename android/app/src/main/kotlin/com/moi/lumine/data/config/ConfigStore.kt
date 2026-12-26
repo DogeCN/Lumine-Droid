@@ -122,7 +122,7 @@ class ConfigStore(context: Context) {
         } catch (error: Exception) {
             throw IOException("编辑后的配置不是有效 JSON", error)
         }
-        return mergeValue(oldRoot, newRoot, "root").toString(2)
+        return mergeValue(oldRoot, newRoot, "root").toString()
     }
 
     private fun mergeValue(old: Any?, edited: Any?, path: String): Any? {
