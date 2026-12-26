@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -66,7 +67,7 @@ import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun DnsScreen(navController: NavController, viewModel: ConfigViewModel) {
+fun DnsScreen(navController: NavController, viewModel: ConfigViewModel, embedded: Boolean = false) {
     val config by viewModel.currentConfig.collectAsState()
     val nat64RuleCount = remember(config.defaultPolicy, config.domainPolicies, config.ipPolicies) {
         (config.domainPolicies.values + config.ipPolicies.values)
@@ -134,15 +135,18 @@ fun DnsScreen(navController: NavController, viewModel: ConfigViewModel) {
     }
 
     Scaffold(
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
-            TopAppBar(
-                title = { Text("安全 DNS") },
-                navigationIcon = {
-                    IconButton(onClick = { navController.popBackStack() }) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
+            if (!embedded) {
+                TopAppBar(
+                    title = { Text("安全 DNS") },
+                    navigationIcon = {
+                        IconButton(onClick = { navController.popBackStack() }) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
+                        }
                     }
-                }
-            )
+                )
+            }
         }
     ) { inner ->
         LazyColumn(
@@ -167,7 +171,7 @@ fun DnsScreen(navController: NavController, viewModel: ConfigViewModel) {
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         TextButton(onClick = { navController.navigate(com.moi.lumine.ui.Screen.Rules.route) }) {
-                            Text("Edit routing rules")
+                            Text("编辑分流规则")
                         }
                     }
                 }

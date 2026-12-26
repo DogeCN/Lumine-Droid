@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -73,7 +74,7 @@ private fun loadLaunchableApps(context: Context): List<RoutingAppInfo> {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun AppRoutingScreen(navController: NavController, viewModel: ConfigViewModel) {
+fun AppRoutingScreen(navController: NavController, viewModel: ConfigViewModel, embedded: Boolean = false) {
     val context = LocalContext.current
     val repository = remember { ConfigRepository(context) }
 
@@ -146,15 +147,18 @@ fun AppRoutingScreen(navController: NavController, viewModel: ConfigViewModel) {
     }
 
     Scaffold(
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
-            TopAppBar(
-                title = { Text("分应用路由") },
-                navigationIcon = {
-                    IconButton(onClick = { navController.popBackStack() }) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+            if (!embedded) {
+                TopAppBar(
+                    title = { Text("分应用路由") },
+                    navigationIcon = {
+                        IconButton(onClick = { navController.popBackStack() }) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                        }
                     }
-                }
-            )
+                )
+            }
         }
     ) { innerPadding ->
         Column(

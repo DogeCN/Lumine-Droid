@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.asStateFlow
 
 enum class RuntimeLogLevel {
     Info,
+    Warning,
     Error,
     Debug,
     Other
@@ -132,7 +133,7 @@ object RuntimeLogStore {
             raw = raw,
             timestamp = timestamp,
             tag = tag,
-            level = detectLogLevel(message),
+            level = detectLogLevel(withoutTimestamp),
             message = message
         )
     }
@@ -141,6 +142,8 @@ object RuntimeLogStore {
         return when {
             message.contains("ERROR", ignoreCase = true) ||
                 message.contains("failed", ignoreCase = true) -> RuntimeLogLevel.Error
+
+            message.contains("WARN", ignoreCase = true) -> RuntimeLogLevel.Warning
 
             message.contains("DEBUG", ignoreCase = true) ||
                 message.contains("closed", ignoreCase = true) -> RuntimeLogLevel.Debug
@@ -156,6 +159,7 @@ object RuntimeLogStore {
     private fun incrementCount(level: RuntimeLogLevel) {
         when (level) {
             RuntimeLogLevel.Info -> infoCount += 1
+            RuntimeLogLevel.Warning -> Unit
             RuntimeLogLevel.Error -> errorCount += 1
             RuntimeLogLevel.Debug -> debugCount += 1
             RuntimeLogLevel.Other -> Unit
@@ -165,6 +169,7 @@ object RuntimeLogStore {
     private fun decrementCount(level: RuntimeLogLevel) {
         when (level) {
             RuntimeLogLevel.Info -> infoCount -= 1
+            RuntimeLogLevel.Warning -> Unit
             RuntimeLogLevel.Error -> errorCount -= 1
             RuntimeLogLevel.Debug -> debugCount -= 1
             RuntimeLogLevel.Other -> Unit

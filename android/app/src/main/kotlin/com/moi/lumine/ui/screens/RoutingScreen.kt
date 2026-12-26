@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -44,7 +45,7 @@ import kotlinx.coroutines.flow.collect
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun RoutingScreen(navController: NavController, viewModel: ConfigViewModel) {
+fun RoutingScreen(navController: NavController, viewModel: ConfigViewModel, embedded: Boolean = false) {
     val config by viewModel.currentConfig.collectAsState()
     val isConnected by viewModel.isVpnActive.collectAsState()
     var mode by remember { mutableStateOf(config.defaultPolicy.mode ?: "direct") }
@@ -68,15 +69,18 @@ fun RoutingScreen(navController: NavController, viewModel: ConfigViewModel) {
     }
 
     Scaffold(
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
-            TopAppBar(
-                title = { Text("自动分流") },
-                navigationIcon = {
-                    IconButton(onClick = { navController.popBackStack() }) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
+            if (!embedded) {
+                TopAppBar(
+                    title = { Text("自动分流") },
+                    navigationIcon = {
+                        IconButton(onClick = { navController.popBackStack() }) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
+                        }
                     }
-                }
-            )
+                )
+            }
         }
     ) { inner ->
         LazyColumn(

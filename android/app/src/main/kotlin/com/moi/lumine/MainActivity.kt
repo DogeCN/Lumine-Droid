@@ -194,9 +194,9 @@ fun RootScaffold(requestVpnPermission: Boolean = false) {
             if (showMainNavigation) {
                 NavigationBar {
                     listOf(
-                        Triple(Screen.Connect.route, "Connect", Icons.Default.Home),
-                        Triple(Screen.Traffic.route, "Traffic", Icons.Default.Dns),
-                        Triple(Screen.Activity.route, "Activity", Icons.Default.Description)
+                        Triple(Screen.Connect.route, "连接", Icons.Default.Home),
+                        Triple(Screen.Traffic.route, "流量", Icons.Default.Dns),
+                        Triple(Screen.Activity.route, "动态", Icons.Default.Description)
                     ).forEach { (route, label, icon) ->
                         NavigationBarItem(
                             selected = currentRoute == route,
