@@ -148,6 +148,10 @@ func exchangeMsg(req *dns.Msg) (*dns.Msg, error) {
 }
 
 func setDNS(c DNSConfig) error {
+	return setDNSWithRouting(c, CurrentRoutingSnapshot())
+}
+
+func setDNSWithRouting(c DNSConfig, routing *RoutingSnapshot) error {
 	upstreams, err := normalizeDNSUpstreams(c)
 	if err != nil {
 		return err
@@ -183,7 +187,7 @@ func setDNS(c DNSConfig) error {
 	var primaryClient DNSClient
 	var primaryHTTPClient *http.Client
 	for i, upstream := range upstreams {
-		exchange, client, hClient, buildErr := buildDNSUpstreamExchange(upstream, c, clientTimeout)
+		exchange, client, hClient, buildErr := buildDNSUpstreamExchangeWithRouting(upstream, c, clientTimeout, routing)
 		if buildErr != nil {
 			return E.WithStr(fmt.Sprintf("dns.upstreams[%d] (%s)", i, upstream.Type), buildErr)
 		}
@@ -243,6 +247,7 @@ func setDNS(c DNSConfig) error {
 	}
 
 	runtimeStateMu.Lock()
+	previousHTTPClient := httpClient
 	lastDNSConfig = c
 	dnsAddr = upstreams[0].Addr
 	dnsClient = primaryClient
@@ -264,6 +269,9 @@ func setDNS(c DNSConfig) error {
 	dnsCacheStaleTTL = staleTTL
 	edns0SubnetOpt = edns0
 	runtimeStateMu.Unlock()
+	if previousHTTPClient != nil && previousHTTPClient != primaryHTTPClient {
+		previousHTTPClient.CloseIdleConnections()
+	}
 	if err != nil {
 		return err
 	}
@@ -332,12 +340,20 @@ func normalizeDNSUpstreams(c DNSConfig) ([]DNSUpstream, error) {
 }
 
 func buildDNSUpstreamExchange(upstream DNSUpstream, c DNSConfig, timeout time.Duration) (func(*dns.Msg) (*dns.Msg, error), DNSClient, *http.Client, error) {
-	return buildDNSUpstreamExchangeWithMode(upstream, c, timeout, false)
+	return buildDNSUpstreamExchangeWithRouting(upstream, c, timeout, CurrentRoutingSnapshot())
+}
+
+func buildDNSUpstreamExchangeWithRouting(upstream DNSUpstream, c DNSConfig, timeout time.Duration, routing *RoutingSnapshot) (func(*dns.Msg) (*dns.Msg, error), DNSClient, *http.Client, error) {
+	return buildDNSUpstreamExchangeWithModeAndRouting(upstream, c, timeout, false, routing)
 }
 
 // A standalone probe must not depend on the engine's global policy matchers
 // or dialers: they do not exist before the VPN starts and can be reconfigured.
 func buildDNSUpstreamExchangeWithMode(upstream DNSUpstream, c DNSConfig, timeout time.Duration, standalone bool) (func(*dns.Msg) (*dns.Msg, error), DNSClient, *http.Client, error) {
+	return buildDNSUpstreamExchangeWithModeAndRouting(upstream, c, timeout, standalone, CurrentRoutingSnapshot())
+}
+
+func buildDNSUpstreamExchangeWithModeAndRouting(upstream DNSUpstream, c DNSConfig, timeout time.Duration, standalone bool, routing *RoutingSnapshot) (func(*dns.Msg) (*dns.Msg, error), DNSClient, *http.Client, error) {
 	addr := upstream.Addr
 	switch upstream.Type {
 	case "", "udp":
@@ -438,7 +454,7 @@ func buildDNSUpstreamExchangeWithMode(upstream DNSUpstream, c DNSConfig, timeout
 		} else {
 			endpointURL := addr
 			transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
-				dial, err := genDoHDialFuncFor(endpointURL)
+				dial, err := genDoHDialFuncForRouting(endpointURL, routing)
 				if err != nil {
 					return nil, E.WithStr("generate DoH dial function", err)
 				}
