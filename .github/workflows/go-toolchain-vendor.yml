@@ -41,9 +41,10 @@ jobs:
         run: |
           set -euo pipefail
           go mod download
+          go mod tidy
           go mod vendor
           cd "$GITHUB_WORKSPACE"
-          tar -czf vendor.tar.gz enimul/vendor tun2socks
+          tar -czf vendor.tar.gz enimul/go.mod enimul/go.sum enimul/vendor tun2socks
           ls -lh vendor.tar.gz
 
       - name: Publish GitHub Release toolchain-v1
