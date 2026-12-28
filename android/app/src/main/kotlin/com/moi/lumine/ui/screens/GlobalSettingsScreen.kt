@@ -245,6 +245,37 @@ fun GlobalSettingsScreen(navController: NavController, viewModel: ConfigViewMode
 
             Spacer(modifier = Modifier.height(8.dp))
 
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "阻断 UDP/443（QUIC）",
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "开启后丢弃所有发往 UDP 443 的流量，HTTP/3 回退到 TCP；部分站点在 QUIC 下会被 Cloudflare 挑战。关闭时放行。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = config.blockUdp443 == true,
+                    onCheckedChange = { enabled ->
+                        scope.launch {
+                            val updated = config.copy(blockUdp443 = enabled)
+                            viewModel.updateConfig(updated)
+                            viewModel.saveConfig()
+                        }
+                    }
+                )
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+
             OutlinedTextField(
                 value = dnsUpstreamsText,
                 onValueChange = { dnsUpstreamsText = it },

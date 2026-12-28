@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/netip"
 	"path/filepath"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -139,14 +140,13 @@ func startWarpRoute(dataDir string) {
 	if old != nil {
 		old.cancel()
 		oldClient, _ := old.snapshot()
-		if oldClient != nil {
-			_ = oldClient.Stop()
-		}
+		stopWarpClientQuietly(oldClient)
 	}
 
 	mainLogger.Info("WARP selected-app route starting (WireGuard UDP; first connection may take several seconds)")
 	go runWarpClient(ctx, state, client, dataDir, addr)
 	go func() {
+		defer recoverPanicLog("warp route probe loop")
 		ticker := time.NewTicker(1500 * time.Millisecond)
 		defer ticker.Stop()
 		for {
@@ -200,6 +200,7 @@ func newWarpClient(dataDir string, socks netip.AddrPort, id *warp.Identity, endp
 }
 
 func recoverWarpEndpoint(ctx context.Context, state *warpRouteState) {
+	defer recoverPanicLog("warp endpoint recovery")
 	defer state.recovering.Store(false)
 	state.probeFailures.Store(0)
 	client, _ := state.snapshot()
@@ -237,6 +238,7 @@ func recoverWarpEndpoint(ctx context.Context, state *warpRouteState) {
 }
 
 func runWarpClient(ctx context.Context, state *warpRouteState, client *warp.Client, dataDir string, socks netip.AddrPort) {
+	defer recoverPanicLog("warp client runner")
 	fallbackAttempted := false
 	for {
 		err := client.Start(ctx)
@@ -305,6 +307,30 @@ func runWarpClient(ctx context.Context, state *warpRouteState, client *warp.Clie
 	}
 }
 
+// recoverPanicLog converts a panic in a background WARP goroutine
+// into a log line. An unrecovered panic in any goroutine kills the
+// whole app process (observed: tapping Stop made the app vanish to
+// the launcher with no trace in lumine.log and no crash_ file in
+// exports — the panic stack goes to stderr/logcat only, and only
+// the pid change across fd snapshots betrayed the process death).
+// Background cleanup/probe work must never be fatal.
+func recoverPanicLog(where string) {
+	if r := recover(); r != nil {
+		mainLogger.Error("recovered panic in ", where, ": ", r, "\n", string(debug.Stack()))
+	}
+}
+
+// stopWarpClientQuietly stops a WARP client, swallowing (and
+// logging) any panic from SDK teardown. Safe for fire-and-forget
+// stops and nil clients.
+func stopWarpClientQuietly(client *warp.Client) {
+	defer recoverPanicLog("warp client stop")
+	if client == nil {
+		return
+	}
+	_ = client.Stop()
+}
+
 func stopWarpRoute() {
 	warpRouteMu.Lock()
 	state := warpRoute
@@ -320,7 +346,7 @@ func stopWarpRoute() {
 		// warp-sdk drains active SOCKS connections for up to ten seconds in
 		// Stop. Do not make VPN shutdown wait for that grace period; the
 		// canceled route is already detached and can finish cleanup safely.
-		go func() { _ = client.Stop() }()
+		go stopWarpClientQuietly(client)
 	}
 	mainLogger.Info("WARP selected-app route stopped; tunnel cleanup continues in background")
 }
