@@ -86,12 +86,12 @@ jobs:
           设备测试包 · 满优化 release（R8 + 资源收缩）· 源 CI run ${SHIP_RUN} · 提交 ${GITHUB_SHA}
 
           **相对 arena-test-59-1 的增量**：
-          - 全局加回 UDP/443 阻断（顶层 block_udp_443，种子默认开；与 v2rayNG 默认一致）：UDP 包静默丢弃，应用回落 TCP。分流规则不变。
+          - 全局加回 UDP/443 阻断（顶层 block_udp_443，种子默认开；与 v2rayNG 默认一致）：UDP 包静默丢弃，应用回落 TCP。分流规则不变。开关在配置文件顶层，自行改 false+热重载即可关闭。
           - 分应用 WARP 选择支持会话内生效：改名单即时启停隧道、无需重启 VPN（直连切换与全局名单模式仍需重启，Android 限制）。
-          - 关闭路径硬化：UDP 会话与 SOCKS UDP 的 Close 改为严格幂等（整包防重复关闭崩溃）。
+          - 关闭路径硬化：UDP 会话与 SOCKS UDP 的 Close 改为严格幂等；停止流程改为先摘除 WARP 路由、引擎停止限时 5 秒并 recover，把官方停止固定为不卡死、不闪退。
           - 59-1 内容不变：嗅探统一、FakeIP 提级、单表三态、配置热重载、DNS via_warp、NAT64 池化、订阅整删。
 
-          **这一版重点验证**：YouTube 视频能否播放（UDP443 阻断后应走 TCP）；关 VPN 是否仍崩溃（若崩请随日志一起反馈操作顺序与最后几十行）；在 Lumine 里给任意应用选 WARP 后，DNS via_warp 节点测速应不再 not ready。
+          **这一版重点验证**：反复点停止是否还卡顿/闪退（01:09 的 ANR 若再现请记时间）；浏览器 YouTube（UDP443 阻断后的 TCP 路径）；YouTube App 播放时记下时间点以便对日志。
 
           **安装注意**：本包为 release 构建，签名与历史 debug 测试包不同——若提示签名不一致，请先卸载旧包再装（应用数据会被清除）。日志保持 DEBUG 全量，测试反馈请附完整日志。
           EOF

@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"time"
 
 	lumine "github.com/lzpls/enimul/internal/core"
 	"github.com/lzpls/enimul/internal/dial"
@@ -165,6 +166,11 @@ func StartLumine(fd int, configName string) string {
 func StopLumine() {
 	mu.Lock()
 	defer mu.Unlock()
+	defer func() {
+		if r := recover(); r != nil {
+			mainLogger.Error("StopLumine panic recovered: ", r)
+		}
+	}()
 
 	if !isRunning {
 		stopWarpRoute()
@@ -173,9 +179,34 @@ func StopLumine() {
 		return
 	}
 
-	_ = engine.StopErr()
-	engine.ClearCustomProxy()
+	// Detach the WARP route first: its probe/recovery goroutines and
+	// SOCKS sessions otherwise keep running (and racing client.Stop)
+	// while the engine tears down, which could abort the process
+	// mid-shutdown. Then bound the engine stop: tun2socks drains
+	// queued connections and can block for many seconds; a stuck
+	// stop must never wedge shutdown (callers block on this JNI
+	// call, and a wedged stop looks like a frozen then dying app).
+	// A panic raised by the engine stop is recovered in its own
+	// goroutine instead of killing the process. Trade-off: after a
+	// timeout the engine goroutine may still be finishing while the
+	// next start proceeds — rare, and far better than a dead stop.
 	stopWarpRoute()
+	engineStopped := make(chan struct{})
+	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				mainLogger.Error("engine stop panic recovered: ", r)
+			}
+			close(engineStopped)
+		}()
+		_ = engine.StopErr()
+	}()
+	select {
+	case <-engineStopped:
+	case <-time.After(5 * time.Second):
+		mainLogger.Error("engine stop did not finish within 5s; proceeding with shutdown")
+	}
+	engine.ClearCustomProxy()
 	SetAppRouteResolver(nil)
 	SetWarpRoutingEnabled(false)
 	lumine.StopIPPools()
