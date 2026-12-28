@@ -14,6 +14,9 @@ import android.util.Log
 import com.moi.lumine.keepalive.KeepAlive
 import com.moi.lumine.repository.ConfigRepository
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import kotlinx.coroutines.CoroutineScope
@@ -318,6 +321,17 @@ class LumineVpnService : VpnService() {
         }
     }
 
+    // Step markers appended to the Go session log so a process
+    // death during stop can be localized from the next export
+    // even when the death itself (Go runtime fatal) leaves no
+    // stack anywhere else.
+    private fun traceStop(step: String) {
+        runCatching {
+            val stamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US).format(Date())
+            File(filesDir, "logs/lumine.log").appendText("$stamp INFO  [stop-trace] step=$step pid=${android.os.Process.myPid()}\n")
+        }
+    }
+
     private fun stopVpn() {
         val stopShellImmediately = synchronized(transitionLock) {
             if (isStopping) {
@@ -334,6 +348,7 @@ class LumineVpnService : VpnService() {
         }
         if (stopShellImmediately) {
             serviceScope.launch {
+                traceStop("shell-stop")
                 stopWatchdog()
                 stopServiceShell()
             }
@@ -341,10 +356,13 @@ class LumineVpnService : VpnService() {
         }
         serviceScope.launch {
             try {
+                traceStop("shutdown:start")
                 stopWatchdog()
                 stopLogPump()
                 performCoreShutdownIfNeeded()
+                traceStop("core-shutdown-done")
                 FdDiag.dump(filesDir, "stop", "engine stopped")
+                traceStop("fd-dump-done")
                 pendingStopRequested = false
                 VpnRuntimeState.setActive(false)
 
@@ -354,6 +372,7 @@ class LumineVpnService : VpnService() {
                     t
                 }
                 runCatching { tun?.close() }
+                traceStop("tun-closed")
 
                 withContext(Dispatchers.Main) {
                     runCatching {
@@ -365,6 +384,7 @@ class LumineVpnService : VpnService() {
                         }
                     }
                     stopSelf()
+                    traceStop("stopSelf-done")
                     if (VpnRuntimeState.status.value.phase != "error") {
                         VpnRuntimeState.setStatus("idle", "点此启动服务")
                     }
@@ -389,6 +409,7 @@ class LumineVpnService : VpnService() {
     }
 
     override fun onDestroy() {
+        traceStop("onDestroy")
         isServiceRunning = false
         runCatching { repository.unregisterWarpRoutingListener(warpRoutingListener) }
         stopWatchdog()

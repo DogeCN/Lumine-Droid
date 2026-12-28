@@ -40,6 +40,7 @@ func newQueuedPacketConn(base net.PacketConn) *queuedPacketConn {
 }
 
 func (pc *queuedPacketConn) pumpBaseReads() {
+	defer recoverPanicLog("queued packet pump reads")
 	for {
 		buf := make([]byte, 64*1024)
 		n, addr, err := pc.base.ReadFrom(buf)

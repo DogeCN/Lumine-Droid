@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
@@ -122,6 +123,7 @@ func StartLumine(fd int, configName string) (ret string) {
 	if isRunning {
 		return ""
 	}
+	redirectRuntimeStderr()
 
 	// A previous bounded stop may still be draining the engine in its
 	// goroutine (StopLumine caps its wait at 5s). Starting the engine
@@ -222,7 +224,9 @@ func StopLumine() {
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {
-				mainLogger.Error("engine stop panic recovered: ", r)
+				msg := fmt.Sprintf("engine stop panic recovered: %v\n%s", r, debug.Stack())
+				mainLogger.Error(msg)
+				writeSessionLog([]byte(msg + "\n"))
 			}
 			close(engineStopped)
 		}()

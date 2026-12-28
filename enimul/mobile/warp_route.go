@@ -316,7 +316,12 @@ func runWarpClient(ctx context.Context, state *warpRouteState, client *warp.Clie
 // Background cleanup/probe work must never be fatal.
 func recoverPanicLog(where string) {
 	if r := recover(); r != nil {
-		mainLogger.Error("recovered panic in ", where, ": ", r, "\n", string(debug.Stack()))
+		msg := fmt.Sprintf("recovered panic in %s: %v\n%s", where, r, debug.Stack())
+		mainLogger.Error(msg)
+		// StopLumine detaches the session writer before background
+		// cleanup finishes; append directly so the line reaches
+		// lumine.log even when the panic lands after the close.
+		writeSessionLog([]byte(msg + "\n"))
 	}
 }
 

@@ -4,7 +4,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -105,4 +107,35 @@ func closeSessionLog() {
 	logFileMu.Lock()
 	defer logFileMu.Unlock()
 	closeLogFileLocked()
+}
+
+var runtimeStderrOnce sync.Once
+
+// redirectRuntimeStderr points process fd 2 at
+// logs/crash_goruntime.log so Go runtime fatals and unrecovered
+// goroutine panics — whose stacks otherwise go to stderr/logcat
+// and vanish (the observed silent process death on Stop) — land
+// in diagnostic exports (crash_* files are collected). Called
+// once from StartLumine after the working directory is known.
+func redirectRuntimeStderr() {
+	runtimeStderrOnce.Do(func() {
+		debug.SetTraceback("all")
+		dir := getWorkingDir()
+		if dir == "" {
+			return
+		}
+		logsDir := filepath.Join(dir, "logs")
+		if err := os.MkdirAll(logsDir, 0o755); err != nil {
+			return
+		}
+		f, err := os.OpenFile(filepath.Join(logsDir, "crash_goruntime.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+		if err != nil {
+			return
+		}
+		defer func() { _ = f.Close() }()
+		if err := syscall.Dup2(int(f.Fd()), 2); err != nil {
+			return
+		}
+		mainLogger.Info("go runtime stderr redirected to crash_goruntime.log")
+	})
 }

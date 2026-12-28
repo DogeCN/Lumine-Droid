@@ -28,7 +28,13 @@ func (p *LumineProxy) Proto() proto.Proto {
 	return proto.Direct
 }
 
-func (p *LumineProxy) DialContext(ctx context.Context, m *metadata.Metadata) (net.Conn, error) {
+func (p *LumineProxy) DialContext(ctx context.Context, m *metadata.Metadata) (retConn net.Conn, retErr error) {
+	defer func() {
+		if r := recover(); r != nil {
+			recoverPanicLog("TCP DialContext")
+			retConn, retErr = nil, fmt.Errorf("tcp dial panic: %v", r)
+		}
+	}()
 	if m == nil || !m.DstIP.IsValid() {
 		return nil, fmt.Errorf("invalid tcp metadata: %+v", m)
 	}
@@ -127,7 +133,13 @@ func (p *LumineProxy) DialContext(ctx context.Context, m *metadata.Metadata) (ne
 	}
 }
 
-func (p *LumineProxy) DialUDP(m *metadata.Metadata) (net.PacketConn, error) {
+func (p *LumineProxy) DialUDP(m *metadata.Metadata) (retPC net.PacketConn, retErr error) {
+	defer func() {
+		if r := recover(); r != nil {
+			recoverPanicLog("UDP DialUDP")
+			retPC, retErr = nil, fmt.Errorf("udp dial panic: %v", r)
+		}
+	}()
 	logger := lumine.NewSessionLogger(F.ConnIDToHex5('U', udpDialID.Next()))
 	if m == nil || !m.DstIP.IsValid() {
 		logger.Error("Invalid UDP metadata:", m)
@@ -203,7 +215,13 @@ type cachedUDPPlan struct {
 	plan lumine.DialPlan
 }
 
-func (pc *luminePacketConn) WriteTo(b []byte, addr net.Addr) (int, error) {
+func (pc *luminePacketConn) WriteTo(b []byte, addr net.Addr) (written int, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			recoverPanicLog("UDP WriteTo")
+			written, err = 0, fmt.Errorf("udp write panic: %v", r)
+		}
+	}()
 	udpAddr, ok := addr.(*net.UDPAddr)
 	if !ok {
 		var err error

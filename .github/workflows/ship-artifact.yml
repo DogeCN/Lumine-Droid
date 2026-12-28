@@ -85,11 +85,14 @@ jobs:
           notes="$(cat <<EOF
           设备测试包 · 满优化 release（R8 + 资源收缩）· 源 CI run ${SHIP_RUN} · 提交 ${GITHUB_SHA}
 
-          **相对 arena-test-64-1 的增量**：
-          - 全局设置补上「阻断 UDP/443（QUIC）」开关（在 NAT64 故障转移开关下方，切换即保存并热重载；此前只有配置字段、界面从无入口）——用于验证 arena.ai 被 Block 是否与 QUIC 有关。
-          - 点停止时 app 消失回桌面的根因修复：WARP 客户端后台 Stop() 在无 recover 的 goroutine 里偶发 panic 带崩整个进程（日志无痕、导出无 crash 文件，只有 fd 快照 pid 变化能看出来进程已死）。现后台清理/探测/运行 goroutine 统一 recover 并把堆栈落进日志。
+          **相对 arena-test-65-1 的增量**：
+          - 点停止闪退继续根治（65-1 的 WARP goroutine 只是次要隐患；新证据：进程在引擎停干净后仍死、无任何栈痕迹，fd 快照 pid 为证，属上游同病——嫌疑是库里 packet pump/会话 goroutine 在拆除竞态中 panic）：
+            - tun2socks fork 的收发 pump goroutine 加 recover，栈打 stderr；
+            - 我们侧 TCP/UDP 入口、UDP 写路径、队列读 pump 加 recover 并把栈落进 lumine.log；
+            - Go 运行时 stderr 重定向到 `crash_goruntime.log`（诊断包收集 crash_*），runtime fatal 下次必留完整栈；
+            - 服务停止每一步在 lumine.log 落 `[stop-trace]` 标记，死亡点定位到具体步骤。
 
-          **这一版重点验证**：①反复点停止是否还消失；②打开 UDP/443 阻断、把 Firefox 强停重开、连刷 arena.ai 五次，记录是否还 Block。
+          **这一版重点验证**：①反复点停止是否还消失；若还消失，把新导出的日志发我（看 crash_goruntime.log 的栈或 lumine.log 尾部的 stop-trace 停在哪一步）。②UDP/443 阻断实验不变：开阻断、强停 Firefox 重开、连刷 arena.ai 五次反馈是否还 Block。
 
           **安装注意**：本包为 release 构建，签名与历史 debug 测试包不同——若提示签名不一致，请先卸载旧包再装（应用数据会被清除）。日志保持 DEBUG 全量，测试反馈请附完整日志。
           EOF
