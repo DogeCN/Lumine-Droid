@@ -437,5 +437,5 @@
       "prefix": "2602:fc59:11:64::"
     }
   ],
-  "block_udp_443": true
+  "block_udp_443": false
 }

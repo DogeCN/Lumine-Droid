@@ -40,6 +40,30 @@ func (p *LumineProxy) DialContext(ctx context.Context, m *metadata.Metadata) (ne
 		return newLocalDNSTCPConn(logger)
 	}
 
+	route := appRoute(6, m.SrcIP, m.SrcPort, m.DstIP, m.DstPort)
+	if route == 1 {
+		// App-level WARP egress bypasses routing rules entirely: no
+		// policy blocking, host pinning, NAT64 synthesis, or mode
+		// wrapping. Fake-IP destinations are resolved back to real
+		// IPs only (the WARP SOCKS egress cannot route fake ranges).
+		target := net.JoinHostPort(originHost, fmt.Sprintf("%d", m.DstPort))
+		if lumine.IsFakeIP(originHost) {
+			if pure, ok := lumine.PureResolveForWarp(originHost); ok {
+				target = net.JoinHostPort(pure, fmt.Sprintf("%d", m.DstPort))
+			} else {
+				logger.Error("WARP app route: fake-ip destination has no pure resolution: ", originHost)
+			}
+		}
+		logger.Info("App route: WARP bypass ->", target)
+		conn, err := dialWarpTCP(ctx, target)
+		if err != nil {
+			logger.Error("Connection failed:", err)
+			return nil, err
+		}
+		lumine.IncTCPConn()
+		return lumine.NewSessionConn(conn), nil
+	}
+
 	plan, err := lumine.PlanRequest(lumine.RequestContext{
 		Source: lumine.RequestSourceMobile,
 		Host:   originHost,
@@ -57,11 +81,7 @@ func (p *LumineProxy) DialContext(ctx context.Context, m *metadata.Metadata) (ne
 
 	target := plan.TargetAddress()
 	var conn net.Conn
-	route := appRoute(6, m.SrcIP, m.SrcPort, m.DstIP, m.DstPort)
 	switch route {
-	case 1:
-		logger.Info("App route: WARP ->", target)
-		conn, err = dialWarpTCP(ctx, target)
 	case -1:
 		// Owner identification is racy (socket-owner lookup vs. socket
 		// registration); refusing here hard-fails unrelated short-lived
@@ -137,6 +157,7 @@ func (p *LumineProxy) DialUDP(m *metadata.Metadata) (net.PacketConn, error) {
 	return &luminePacketConn{
 		PacketConn: newQueuedPacketConn(lumine.NewSessionPacketConn(packetConn)),
 		logger:     logger,
+		warpBypass: route == 1,
 	}, nil
 }
 
@@ -163,6 +184,14 @@ type luminePacketConn struct {
 	// plan even when no explicit domain rule matched.
 	sniffForce bool
 	sniffBuf   [][]byte
+
+	// warpBypass marks app-level WARP flows: packets go to the WARP
+	// PacketConn with no rule transforms (no sniffing, no global
+	// UDP443 drop, no plan-based destination rewriting). Fake-IP
+	// destinations are resolved to real IPs once (warpDst).
+	warpBypass   bool
+	warpDst      *net.UDPAddr
+	warpDstTried bool
 }
 
 // cachedUDPPlan memoizes one flow's dial plan (resolved destination
@@ -195,6 +224,10 @@ func (pc *luminePacketConn) WriteTo(b []byte, addr net.Addr) (int, error) {
 		return pc.handleDNSQuery(b, udpAddr)
 	}
 
+	if pc.warpBypass {
+		return pc.writeWarpPassthrough(b, udpAddr)
+	}
+
 	// Global UDP/443 drop (top-level config switch): swallow QUIC
 	// packets so apps fall back to TCP, whose path is fully planned.
 	if udpAddr.Port == 443 && lumine.ShouldBlockUDP443() {
@@ -209,6 +242,34 @@ func (pc *luminePacketConn) WriteTo(b []byte, addr net.Addr) (int, error) {
 		return len(b), nil
 	}
 	return pc.writePlanned(b, dstIP.String(), udpAddr.Port)
+}
+
+// writeWarpPassthrough forwards packets for app-level WARP flows
+// with no routing-rule transforms. The destination is used as-is,
+// except fake-IP destinations, which resolve (once per conn) to
+// real IPs because the WARP SOCKS egress cannot route fake ranges.
+func (pc *luminePacketConn) writeWarpPassthrough(b []byte, udpAddr *net.UDPAddr) (int, error) {
+	dst := udpAddr
+	if lumine.IsFakeIP(udpAddr.IP.String()) {
+		pc.planMu.Lock()
+		if !pc.warpDstTried {
+			pc.warpDstTried = true
+			if pure, ok := lumine.PureResolveForWarp(udpAddr.IP.String()); ok {
+				if ip := net.ParseIP(pure); ip != nil {
+					pc.warpDst = &net.UDPAddr{IP: ip, Port: udpAddr.Port, Zone: udpAddr.Zone}
+				}
+			}
+			if pc.warpDst == nil {
+				pc.logger.Error("WARP UDP: fake-ip destination has no pure resolution: ", udpAddr.String())
+			}
+		}
+		dst = pc.warpDst
+		pc.planMu.Unlock()
+		if dst == nil {
+			dst = udpAddr
+		}
+	}
+	return pc.PacketConn.WriteTo(b, dst)
 }
 
 // sniffStep buffers QUIC Initial packets until the domain can be

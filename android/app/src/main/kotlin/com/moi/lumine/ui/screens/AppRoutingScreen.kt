@@ -46,7 +46,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.drawable.toBitmap
 import androidx.navigation.NavController
-import com.moi.lumine.repository.AppRoutingMode
 import com.moi.lumine.repository.ConfigRepository
 import com.moi.lumine.ui.ConfigViewModel
 import com.moi.lumine.ui.components.RadioOptionRow
@@ -64,31 +63,24 @@ private enum class AppExitState { DIRECT, FOLLOW, WARP }
  */
 private fun exitStateOf(
     pkg: String,
-    mode: AppRoutingMode,
     listed: Set<String>,
     warp: Set<String>
 ): AppExitState = when {
     pkg in warp -> AppExitState.WARP
-    mode == AppRoutingMode.WHITELIST ->
-        if (pkg in listed) AppExitState.FOLLOW else AppExitState.DIRECT
-    else ->
-        if (pkg in listed) AppExitState.DIRECT else AppExitState.FOLLOW
+    pkg in listed -> AppExitState.DIRECT
+    else -> AppExitState.FOLLOW
 }
 
 private fun applyExitState(
     pkg: String,
     state: AppExitState,
-    mode: AppRoutingMode,
     listed: Set<String>,
     warp: Set<String>
 ): Pair<Set<String>, Set<String>> {
     val nextWarp = if (state == AppExitState.WARP) warp + pkg else warp - pkg
     val nextListed = when (state) {
-        AppExitState.WARP -> listed - pkg
-        AppExitState.DIRECT ->
-            if (mode == AppRoutingMode.WHITELIST) listed - pkg else listed + pkg
-        AppExitState.FOLLOW ->
-            if (mode == AppRoutingMode.WHITELIST) listed + pkg else listed - pkg
+        AppExitState.DIRECT -> listed + pkg
+        else -> listed - pkg
     }
     return nextListed to nextWarp
 }
@@ -116,7 +108,6 @@ fun AppRoutingScreen(navController: NavController, viewModel: ConfigViewModel) {
     val context = LocalContext.current
     val repository = remember { ConfigRepository(context) }
 
-    var mode by remember { mutableStateOf(repository.getAppRoutingMode()) }
     var listed by remember { mutableStateOf(repository.getAppRoutingPackages()) }
     var warpSet by remember { mutableStateOf(repository.getWarpRoutingPackages()) }
     var query by remember { mutableStateOf("") }
@@ -143,7 +134,7 @@ fun AppRoutingScreen(navController: NavController, viewModel: ConfigViewModel) {
     }
 
     fun setExitState(pkg: String, state: AppExitState) {
-        val (nextListed, nextWarp) = applyExitState(pkg, state, mode, listed, warpSet)
+        val (nextListed, nextWarp) = applyExitState(pkg, state, listed, warpSet)
         repository.setAppRoutingPackages(nextListed)
         listed = nextListed
         repository.setWarpRoutingPackages(nextWarp)
@@ -177,65 +168,12 @@ fun AppRoutingScreen(navController: NavController, viewModel: ConfigViewModel) {
                 .padding(innerPadding)
                 .padding(horizontal = 16.dp)
         ) {
-            SectionHeader(
-                text = "路由方式",
-                modifier = Modifier.padding(top = 8.dp, bottom = 4.dp)
-            )
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = MaterialTheme.shapes.extraLarge,
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                    contentColor = MaterialTheme.colorScheme.onSurface
-                ),
-                elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
-            ) {
-                Column(modifier = Modifier.padding(vertical = 4.dp)) {
-                    RadioOptionRow(
-                        label = "代理全部应用",
-                        description = "全部进隧道，列表里可单独改直连/WARP",
-                        selected = mode == AppRoutingMode.ALL,
-                        onClick = {
-                            repository.setAppRoutingMode(AppRoutingMode.ALL)
-                            mode = AppRoutingMode.ALL
-                        }
-                    )
-                    RadioOptionRow(
-                        label = "白名单模式",
-                        description = "仅列表中应用进隧道",
-                        selected = mode == AppRoutingMode.WHITELIST,
-                        onClick = {
-                            repository.setAppRoutingMode(AppRoutingMode.WHITELIST)
-                            mode = AppRoutingMode.WHITELIST
-                        }
-                    )
-                    RadioOptionRow(
-                        label = "绕过模式",
-                        description = "列表中应用直连，其余进隧道",
-                        selected = mode == AppRoutingMode.BYPASS,
-                        onClick = {
-                            repository.setAppRoutingMode(AppRoutingMode.BYPASS)
-                            mode = AppRoutingMode.BYPASS
-                        }
-                    )
-                }
-            }
-
             Text(
-                text = "逐应用出口：直连 = 不经隧道；WARP = 强制经 WARP 出口（需 Android 10+）；默认 = 跟随路由方式。修改后重启代理生效。",
+                text = "逐应用出口：直连 = 不经隧道（修改需重启代理）；WARP = 强制经 WARP 出口且不受分流规则限制（会话内生效，需 Android 10+）；默认 = 跟随全局路由策略。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 10.dp)
             )
-            if (mode == AppRoutingMode.WHITELIST && listed.isEmpty() && warpSet.isEmpty()) {
-                Text(
-                    text = "当前没有应用会进隧道，等于关闭代理。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
-                    modifier = Modifier.padding(top = 4.dp)
-                )
-            }
-
             Spacer(modifier = Modifier.height(8.dp))
             OutlinedTextField(
                 value = query,
@@ -281,7 +219,7 @@ fun AppRoutingScreen(navController: NavController, viewModel: ConfigViewModel) {
                     items(items = manualApps, key = { "manual:" + it.packageName }) { app ->
                         RoutingAppRow(
                             app = app,
-                            state = exitStateOf(app.packageName, mode, listed, warpSet),
+                            state = exitStateOf(app.packageName, listed, warpSet),
                             onSelect = { setExitState(app.packageName, it) }
                         )
                     }
@@ -289,7 +227,7 @@ fun AppRoutingScreen(navController: NavController, viewModel: ConfigViewModel) {
                 items(items = filtered, key = { it.packageName }) { app ->
                     RoutingAppRow(
                         app = app,
-                        state = exitStateOf(app.packageName, mode, listed, warpSet),
+                        state = exitStateOf(app.packageName, listed, warpSet),
                         onSelect = { setExitState(app.packageName, it) }
                     )
                 }

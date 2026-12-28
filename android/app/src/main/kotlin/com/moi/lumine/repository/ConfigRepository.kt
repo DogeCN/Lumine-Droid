@@ -255,15 +255,6 @@ class ConfigRepository(private val context: Context) {
             ?: getSelectedConfigName()
     }
 
-    fun getAppRoutingMode(): AppRoutingMode {
-        val raw = prefs.getString(KEY_APP_ROUTING_MODE, AppRoutingMode.ALL.value) ?: AppRoutingMode.ALL.value
-        return AppRoutingMode.entries.firstOrNull { it.value == raw } ?: AppRoutingMode.ALL
-    }
-
-    fun setAppRoutingMode(mode: AppRoutingMode) {
-        prefs.edit().putString(KEY_APP_ROUTING_MODE, mode.value).apply()
-    }
-
     fun getAppRoutingPackages(): Set<String> {
         return prefs.getStringSet(KEY_APP_ROUTING_PACKAGES, emptySet()) ?: emptySet()
     }
@@ -476,7 +467,6 @@ class ConfigRepository(private val context: Context) {
         private const val KEY_SELECTED_CONFIG = "selected_config_name"
         private const val KEY_VPN_SHOULD_RUN = "vpn_should_run"
         private const val KEY_LAST_RUNNING_CONFIG = "last_running_config_name"
-        private const val KEY_APP_ROUTING_MODE = "app_routing_mode"
         private const val KEY_APP_ROUTING_PACKAGES = "app_routing_packages"
         private const val KEY_WARP_ROUTING_PACKAGES = "warp_routing_packages"
         private const val KEY_CRASH_COUNTER = "crash_restart_counter"
@@ -484,12 +474,6 @@ class ConfigRepository(private val context: Context) {
         private const val CRASH_WINDOW_MS = 60_000L
         private const val MAX_CRASH_RESTARTS = 3
     }
-}
-
-enum class AppRoutingMode(val value: String) {
-    ALL("all"),
-    WHITELIST("whitelist"),
-    BYPASS("bypass")
 }
 
 data class ExportedLogFile(

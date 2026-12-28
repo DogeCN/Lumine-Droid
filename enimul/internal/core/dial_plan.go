@@ -63,6 +63,41 @@ func (p DialPlan) OriginAddress() string {
 	return net.JoinHostPort(p.OriginHost, F.Int(p.OriginPort))
 }
 
+// IsFakeIP reports whether ip belongs to a fake-IP range.
+func IsFakeIP(ip string) bool { return isFakeIPAddress(ip) }
+
+// FakeIPDomain returns the domain a fake IP was allocated for.
+func FakeIPDomain(ip string) (string, bool) { return defaultResolver.LookupDomain(ip) }
+
+// PureResolveForWarp resolves the domain behind a fake IP to a real
+// IP with no routing-rule transforms: no host pinning, no NAT64
+// synthesis, no blocking. It exists for app-level WARP egress,
+// where routing rules must not constrain the destination. The
+// domain policy's dns_mode preference is honored, with the other
+// address family as fallback.
+func PureResolveForWarp(fakeIP string) (string, bool) {
+	domain, ok := defaultResolver.LookupDomain(fakeIP)
+	if !ok || domain == "" {
+		return "", false
+	}
+	policy := &defaultPolicy
+	if domainPolicy, found := domainMatcher.Find(domain); found {
+		policy = mergePolicies(domainPolicy, &defaultPolicy)
+	}
+	mode := dnsModeForPolicy(policy)
+	if ip, _, err := dnsResolve(domain, mode, policy.DNSCacheTTL); err == nil && ip != "" {
+		return ip, true
+	}
+	fallback := DNSModePreferIPv6
+	if mode == DNSModePreferIPv6 {
+		fallback = DNSModePreferIPv4
+	}
+	if ip, _, err := dnsResolve(domain, fallback, policy.DNSCacheTTL); err == nil && ip != "" {
+		return ip, true
+	}
+	return "", false
+}
+
 // PlanRequest resolves a routing decision for a single outbound request,
 // unifying what the HTTP, SOCKS5, and mobile-tun code paths all need:
 // fake-IP domain recovery, explicit domain_policies/ip_policies matching

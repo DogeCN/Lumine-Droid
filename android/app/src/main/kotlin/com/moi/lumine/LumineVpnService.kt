@@ -12,7 +12,6 @@ import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.util.Log
 import com.moi.lumine.keepalive.KeepAlive
-import com.moi.lumine.repository.AppRoutingMode
 import com.moi.lumine.repository.ConfigRepository
 import java.io.File
 import java.net.InetAddress
@@ -403,42 +402,15 @@ class LumineVpnService : VpnService() {
     }
 
     private fun applyAppRouting(builder: Builder) {
-        val mode = repository.getAppRoutingMode()
-        val packages = repository.getAppRoutingPackages()
+        // Single semantics (no routing modes): every app enters the
+        // tunnel by default; the direct list bypasses it at the VPN
+        // layer. Per-connection default/WARP decisions happen in the
+        // app-route resolver.
+        val directPackages = repository.getAppRoutingPackages()
             .filter { it.isNotBlank() && it != packageName }
             .distinct()
-        val warpPackages = repository.getWarpRoutingPackages()
-            .filter { it.isNotBlank() && it != packageName }
-            .distinct()
-        when (mode) {
-            AppRoutingMode.WHITELIST -> {
-                val allowedPackages = (packages + warpPackages).distinct()
-                if (allowedPackages.isEmpty()) {
-                    builder.addDisallowedApplication(packageName)
-                    return
-                }
-                var added = 0
-                allowedPackages.forEach { pkg ->
-                    runCatching { builder.addAllowedApplication(pkg) }
-                        .onSuccess { added += 1 }
-                }
-                if (added == 0) {
-                    Log.e("LumineVpn", "Whitelist app routing has no valid packages: $packages")
-                    throw IllegalStateException("应用分流白名单中的包名全部无效，已中止启动")
-                }
-            }
-            AppRoutingMode.BYPASS -> {
-                ((packages - warpPackages.toSet()) + packageName).forEach { pkg ->
-                    runCatching { builder.addDisallowedApplication(pkg) }
-                }
-            }
-            AppRoutingMode.ALL -> {
-                // `packages` is the direct-exit list in this mode so the
-                // per-app tri-state UI has one storage model for all modes.
-                (packages + packageName).forEach { pkg ->
-                    runCatching { builder.addDisallowedApplication(pkg) }
-                }
-            }
+        (directPackages + packageName).forEach { pkg ->
+            runCatching { builder.addDisallowedApplication(pkg) }
         }
     }
 
