@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -55,6 +56,11 @@ type DNSUpstream struct {
 	Type        string `json:"type"`
 	Addr        string `json:"addr"`
 	BootstrapIP string `json:"bootstrap_ip,omitempty"`
+	// ViaWarp routes this upstream's connection through the platform
+	// WARP tunnel (registered via SetWarpDialer). Opt-in per node;
+	// the default remains direct/policy dialing. Not supported for
+	// quic (DoQ) upstreams.
+	ViaWarp bool `json:"via_warp,omitempty"`
 }
 
 type DNSConfig struct {
@@ -75,6 +81,10 @@ type DNSConfig struct {
 	MinRTT        string `json:"min_rtt"`
 
 	DoHSocks5Addr string `json:"doh_socks5_addr"`
+
+	// NAT64Enabled gates pool failover: nil/true = try every pool node on
+	// dial failure, false = first node only.
+	NAT64Enabled *bool `json:"nat64_enabled,omitempty"`
 }
 
 func exchangeUpstream(req *dns.Msg) (*dns.Msg, error) {
@@ -148,10 +158,6 @@ func exchangeMsg(req *dns.Msg) (*dns.Msg, error) {
 }
 
 func setDNS(c DNSConfig) error {
-	return setDNSWithRouting(c, CurrentRoutingSnapshot())
-}
-
-func setDNSWithRouting(c DNSConfig, routing *RoutingSnapshot) error {
 	upstreams, err := normalizeDNSUpstreams(c)
 	if err != nil {
 		return err
@@ -187,7 +193,7 @@ func setDNSWithRouting(c DNSConfig, routing *RoutingSnapshot) error {
 	var primaryClient DNSClient
 	var primaryHTTPClient *http.Client
 	for i, upstream := range upstreams {
-		exchange, client, hClient, buildErr := buildDNSUpstreamExchangeWithRouting(upstream, c, clientTimeout, routing)
+		exchange, client, hClient, buildErr := buildDNSUpstreamExchange(upstream, c, clientTimeout)
 		if buildErr != nil {
 			return E.WithStr(fmt.Sprintf("dns.upstreams[%d] (%s)", i, upstream.Type), buildErr)
 		}
@@ -247,7 +253,6 @@ func setDNSWithRouting(c DNSConfig, routing *RoutingSnapshot) error {
 	}
 
 	runtimeStateMu.Lock()
-	previousHTTPClient := httpClient
 	lastDNSConfig = c
 	dnsAddr = upstreams[0].Addr
 	dnsClient = primaryClient
@@ -269,9 +274,6 @@ func setDNSWithRouting(c DNSConfig, routing *RoutingSnapshot) error {
 	dnsCacheStaleTTL = staleTTL
 	edns0SubnetOpt = edns0
 	runtimeStateMu.Unlock()
-	if previousHTTPClient != nil && previousHTTPClient != primaryHTTPClient {
-		previousHTTPClient.CloseIdleConnections()
-	}
 	if err != nil {
 		return err
 	}
@@ -339,24 +341,164 @@ func normalizeDNSUpstreams(c DNSConfig) ([]DNSUpstream, error) {
 	return upstreams, nil
 }
 
-func buildDNSUpstreamExchange(upstream DNSUpstream, c DNSConfig, timeout time.Duration) (func(*dns.Msg) (*dns.Msg, error), DNSClient, *http.Client, error) {
-	return buildDNSUpstreamExchangeWithRouting(upstream, c, timeout, CurrentRoutingSnapshot())
+// buildWarpTCPExchange serves a tcp (tlsCfg == nil) or tls (DoT)
+// upstream through the WARP dialer using DNS-over-TCP length framing.
+// miekg's Client only accepts a *net.Dialer, which cannot inject the
+// WARP dialer, hence the manual exchange.
+func buildWarpTCPExchange(addr string, timeout time.Duration, tlsCfg *tls.Config) (func(*dns.Msg) (*dns.Msg, error), DNSClient, *http.Client, error) {
+	exchange := func(req *dns.Msg) (*dns.Msg, error) {
+		wd := currentWarpDialer()
+		if wd == nil {
+			return nil, E.New("dns via_warp: warp dialer not registered")
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+		defer cancel()
+		conn, err := wd.DialTCP(ctx, addr)
+		if err != nil {
+			return nil, err
+		}
+		defer conn.Close()
+		if tlsCfg != nil {
+			tconn := tls.Client(conn, tlsCfg)
+			if err := tconn.HandshakeContext(ctx); err != nil {
+				return nil, err
+			}
+			conn = tconn
+		}
+		_ = conn.SetDeadline(time.Now().Add(timeout))
+		wire, err := req.Pack()
+		if err != nil {
+			return nil, err
+		}
+		var lenBuf [2]byte
+		binary.BigEndian.PutUint16(lenBuf[:], uint16(len(wire)))
+		if _, err := conn.Write(lenBuf[:]); err != nil {
+			return nil, err
+		}
+		if _, err := conn.Write(wire); err != nil {
+			return nil, err
+		}
+		if _, err := io.ReadFull(conn, lenBuf[:]); err != nil {
+			return nil, err
+		}
+		respWire := make([]byte, binary.BigEndian.Uint16(lenBuf[:]))
+		if _, err := io.ReadFull(conn, respWire); err != nil {
+			return nil, err
+		}
+		resp := new(dns.Msg)
+		if err := resp.Unpack(respWire); err != nil {
+			return nil, err
+		}
+		return resp, nil
+	}
+	return exchange, nil, nil, nil
 }
 
-func buildDNSUpstreamExchangeWithRouting(upstream DNSUpstream, c DNSConfig, timeout time.Duration, routing *RoutingSnapshot) (func(*dns.Msg) (*dns.Msg, error), DNSClient, *http.Client, error) {
-	return buildDNSUpstreamExchangeWithModeAndRouting(upstream, c, timeout, false, routing)
+// buildWarpUDPExchange serves a UDP upstream through the WARP packet
+// tunnel, mirroring antiHijackDNSClient's wait-window richest-answer
+// semantics over a PacketConn (miekg's Client only speaks net.Conn).
+func buildWarpUDPExchange(addr string, c DNSConfig, timeout time.Duration) (func(*dns.Msg) (*dns.Msg, error), DNSClient, *http.Client, error) {
+	if _, err := netip.ParseAddrPort(addr); err != nil {
+		return nil, nil, nil, E.WithStr("invalid UDP dns address", err)
+	}
+	target, err := net.ResolveUDPAddr("udp", addr)
+	if err != nil {
+		return nil, nil, nil, E.WithStr("resolve via_warp dns target", err)
+	}
+	var waitTimeout, minRTT time.Duration
+	if c.WaitTimeout != "" || c.MinRTT != "" {
+		var perr error
+		if waitTimeout, perr = parseDNSDuration(c.WaitTimeout, 0, "dns.wait_timeout"); perr != nil {
+			return nil, nil, nil, perr
+		}
+		if minRTT, perr = parseDNSDuration(c.MinRTT, 0, "dns.min_rtt"); perr != nil {
+			return nil, nil, nil, perr
+		}
+		if waitTimeout < 0 || minRTT < 0 {
+			return nil, nil, nil, E.New("dns.wait_timeout and dns.min_rtt must not be negative")
+		}
+	}
+	bufSize := int(c.UDPSize)
+	if bufSize < 4096 {
+		bufSize = 4096
+	}
+	exchange := func(req *dns.Msg) (*dns.Msg, error) {
+		wd := currentWarpDialer()
+		if wd == nil {
+			return nil, E.New("dns via_warp: warp dialer not registered")
+		}
+		pc, err := wd.DialPacketConn()
+		if err != nil {
+			return nil, err
+		}
+		defer pc.Close()
+		wire, err := req.Pack()
+		if err != nil {
+			return nil, err
+		}
+		start := time.Now()
+		_ = pc.SetWriteDeadline(start.Add(timeout))
+		readWindow := timeout
+		if waitTimeout > 0 && waitTimeout < readWindow {
+			readWindow = waitTimeout
+		}
+		_ = pc.SetReadDeadline(start.Add(readWindow))
+		if _, err := pc.WriteTo(wire, target); err != nil {
+			return nil, err
+		}
+		runtimeStateMu.RLock()
+		edns0 := edns0SubnetOpt
+		runtimeStateMu.RUnlock()
+		buf := make([]byte, bufSize)
+		var best *dns.Msg
+		bestCount := -1
+		for {
+			n, _, rerr := pc.ReadFrom(buf)
+			if rerr != nil {
+				break
+			}
+			rtt := time.Since(start)
+			if minRTT > 0 && rtt < minRTT {
+				continue
+			}
+			resp := new(dns.Msg)
+			if err := resp.Unpack(buf[:n]); err != nil {
+				continue
+			}
+			if resp.Id != req.Id {
+				continue
+			}
+			if waitTimeout <= 0 || (edns0 != nil && hasEDNS0Subnet(resp)) {
+				return resp, nil
+			}
+			if cnt := len(resp.Answer) + len(resp.Ns) + len(resp.Extra); cnt >= bestCount {
+				best, bestCount = resp, cnt
+			}
+			if rtt >= waitTimeout {
+				break
+			}
+		}
+		if best != nil {
+			return best, nil
+		}
+		return nil, E.New("dns via_warp: no response")
+	}
+	return exchange, nil, nil, nil
+}
+
+func buildDNSUpstreamExchange(upstream DNSUpstream, c DNSConfig, timeout time.Duration) (func(*dns.Msg) (*dns.Msg, error), DNSClient, *http.Client, error) {
+	return buildDNSUpstreamExchangeWithMode(upstream, c, timeout, false)
 }
 
 // A standalone probe must not depend on the engine's global policy matchers
 // or dialers: they do not exist before the VPN starts and can be reconfigured.
 func buildDNSUpstreamExchangeWithMode(upstream DNSUpstream, c DNSConfig, timeout time.Duration, standalone bool) (func(*dns.Msg) (*dns.Msg, error), DNSClient, *http.Client, error) {
-	return buildDNSUpstreamExchangeWithModeAndRouting(upstream, c, timeout, standalone, CurrentRoutingSnapshot())
-}
-
-func buildDNSUpstreamExchangeWithModeAndRouting(upstream DNSUpstream, c DNSConfig, timeout time.Duration, standalone bool, routing *RoutingSnapshot) (func(*dns.Msg) (*dns.Msg, error), DNSClient, *http.Client, error) {
 	addr := upstream.Addr
 	switch upstream.Type {
 	case "", "udp":
+		if upstream.ViaWarp {
+			return buildWarpUDPExchange(addr, c, timeout)
+		}
 		if _, err := netip.ParseAddrPort(addr); err != nil {
 			return nil, nil, nil, E.WithStr("invalid UDP dns address", err)
 		}
@@ -388,6 +530,9 @@ func buildDNSUpstreamExchangeWithModeAndRouting(upstream DNSUpstream, c DNSConfi
 		if _, err := netip.ParseAddrPort(addr); err != nil {
 			return nil, nil, nil, E.WithStr("invalid TCP DNS address (expected IP:port)", err)
 		}
+		if upstream.ViaWarp {
+			return buildWarpTCPExchange(addr, timeout, nil)
+		}
 		cli := &dns.Client{Net: "tcp", Timeout: timeout}
 		return func(req *dns.Msg) (*dns.Msg, error) {
 			resp, _, err := cli.Exchange(req, addr)
@@ -412,7 +557,11 @@ func buildDNSUpstreamExchangeWithModeAndRouting(upstream DNSUpstream, c DNSConfi
 			return nil, nil, nil, E.New("invalid TLS DNS port")
 		}
 		serverName := strings.Trim(host, "[]")
-		cli := &dns.Client{Net: "tcp-tls", Timeout: timeout, TLSConfig: &tls.Config{ServerName: serverName, MinVersion: tls.VersionTLS12}}
+		tlsCfg := &tls.Config{ServerName: serverName, MinVersion: tls.VersionTLS12}
+		if upstream.ViaWarp {
+			return buildWarpTCPExchange(addr, timeout, tlsCfg)
+		}
+		cli := &dns.Client{Net: "tcp-tls", Timeout: timeout, TLSConfig: tlsCfg}
 		return func(req *dns.Msg) (*dns.Msg, error) {
 			resp, _, err := cli.Exchange(req, addr)
 			return resp, err
@@ -423,7 +572,15 @@ func buildDNSUpstreamExchangeWithModeAndRouting(upstream DNSUpstream, c DNSConfi
 			return nil, nil, nil, E.New("invalid DoH URL")
 		}
 		transport := http.DefaultTransport.(*http.Transport).Clone()
-		if c.DoHSocks5Addr != "" {
+		if upstream.ViaWarp {
+			transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+				wd := currentWarpDialer()
+				if wd == nil {
+					return nil, E.New("dns via_warp: warp dialer not registered")
+				}
+				return wd.DialTCP(ctx, address)
+			}
+		} else if c.DoHSocks5Addr != "" {
 			dialer, err := proxy.SOCKS5("tcp", c.DoHSocks5Addr, nil, proxy.Direct)
 			if err != nil {
 				return nil, nil, nil, E.WithStr("create DoH SOCKS5 dialer", err)
@@ -454,7 +611,7 @@ func buildDNSUpstreamExchangeWithModeAndRouting(upstream DNSUpstream, c DNSConfi
 		} else {
 			endpointURL := addr
 			transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
-				dial, err := genDoHDialFuncForRouting(endpointURL, routing)
+				dial, err := genDoHDialFuncFor(endpointURL)
 				if err != nil {
 					return nil, E.WithStr("generate DoH dial function", err)
 				}
@@ -499,6 +656,9 @@ func buildDNSUpstreamExchangeWithModeAndRouting(upstream DNSUpstream, c DNSConfi
 		return exchange, nil, hc, nil
 
 	case "quic":
+		if upstream.ViaWarp {
+			return nil, nil, nil, E.New("dns via_warp is not supported for quic (DoQ) upstreams")
+		}
 		endpoint := addr
 		if _, _, err := net.SplitHostPort(endpoint); err != nil {
 			endpoint = net.JoinHostPort(endpoint, "853")
@@ -536,7 +696,18 @@ func ProbeDNSUpstreamDetailed(upstream DNSUpstream) (DNSProbeResult, error) {
 		return DNSProbeResult{}, err
 	}
 	timeout := 5 * time.Second
-	exchange, _, httpClient, err := buildDNSUpstreamExchangeWithMode(upstreams[0], DNSConfig{UDPSize: 1232}, timeout, true)
+	// Probe the path production queries actually take: the running
+	// DNS config (wait window, min RTT) and, for https nodes, policy
+	// dialing once matchers exist. via_warp nodes always go through
+	// the WARP dialer so the measurement reflects the real tunnel.
+	runtimeStateMu.RLock()
+	probeConf := lastDNSConfig
+	runtimeStateMu.RUnlock()
+	if probeConf.UDPSize == 0 {
+		probeConf.UDPSize = 1232
+	}
+	standalone := domainMatcher == nil && !upstreams[0].ViaWarp
+	exchange, _, httpClient, err := buildDNSUpstreamExchangeWithMode(upstreams[0], probeConf, timeout, standalone)
 	if err != nil {
 		return DNSProbeResult{}, err
 	}

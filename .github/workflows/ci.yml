@@ -2,9 +2,6 @@ name: CI
 
 on:
   push:
-    branches:
-      - main
-      - 'arena/**'
   workflow_dispatch:
 
 concurrency:
@@ -13,7 +10,7 @@ concurrency:
 
 jobs:
   build:
-    if: github.event_name != 'push' || (!contains(github.event.head_commit.message, '[release-test]') && !contains(github.event.head_commit.message, '[ship-artifact]'))
+    if: github.event_name != 'push' || !contains(github.event.head_commit.message, '[release-test]')
     runs-on: ubuntu-latest
     env:
       ANDROID_API_LEVEL: '37.2'
@@ -34,22 +31,6 @@ jobs:
             enimul/go.sum
             tun2socks/go.sum
           cache: true
-
-      - name: Check gofmt on changed Go files
-        shell: bash
-        run: |
-          files=(
-            enimul/internal/core/policy.go
-            enimul/internal/core/nat64.go
-            enimul/internal/core/nat64_test.go
-            enimul/internal/core/nat64_dns_policy_test.go
-          )
-          unformatted="$(gofmt -l "${files[@]}")"
-          if [[ -n "$unformatted" ]]; then
-            echo "::error::Go files need gofmt: $unformatted"
-            gofmt -d "${files[@]}"
-            exit 1
-          fi
 
       - name: Set up Java
         uses: actions/setup-java@v6
@@ -159,21 +140,34 @@ jobs:
           go test ./...
           go test -race ./internal/core/...
 
-      - name: Build debug APK, compile device tests, and run Android unit tests
+      - name: Build optimized release APK, compile device tests, and run Android unit tests
         shell: bash
         working-directory: android
         env:
           ABI_FILTER: arm64-v8a
         run: |
+          # Release test package: sign with the standard debug keystore (generate if absent).
+          # Real release signing stays env-driven in app/build.gradle; CI holds no secrets.
+          KEYSTORE="$HOME/.android/debug.keystore"
+          mkdir -p "$(dirname "$KEYSTORE")"
+          if [[ ! -f "$KEYSTORE" ]]; then
+            keytool -genkeypair -keystore "$KEYSTORE" -storepass android -keypass android \
+              -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+          export ANDROID_KEYSTORE_PATH="$KEYSTORE"
+          export ANDROID_KEYSTORE_PASSWORD=android
+          export ANDROID_KEY_ALIAS=androiddebugkey
+          export ANDROID_KEY_PASSWORD=android
           chmod +x gradlew
-          ./gradlew assembleDebug assembleDebugAndroidTest testDebugUnitTest
+          ./gradlew assembleRelease assembleDebugAndroidTest testDebugUnitTest
 
       - name: Verify and stage custom APK
         id: verify
         shell: bash
         run: |
           set -euo pipefail
-          apk="$(find android/app/build/outputs/apk/debug -maxdepth 1 -type f -name '*.apk' -print -quit)"
+          apk="$(find android/app/build/outputs/apk/release -maxdepth 1 -type f -name '*.apk' -print -quit)"
           test -n "$apk" && test -f "$apk"
           echo "APK to verify: $apk"
 

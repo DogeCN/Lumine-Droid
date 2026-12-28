@@ -38,18 +38,13 @@ func TestIsNAT64Enabled(t *testing.T) {
 		t.Fatal("nil policy must not enable NAT64")
 	}
 	if isNAT64Enabled(&Policy{}) {
-		t.Fatal("empty prefix must not enable NAT64")
+		t.Fatal("unset nat64 must not enable NAT64")
 	}
-	if isNAT64Enabled(&Policy{Nat64Prefix: "  "}) {
-		t.Fatal("blank prefix must not enable NAT64")
+	if isNAT64Enabled(&Policy{NAT64: BoolFalse}) {
+		t.Fatal("nat64=false must not enable NAT64")
 	}
-	if !isNAT64Enabled(&Policy{Nat64Prefix: "2001:67c:2960:6464::"}) {
-		t.Fatal("set prefix must enable NAT64")
-	}
-	for _, sentinel := range []string{"off", "OFF", "none", "NoNe"} {
-		if isNAT64Enabled(&Policy{Nat64Prefix: sentinel}) {
-			t.Fatalf("%q must explicitly disable NAT64", sentinel)
-		}
+	if !isNAT64Enabled(&Policy{NAT64: BoolTrue}) {
+		t.Fatal("nat64=true must enable NAT64")
 	}
 }
 
@@ -64,7 +59,9 @@ func TestPlanNat64DisabledOrPassthrough(t *testing.T) {
 		t.Fatalf("planNat64 disabled changed host to %q", got)
 	}
 
-	p = &Policy{Nat64Prefix: "2001:67c:2960:6464::"}
+	setNAT64Nodes([]NAT64Node{{Name: "test", Prefix: "2001:67c:2960:6464::"}})
+	defer setNAT64Nodes(nil)
+	p = &Policy{NAT64: BoolTrue}
 	got, err = planNat64(logger, "151.101.195.42", p)
 	if err != nil {
 		t.Fatalf("planNat64 mapping returned error: %v", err)
@@ -78,112 +75,82 @@ func TestPlanNat64DisabledOrPassthrough(t *testing.T) {
 	}
 }
 
-func TestPolicyNat64PrefixJSON(t *testing.T) {
+func TestPolicyNAT64JSON(t *testing.T) {
 	unmarshal := func(raw string) (*Policy, error) {
 		var p Policy
 		err := json.Unmarshal([]byte(raw), &p)
 		return &p, err
 	}
 
-	p, err := unmarshal(`{"mode":"tls-rf","nat64_prefix":"2001:67c:2960:6464::"}`)
+	p, err := unmarshal(`{"mode":"tls-rf","nat64":true}`)
 	if err != nil {
 		t.Fatalf("unmarshal failed: %v", err)
 	}
-	if p.Nat64Prefix != "2001:67c:2960:6464::" {
-		t.Fatalf("nat64_prefix not parsed, got %q", p.Nat64Prefix)
+	if !p.NAT64.IsTrue() {
+		t.Fatalf("nat64=true not parsed, got %v", p.NAT64)
 	}
 	if p.Mode != ModeTLSRF {
-		t.Fatalf("mode not parsed alongside nat64_prefix: %v", p.Mode)
+		t.Fatalf("mode not parsed alongside nat64: %v", p.Mode)
 	}
 
-	p, err = unmarshal(`{"nat64_prefix":""}`)
+	p, err = unmarshal(`{"nat64":false}`)
 	if err != nil {
-		t.Fatalf("unmarshal empty prefix failed: %v", err)
+		t.Fatalf("unmarshal nat64=false failed: %v", err)
 	}
-	if p.Nat64Prefix != "" {
-		t.Fatalf("empty nat64_prefix must remain unset for inheritance, got %q", p.Nat64Prefix)
+	if p.NAT64 != BoolFalse {
+		t.Fatalf("nat64=false not parsed, got %v", p.NAT64)
 	}
 
-	p, err = unmarshal(`{"nat64_prefix":null}`)
+	p, err = unmarshal(`{}`)
 	if err != nil {
-		t.Fatalf("unmarshal null prefix failed: %v", err)
+		t.Fatalf("unmarshal empty policy failed: %v", err)
 	}
-	if p.Nat64Prefix != "" {
-		t.Fatalf("null nat64_prefix must remain unset for inheritance, got %q", p.Nat64Prefix)
-	}
-
-	for _, tc := range []struct {
-		value string
-		want  string
-	}{
-		{`"off"`, "off"},
-		{`"OFF"`, "off"},
-		{`"none"`, "off"},
-		{`"NoNe"`, "off"},
-	} {
-		p, err = unmarshal(`{"nat64_prefix":` + tc.value + `}`)
-		if err != nil {
-			t.Fatalf("unmarshal explicit disable %s failed: %v", tc.value, err)
-		}
-		if p.Nat64Prefix != tc.want {
-			t.Fatalf("explicit disable %s canonicalized to %q, want %q", tc.value, p.Nat64Prefix, tc.want)
-		}
+	if !p.NAT64.IsUnset() {
+		t.Fatalf("absent nat64 must stay unset, got %v", p.NAT64)
 	}
 
-	p, err = unmarshal(`{"nat64_prefix":"  2001:67c:2960:6464::  "}`)
+	// The legacy per-rule prefix field is gone: configs still carrying it
+	// must neither enable NAT64 nor break decoding.
+	p, err = unmarshal(`{"nat64_prefix":"2001:67c:2960:6464::"}`)
 	if err != nil {
-		t.Fatalf("unmarshal padded prefix failed: %v", err)
+		t.Fatalf("unmarshal legacy nat64_prefix failed: %v", err)
 	}
-	if p.Nat64Prefix != "2001:67c:2960:6464::" {
-		t.Fatalf("nat64_prefix must be trimmed, got %q", p.Nat64Prefix)
+	if !p.NAT64.IsUnset() {
+		t.Fatalf("legacy nat64_prefix must not enable NAT64, got %v", p.NAT64)
 	}
 }
 
 func TestMergePoliciesNat64(t *testing.T) {
-	domain := Policy{Nat64Prefix: "2001:67c:2960:6464::"}
+	domain := Policy{NAT64: BoolTrue}
 	base := Policy{}
 	merged := mergePolicies(&domain, &base)
-	if merged.Nat64Prefix != "2001:67c:2960:6464::" {
-		t.Fatalf("domain nat64_prefix lost after merge: %q", merged.Nat64Prefix)
+	if !merged.NAT64.IsTrue() {
+		t.Fatalf("domain nat64=true lost after merge: %v", merged.NAT64)
 	}
 
 	domain = Policy{}
-	base = Policy{Nat64Prefix: "2a01:4f9:c010:3f02:64::"}
+	base = Policy{NAT64: BoolTrue}
 	merged = mergePolicies(&domain, &base)
-	if merged.Nat64Prefix != "2a01:4f9:c010:3f02:64::" {
-		t.Fatalf("default nat64_prefix not inherited after merge: %q", merged.Nat64Prefix)
+	if !merged.NAT64.IsTrue() {
+		t.Fatalf("default nat64=true not inherited after merge: %v", merged.NAT64)
 	}
 
-	domain = Policy{Nat64Prefix: "2001:67c:2960:6464::"}
-	base = Policy{Nat64Prefix: "2a01:4f9:c010:3f02:64::"}
+	domain = Policy{NAT64: BoolFalse}
+	base = Policy{NAT64: BoolTrue}
 	merged = mergePolicies(&domain, &base)
-	if merged.Nat64Prefix != "2001:67c:2960:6464::" {
-		t.Fatalf("explicit rule prefix must win over default: %q", merged.Nat64Prefix)
-	}
-
-	domain = Policy{Nat64Prefix: "off"}
-	base = Policy{Nat64Prefix: "2a01:4f9:c010:3f02:64::"}
-	merged = mergePolicies(&domain, &base)
-	if merged.Nat64Prefix != "off" || isNAT64Enabled(merged) {
-		t.Fatalf("explicit rule disable must survive merge and suppress default, got %q", merged.Nat64Prefix)
+	if merged.NAT64 != BoolFalse {
+		t.Fatalf("explicit nat64=false must win over default true: %v", merged.NAT64)
 	}
 }
 
 func TestPolicyStringNat64(t *testing.T) {
-	p := Policy{Nat64Prefix: "2001:67c:2960:6464::", Mode: ModeTLSRF}
-	s := p.String()
-	if !strings.Contains(s, "nat64=2001:67c:2960:6464::") {
-		t.Fatalf("policy string missing nat64: %s", s)
+	tru := Policy{NAT64: BoolTrue, Mode: ModeTLSRF}
+	if s := tru.String(); !strings.Contains(s, "nat64=pool") {
+		t.Fatalf("policy string missing nat64=pool: %s", s)
 	}
-}
-
-func TestInvalidNAT64PrefixRejected(t *testing.T) {
-	for _, x := range []string{"bad", "64:ff9b::/64", "64:ff9b::1/96", "192.0.2.0/96"} {
-		raw, _ := json.Marshal(map[string]string{"nat64_prefix": x})
-		var p Policy
-		if err := json.Unmarshal(raw, &p); err == nil {
-			t.Errorf("accepted %s", x)
-		}
+	off := Policy{NAT64: BoolFalse}
+	if s := off.String(); !strings.Contains(s, "nat64=off") {
+		t.Fatalf("policy string missing nat64=off: %s", s)
 	}
 }
 

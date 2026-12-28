@@ -148,10 +148,15 @@ func startWarpRoute(dataDir string) {
 					}
 					continue
 				}
-				if state.ready.Swap(false) {
-					mainLogger.Error("WARP egress probe failed; selected-app WARP traffic is paused: ", probeErr)
+				// Debounce: a single failed egress probe (the HTTPS echo
+				// check is fragile on lossy paths) must not pause the
+				// route — every new WARP-routed dial hard-fails while
+				// ready=false. Only repeated failures pause it.
+				failures := state.probeFailures.Add(1)
+				if failures >= 3 && state.ready.Swap(false) {
+					mainLogger.Error("WARP egress probe failed repeatedly; selected-app WARP traffic is paused: ", probeErr)
 				}
-				if state.everReady.Load() && state.probeFailures.Add(1) >= 2 && state.recovering.CompareAndSwap(false, true) {
+				if state.everReady.Load() && failures >= 2 && state.recovering.CompareAndSwap(false, true) {
 					go recoverWarpEndpoint(ctx, state)
 				}
 			}
@@ -309,8 +314,49 @@ func currentWarpRoute() (*warpRouteState, error) {
 	return state, nil
 }
 
+// warpReadyWait bounds how long a dial waits for the route to become
+// ready instead of failing instantly during a transient probe gap.
+const warpReadyWait = 2 * time.Second
+
+func currentWarpRouteWait(ctx context.Context) (*warpRouteState, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	deadline := time.Now().Add(warpReadyWait)
+	for {
+		state, err := currentWarpRoute()
+		if err == nil {
+			return state, nil
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if time.Now().After(deadline) {
+			return nil, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+}
+
+// mobileWarpDialer adapts the WARP route to core.WarpDialer so DNS
+// upstreams marked via_warp can egress through the tunnel. Both
+// helpers already wait briefly for route readiness.
+type mobileWarpDialer struct{}
+
+func (mobileWarpDialer) DialTCP(ctx context.Context, target string) (net.Conn, error) {
+	return dialWarpTCP(ctx, target)
+}
+
+func (mobileWarpDialer) DialPacketConn() (net.PacketConn, error) {
+	return newWarpPacketConn()
+}
+
 func dialWarpTCP(ctx context.Context, target string) (net.Conn, error) {
-	state, err := currentWarpRoute()
+	state, err := currentWarpRouteWait(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -322,7 +368,7 @@ func dialWarpTCP(ctx context.Context, target string) (net.Conn, error) {
 }
 
 func newWarpPacketConn() (net.PacketConn, error) {
-	state, err := currentWarpRoute()
+	state, err := currentWarpRouteWait(context.Background())
 	if err != nil {
 		return nil, err
 	}

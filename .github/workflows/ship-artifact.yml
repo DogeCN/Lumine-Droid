@@ -83,11 +83,17 @@ jobs:
             exit 0
           fi
           notes="$(cat <<EOF
-          Lumine Android test APK · built by CI run ${SHIP_RUN}; release metadata commit \`${GITHUB_SHA}\`.
+          设备测试包 · 满优化 release（R8 + 资源收缩）· 源 CI run ${SHIP_RUN} · 提交 ${GITHUB_SHA}
 
-          **Validation:** Go tests and race checks, Android debug APK build and unit tests, APK package/signature/ABI checks, and Android emulator instrumentation tests (6 cases, 0 failures).
+          **内容**（基线 test-52.1 之后的应用层改动合集）：
+          - 嗅探语义统一：种子 sniff_override=policy_exists；TCP 解析失败透传不吞流量；QUIC 按基策略决策；新增 QUIC(SNI) 嗅探。
+          - FakeIP 未命中提级为 Error 日志，便于定位首包丢失。
+          - 按应用分流改单表三态（直连/默认/WARP），WARP 模式名单在 VPN 层真实生效。
+          - 配置热重载：保存/切换配置后自动重载核心，无需重启 VPN。
+          - DNS 节点新增可选经 WARP 出口(via_warp，默认关，QUIC 不支持)；测速走真实路径。种子默认仍为单个 Cloudflare Gateway DoH，未改动。
+          - 删除订阅与进化模式；首页精简；NAT64 池化执行；逐包计划缓存等四现象修复。
 
-          This is a prerelease test build. Configuration edits apply to the running VPN core when supported; NAT64 defaults are configured on the Network tab, and individual rules inherit by default or can override/disable NAT64.
+          **安装注意**：本包为 release 构建，签名与历史 debug 测试包不同——若提示签名不一致，请先卸载旧包再装（应用数据会被清除）。日志保持 DEBUG 全量，长期测试反馈请附完整日志。
           EOF
           )"
           assets=("$apk")

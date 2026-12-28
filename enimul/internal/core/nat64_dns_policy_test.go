@@ -8,8 +8,8 @@ import (
 )
 
 // stubDualStackDNS answers every question with both families: A queries
-// get a fixed IPv4, AAAA queries get a native Meta-style IPv6. It
-// simulates the real upstream for Meta domains on a dual-stack network,
+// get a fixed IPv4, AAAA queries get a native IPv6. It simulates
+// the real upstream on a dual-stack network,
 // where a non-forced resolver can hand back native AAAA records.
 func stubDualStackDNS() {
 	dnsExchange = func(req *dns.Msg) (*dns.Msg, error) {
@@ -49,9 +49,11 @@ const (
 func TestPlanNat64AlwaysSynthesizesFromARecords(t *testing.T) {
 	withDialPlanFixtures(t)
 	stubDualStackDNS()
+	setNAT64Nodes([]NAT64Node{{Name: "test", Prefix: nat64TestPrefix}})
+	defer setNAT64Nodes(nil)
 
 	for _, mode := range []DNSMode{DNSModePreferIPv4, DNSModePreferIPv6, DNSModeIPv6Only} {
-		p := &Policy{Nat64Prefix: nat64TestPrefix, DNSMode: mode}
+		p := &Policy{NAT64: BoolTrue, DNSMode: mode}
 		got, err := planNat64(testLogger, "graph.meta.example", p)
 		if err != nil {
 			t.Fatalf("dns_mode=%s: planNat64 returned error: %v", mode, err)
@@ -68,6 +70,8 @@ func TestPlanNat64AlwaysSynthesizesFromARecords(t *testing.T) {
 // leaking a native IPv6 target.
 func TestPlanNat64NeverReturnsNativeAAAAWhenARecordMissing(t *testing.T) {
 	withDialPlanFixtures(t)
+	setNAT64Nodes([]NAT64Node{{Name: "test", Prefix: nat64TestPrefix}})
+	defer setNAT64Nodes(nil)
 	dnsExchange = func(req *dns.Msg) (*dns.Msg, error) {
 		resp := new(dns.Msg)
 		resp.SetReply(req)
@@ -81,7 +85,7 @@ func TestPlanNat64NeverReturnsNativeAAAAWhenARecordMissing(t *testing.T) {
 		return resp, nil
 	}
 
-	p := &Policy{Nat64Prefix: nat64TestPrefix, DNSMode: DNSModePreferIPv4}
+	p := &Policy{NAT64: BoolTrue, DNSMode: DNSModePreferIPv4}
 	got, err := planNat64(testLogger, "aaaaonly.meta.example", p)
 	if err == nil {
 		t.Fatalf("AAAA-only domain under NAT64 must fail closed, got target %q", got)
@@ -92,19 +96,21 @@ func TestPlanNat64NeverReturnsNativeAAAAWhenARecordMissing(t *testing.T) {
 }
 
 // TestPlanRequestNat64DomainNeverTargetsNativeAAAA exercises the full
-// PlanRequest path with a nat64_prefix rule whose dns_mode prefers IPv6
-// while the upstream serves native AAAA — the exact dual-stack Meta
-// scenario. The plan must carry the synthesized NAT64 address.
+// PlanRequest path with a NAT64-opted rule whose dns_mode prefers IPv6
+// while the upstream serves native AAAA — the dual-stack scenario.
+// The plan must carry the synthesized NAT64 address.
 func TestPlanRequestNat64DomainNeverTargetsNativeAAAA(t *testing.T) {
 	withDialPlanFixtures(t)
 	stubDualStackDNS()
+	setNAT64Nodes([]NAT64Node{{Name: "test", Prefix: nat64TestPrefix}})
+	defer setNAT64Nodes(nil)
 	domainMatcher.Add("nat64.example", &Policy{
-		Mode:        ModeTLSRF,
-		Nat64Prefix: nat64TestPrefix,
-		DNSMode:     DNSModePreferIPv6,
-		Host:        unsetString,
-		MapTo:       unsetString,
-		Port:        unsetInt,
+		Mode:    ModeTLSRF,
+		NAT64:   BoolTrue,
+		DNSMode: DNSModePreferIPv6,
+		Host:    unsetString,
+		MapTo:   unsetString,
+		Port:    unsetInt,
 	})
 
 	plan, err := PlanRequest(RequestContext{Host: "nat64.example", Port: 443}, testLogger)
@@ -114,75 +120,28 @@ func TestPlanRequestNat64DomainNeverTargetsNativeAAAA(t *testing.T) {
 	if plan.TargetHost != nat64TestMapped {
 		t.Fatalf("TargetHost = %q, want NAT64-synthesized %q", plan.TargetHost, nat64TestMapped)
 	}
-	if plan.Policy.Nat64Prefix != nat64TestPrefix {
-		t.Fatalf("plan lost nat64_prefix: %q", plan.Policy.Nat64Prefix)
+	if !plan.Policy.NAT64.IsTrue() {
+		t.Fatalf("plan lost NAT64 opt-in: %v", plan.Policy.NAT64)
 	}
-}
-
-func TestPlanRequestNat64InheritOverrideAndExplicitDisable(t *testing.T) {
-	cases := []struct {
-		name       string
-		rulePrefix string
-		wantPrefix string
-		wantTarget string
-	}{
-		{
-			name:       "inherit default",
-			wantPrefix: nat64TestPrefix,
-			wantTarget: "2001:67c:2960:6464::c000:201",
-		},
-		{
-			name:       "rule override",
-			rulePrefix: "64:ff9b::/96",
-			wantPrefix: "64:ff9b::/96",
-			wantTarget: "64:ff9b::c000:201",
-		},
-		{
-			name:       "explicit disable",
-			rulePrefix: "off",
-			wantPrefix: "off",
-			wantTarget: "192.0.2.1",
-		},
-	}
-
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			withDialPlanFixtures(t)
-			defaultPolicy.Nat64Prefix = nat64TestPrefix
-			ipMatcher.Insert("192.0.2.1/32", &Policy{
-				Mode:        ModeDirect,
-				Nat64Prefix: tc.rulePrefix,
-				Host:        unsetString,
-				MapTo:       unsetString,
-				Port:        unsetInt,
-			})
-
-			plan, err := PlanRequest(RequestContext{Host: "192.0.2.1", Port: 443}, testLogger)
-			if err != nil {
-				t.Fatalf("PlanRequest failed: %v", err)
-			}
-			if plan.TargetHost != tc.wantTarget {
-				t.Fatalf("TargetHost = %q, want %q", plan.TargetHost, tc.wantTarget)
-			}
-			if plan.Policy.Nat64Prefix != tc.wantPrefix {
-				t.Fatalf("merged nat64_prefix = %q, want %q", plan.Policy.Nat64Prefix, tc.wantPrefix)
-			}
-		})
+	if len(plan.NAT64Prefixes) == 0 || plan.NAT64Prefixes[0] != nat64TestPrefix+"/96" {
+		t.Fatalf("plan must carry the pool prefix, got %v", plan.NAT64Prefixes)
 	}
 }
 
 // TestPlanRequestNativeAAAALiteralFailsClosedUnderNAT64IPPolicy documents
 // the IP-literal path: a native AAAA matched by an ip_policies rule that
-// carries nat64_prefix must be rejected (fail closed) instead of being
+// opts into NAT64 must be rejected (fail closed) instead of being
 // dialed directly and bypassing the NAT64 egress. Browsers then fall
 // back to the A record via Happy Eyeballs, which is NAT64-mapped.
 func TestPlanRequestNativeAAAALiteralFailsClosedUnderNAT64IPPolicy(t *testing.T) {
 	withDialPlanFixtures(t)
+	setNAT64Nodes([]NAT64Node{{Name: "test", Prefix: nat64TestPrefix}})
+	defer setNAT64Nodes(nil)
 	ipv6Matcher.Insert("2a03:2880::/32", &Policy{
-		Nat64Prefix: nat64TestPrefix,
-		Host:        unsetString,
-		MapTo:       unsetString,
-		Port:        unsetInt,
+		NAT64: BoolTrue,
+		Host:  unsetString,
+		MapTo: unsetString,
+		Port:  unsetInt,
 	})
 
 	_, err := PlanRequest(RequestContext{Host: "2a03:2880:1::1", Port: 443}, testLogger)

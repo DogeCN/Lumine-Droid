@@ -3,24 +3,16 @@ package com.moi.lumine.repository
 import android.content.Context
 import android.net.Uri
 import android.os.SystemClock
-import com.moi.lumine.data.config.ApplyMode
-import com.moi.lumine.core.bridge.LumineCoreGateway
-import com.moi.lumine.data.config.ConfigStore
+import android.util.AtomicFile
 import androidx.core.content.FileProvider
-import com.moi.lumine.ConnectionState
+import com.moi.lumine.VpnStatus
 import com.moi.lumine.model.LumineConfig
-import com.moi.lumine.model.SubscriptionProfile
 import com.squareup.moshi.JsonReader
 import com.squareup.moshi.Moshi
-import com.squareup.moshi.Types
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import java.io.ByteArrayOutputStream
 import java.io.File
-import java.io.IOException
-import java.net.HttpURLConnection
-import java.net.URL
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -33,16 +25,11 @@ class ConfigRepository(private val context: Context) {
 
     private val moshi by lazy { Moshi.Builder().add(KotlinJsonAdapterFactory()).build() }
 
-    private val adapter by lazy { moshi.adapter(LumineConfig::class.java).indent("    ") }
-    private val subscriptionListAdapter by lazy {
-        moshi.adapter<List<SubscriptionProfile>>(
-            Types.newParameterizedType(List::class.java, SubscriptionProfile::class.java)
-        ).indent("    ")
-    }
-    private val policyAdapter by lazy { moshi.adapter(com.moi.lumine.model.Policy::class.java) }
+    // Until unknown fields can be preserved end-to-end, fail closed rather than
+    // accepting a config that a later model serialization would silently erase.
+    private val adapter by lazy { moshi.adapter(LumineConfig::class.java).failOnUnknown().indent("    ") }
+    private val policyAdapter by lazy { moshi.adapter(com.moi.lumine.model.Policy::class.java).failOnUnknown() }
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-    private val configStore = ConfigStore(context)
-    private val core = LumineCoreGateway.get(context)
 
     private fun disabledPrefKey(name: String) = "disabled_rules_$name"
 
@@ -118,6 +105,7 @@ class ConfigRepository(private val context: Context) {
 
     private fun stripDisabled(config: LumineConfig, name: String): LumineConfig {
         val snap = loadDisabledSnapshots(name)
+        if (snap.length() == 0) return config
         val dp = config.domainPolicies.toMutableMap()
         val ip = config.ipPolicies.toMutableMap()
         val keys = snap.keys()
@@ -181,14 +169,17 @@ class ConfigRepository(private val context: Context) {
                         null
                     }
 
-                    val config = if (assetJson != null) adapter.fromJson(assetJson) ?: LumineConfig() else LumineConfig()
-                    if (assetJson != null) configStore.writeRaw("config", assetJson)
-                    else configStore.write("config", adapter.toJson(config))
+                    val config = if (assetJson != null) {
+                        adapter.fromJson(assetJson) ?: LumineConfig()
+                    } else {
+                        LumineConfig()
+                    }
+                    saveConfigLocked("config", config)
                     return@synchronized mergeDisabledSnapshots(config, "config")
                 }
                 return@synchronized null
             }
-            val raw = configStore.read(name) ?: return@synchronized null
+            val raw = AtomicFile(file).openRead().bufferedReader().use { it.readText() }
             val parsed = adapter.fromJson(raw) ?: return@synchronized null
             mergeDisabledSnapshots(parsed, name)
         } catch (e: Exception) {
@@ -198,37 +189,31 @@ class ConfigRepository(private val context: Context) {
       }
     }
 
-    suspend fun readRawConfig(name: String): String? = withContext(Dispatchers.IO) {
-        synchronized(configLock) { configStore.read(name) }
-    }
-
-    suspend fun restoreRawConfig(name: String, rawJson: String) = withContext(Dispatchers.IO) {
-        synchronized(configLock) { configStore.writeRaw(name, rawJson) }
-    }
-
-    suspend fun saveConfig(name: String, config: LumineConfig): ApplyMode = withContext(Dispatchers.IO) {
-        val serialized = adapter.toJson(stripDisabled(config, name))
-        val validationError = core.checkConfig(serialized)
-        if (validationError.isNotBlank()) throw IOException("核心配置校验失败：$validationError")
-        synchronized(configLock) {
-            val mode = configStore.classifyApplyMode(name, serialized)
-            configStore.write(name, serialized)
-            mode
-        }
-    }
-
-    suspend fun saveRawConfig(name: String, rawJson: String): ApplyMode = withContext(Dispatchers.IO) {
-        val validationError = core.checkConfig(rawJson)
-        if (validationError.isNotBlank()) throw IOException("核心配置校验失败：$validationError")
-        synchronized(configLock) {
-            val mode = configStore.classifyApplyMode(name, rawJson)
-            configStore.writeRaw(name, rawJson)
-            mode
-        }
+    suspend fun saveConfig(name: String, config: LumineConfig) = withContext(Dispatchers.IO) {
+        synchronized(configLock) { saveConfigLocked(name, config) }
     }
 
     private fun saveConfigLocked(name: String, config: LumineConfig) {
-        configStore.write(name, adapter.toJson(stripDisabled(config, name)))
+        val file = File(context.filesDir, "$name.json")
+        if (file.exists() || File(file.path + ".bak").exists()) {
+            val existing = AtomicFile(file).openRead().bufferedReader().use { it.readText() }
+            // Refuse to overwrite unrecognized or corrupt data, including files
+            // changed outside this repository since the model was loaded.
+            adapter.fromJson(existing) ?: throw java.io.IOException("原配置无法解析，已拒绝覆盖")
+        }
+        writeTextAtomic(file, adapter.toJson(stripDisabled(config, name)))
+    }
+
+    private fun writeTextAtomic(file: File, content: String) {
+        val atomic = AtomicFile(file)
+        val output = atomic.startWrite()
+        try {
+            output.write(content.toByteArray(Charsets.UTF_8))
+            atomic.finishWrite(output)
+        } catch (e: Exception) {
+            atomic.failWrite(output)
+            throw e
+        }
     }
 
     fun listConfigs(): List<String> {
@@ -294,23 +279,6 @@ class ConfigRepository(private val context: Context) {
         prefs.edit().putStringSet(KEY_WARP_ROUTING_PACKAGES, packages).apply()
     }
 
-    /** Persist all Android VPN route selectors in one preference transaction. */
-    fun updateAppRouting(mode: AppRoutingMode, packages: Set<String>, warpPackages: Set<String>): Boolean {
-        val normalizedPackages = packages.toSet()
-        val normalizedWarpPackages = warpPackages.toSet()
-        if (getAppRoutingMode() == mode &&
-            getAppRoutingPackages() == normalizedPackages &&
-            getWarpRoutingPackages() == normalizedWarpPackages
-        ) return false
-
-        prefs.edit()
-            .putString(KEY_APP_ROUTING_MODE, mode.value)
-            .putStringSet(KEY_APP_ROUTING_PACKAGES, normalizedPackages)
-            .putStringSet(KEY_WARP_ROUTING_PACKAGES, normalizedWarpPackages)
-            .apply()
-        return true
-    }
-
     fun recordCrashRestart(): Boolean {
         val now = SystemClock.elapsedRealtime()
         val windowStart = prefs.getLong(KEY_CRASH_WINDOW_START, 0L)
@@ -331,96 +299,13 @@ class ConfigRepository(private val context: Context) {
         prefs.edit().remove(KEY_CRASH_COUNTER).remove(KEY_CRASH_WINDOW_START).apply()
     }
 
-    suspend fun loadSubscriptions(): List<SubscriptionProfile> = withContext(Dispatchers.IO) {
-        try {
-            val raw = prefs.getString(KEY_SUBSCRIPTIONS, "[]") ?: "[]"
-            subscriptionListAdapter.fromJson(raw).orEmpty()
-        } catch (e: Exception) {
-            e.printStackTrace()
-            emptyList()
-        }
-    }
-
-    suspend fun saveSubscriptions(subscriptions: List<SubscriptionProfile>) = withContext(Dispatchers.IO) {
-        try {
-            prefs.edit().putString(KEY_SUBSCRIPTIONS, subscriptionListAdapter.toJson(subscriptions)).apply()
-        } catch (e: Exception) {
-            e.printStackTrace()
-        }
-    }
-
-    suspend fun downloadConfigDocument(
-        url: String,
-        onStatus: (DownloadStatus) -> Unit = {}
-    ): DownloadedConfig = withContext(Dispatchers.IO) {
-        onStatus(DownloadStatus(DownloadPhase.Connecting))
-        val connection = (URL(url).openConnection() as HttpURLConnection).apply {
-            connectTimeout = 15000
-            readTimeout = 20000
-            instanceFollowRedirects = true
-            requestMethod = "GET"
-            setRequestProperty("Accept", "application/json, text/plain, */*")
-            setRequestProperty("User-Agent", "LumineAndroid/1.0")
-        }
-
-        try {
-            val code = connection.responseCode
-            val stream = if (code in 200..299) connection.inputStream else connection.errorStream
-            if (code !in 200..299) {
-                val body = stream?.bufferedReader().use { it?.readText().orEmpty() }
-                throw IllegalStateException("订阅请求失败: HTTP $code ${body.take(160)}".trim())
-            }
-
-            val totalBytes = connection.contentLengthLong.takeIf { it > 0L }
-            val output = ByteArrayOutputStream()
-            stream?.use { input ->
-                val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-                var downloadedBytes = 0L
-                while (true) {
-                    val count = input.read(buffer)
-                    if (count < 0) {
-                        break
-                    }
-                    output.write(buffer, 0, count)
-                    downloadedBytes += count
-                    onStatus(
-                        DownloadStatus(
-                            phase = DownloadPhase.Downloading,
-                            downloadedBytes = downloadedBytes,
-                            totalBytes = totalBytes
-                        )
-                    )
-                }
-            }
-
-            onStatus(
-                DownloadStatus(
-                    phase = DownloadPhase.Parsing,
-                    downloadedBytes = output.size().toLong(),
-                    totalBytes = totalBytes
-                )
-            )
-            val body = output.toString(Charsets.UTF_8.name())
-            val parsed = adapter.fromJson(body)
-                ?: throw IllegalArgumentException("订阅内容不是有效的 Lumine 配置 JSON")
-            DownloadedConfig(parsed, body)
-        } finally {
-            connection.disconnect()
-        }
-    }
-
-    suspend fun downloadConfig(
-        url: String,
-        onStatus: (DownloadStatus) -> Unit = {}
-    ): LumineConfig = downloadConfigDocument(url, onStatus).config
-
     fun generateConfigName(displayName: String): String {
         val base = displayName
             .trim()
             .lowercase()
             .replace(Regex("[^a-z0-9_-]+"), "_")
             .trim('_')
-            .ifBlank { "subscription" }
+            .ifBlank { "config" }
 
         val existing = listConfigs().toSet()
         if (base !in existing) {
@@ -439,7 +324,7 @@ class ConfigRepository(private val context: Context) {
 
     suspend fun exportLogs(
         logs: List<String>,
-        status: ConnectionState,
+        status: VpnStatus,
         selectedConfigName: String
     ): ExportedLogFile = withContext(Dispatchers.IO) {
         val exportDir = File(context.cacheDir, "exports").apply { mkdirs() }
@@ -556,7 +441,7 @@ class ConfigRepository(private val context: Context) {
             return@withContext ("配置 JSON 无效或包含当前版本不支持的字段，未导入" to null)
         }
         val engineCheck = try {
-            core.checkConfig(content)
+            mobile.Mobile.checkConfig(content)
         } catch (e: Throwable) {
             e.message
         }
@@ -565,7 +450,7 @@ class ConfigRepository(private val context: Context) {
         }
         val configName = generateConfigName("import")
         try {
-            configStore.writeRaw(configName, content)
+            saveConfig(configName, parsed)
             null to configName
         } catch (e: Exception) {
             "保存配置失败：${e.message ?: "未知错误"}" to null
@@ -578,7 +463,6 @@ class ConfigRepository(private val context: Context) {
         private val configLock = Any()
         private const val PREFS_NAME = "lumine_prefs"
         private const val KEY_SELECTED_CONFIG = "selected_config_name"
-        private const val KEY_SUBSCRIPTIONS = "subscriptions_json"
         private const val KEY_VPN_SHOULD_RUN = "vpn_should_run"
         private const val KEY_LAST_RUNNING_CONFIG = "last_running_config_name"
         private const val KEY_APP_ROUTING_MODE = "app_routing_mode"
@@ -601,20 +485,3 @@ data class ExportedLogFile(
     val uri: Uri,
     val fileName: String
 )
-
-data class DownloadedConfig(
-    val config: LumineConfig,
-    val rawJson: String
-)
-
-data class DownloadStatus(
-    val phase: DownloadPhase,
-    val downloadedBytes: Long = 0L,
-    val totalBytes: Long? = null
-)
-
-enum class DownloadPhase {
-    Connecting,
-    Downloading,
-    Parsing
-}

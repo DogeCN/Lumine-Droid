@@ -23,89 +23,50 @@ var (
 
 	// Log management
 	logMu      sync.Mutex
-	logRing    [2048]logRecord
-	logHead    int
-	logCount   int
-	logSeq     int64
-	logDropped int64
+	logEntries []string
+	maxLogs    = 500
 	mainLogger log.Logger
 )
 
 func init() {
 	mainLogger = lumine.NewSessionLogger("")
-}
-
-type logRecord struct {
-	Sequence int64  `json:"sequence"`
-	Line     string `json:"line"`
-}
-
-type logBatch struct {
-	Cursor  int64       `json:"cursor"`
-	Dropped int64       `json:"dropped"`
-	Entries []logRecord `json:"entries"`
+	// DNS upstreams marked via_warp dial through the WARP route.
+	lumine.SetWarpDialer(mobileWarpDialer{})
 }
 
 func pushLog(msg string) {
-	msg = strings.TrimRight(msg, "\r\n")
-	if msg == "" {
-		return
-	}
 	logMu.Lock()
 	defer logMu.Unlock()
-	logSeq++
-	if logCount == len(logRing) {
-		logRing[logHead] = logRecord{Sequence: logSeq, Line: msg}
-		logHead = (logHead + 1) % len(logRing)
-		logDropped++
-		return
+	logEntries = append(logEntries, msg)
+	if len(logEntries) > maxLogs {
+		logEntries = logEntries[1:]
 	}
-	index := (logHead + logCount) % len(logRing)
-	logRing[index] = logRecord{Sequence: logSeq, Line: msg}
-	logCount++
 }
 
-type logWriter struct{}
+type LogWriter struct{}
 
-func (w *logWriter) Write(p []byte) (n int, err error) {
+func (w *LogWriter) Write(p []byte) (n int, err error) {
 	pushLog(string(p))
 	writeSessionLog(p)
 	return len(p), nil
 }
 
-func GetLogsSince(cursor int64) string {
+func GetLogs() string {
 	logMu.Lock()
-	firstSequence := int64(0)
-	if logCount > 0 {
-		firstSequence = logRing[logHead].Sequence
+	defer logMu.Unlock()
+	if len(logEntries) == 0 {
+		return ""
 	}
-	batch := logBatch{Cursor: logSeq, Entries: make([]logRecord, 0, min(logCount, 512))}
-	if firstSequence > 0 && cursor < firstSequence-1 {
-		batch.Dropped = firstSequence - 1 - cursor
-		cursor = firstSequence - 1
+	var builder strings.Builder
+	for _, l := range logEntries {
+		builder.WriteString(l)
 	}
-	for i := 0; i < logCount && len(batch.Entries) < 512; i++ {
-		record := logRing[(logHead+i)%len(logRing)]
-		if record.Sequence > cursor {
-			batch.Entries = append(batch.Entries, record)
-		}
-	}
-	if len(batch.Entries) > 0 {
-		batch.Cursor = batch.Entries[len(batch.Entries)-1].Sequence
-	}
-	logMu.Unlock()
-	encoded, err := json.Marshal(batch)
-	if err != nil {
-		return `{"cursor":0,"dropped":0,"entries":[]}`
-	}
-	return string(encoded)
+	logEntries = nil
+	return builder.String()
 }
 
 func clearLogsLocked() {
-	logHead = 0
-	logCount = 0
-	logSeq = 0
-	logDropped = 0
+	logEntries = nil
 }
 
 func getWorkingDir() string {
@@ -169,11 +130,10 @@ func StartLumine(fd int, configName string) string {
 
 	// LoadConfig sets its configured output (normally stdout), so install the
 	// persistent mobile log writer after it has completed.
-	lumine.EnableHotReload()
-	lumine.SetLogWriter(&logWriter{})
+	lumine.SetLogWriter(&LogWriter{})
 	mainLogger.Info("Lumine mobile starting...")
 
-	engine.SetCustomProxy(&lumineProxy{})
+	engine.SetCustomProxy(&LumineProxy{})
 
 	// The engine's fdbased device takes the raw fd and closes it with a raw
 	// close(2), which bypasses Android's fdsan ownership bookkeeping. Passing
@@ -182,9 +142,6 @@ func StartLumine(fd int, configName string) string {
 	// engine owns an untagged copy; the original is closed by the Java side.
 	tunFd, err := dupFd(fd)
 	if err != nil {
-		lumine.SetLogWriter(nil)
-		lumine.DisableHotReload()
-		closeSessionLog()
 		return fmt.Sprintf("dup tun fd error: %v", err)
 	}
 	mainLogger.Info(fmt.Sprintf("tun fd provenance: original=%d engine_dup=%d (untagged, closed by engine on stop)", fd, tunFd))
@@ -197,9 +154,6 @@ func StartLumine(fd int, configName string) string {
 	if err = engine.StartErr(); err != nil {
 		engine.ClearCustomProxy()
 		_ = closeFd(tunFd)
-		lumine.SetLogWriter(nil)
-		lumine.DisableHotReload()
-		closeSessionLog()
 		return fmt.Sprintf("engine start error: %v", err)
 	}
 	isRunning = true
@@ -229,29 +183,41 @@ func StopLumine() {
 	isRunning = false
 	lumine.SetLogWriter(nil)
 	closeSessionLog()
-	lumine.DisableHotReload()
+}
+
+// ReloadLumine hot-swaps the running core's configuration (policies,
+// DNS, NAT64 pool, TTL probing) from the saved config file without
+// dropping the TUN interface or established connections. It is a
+// no-op when the core is not running. Callers must persist and
+// validate the config first (see CheckConfig / repository save paths);
+// if the load fails midway the in-core state may be partially applied,
+// so surface the error and fall back to a full restart.
+func ReloadLumine(configName string) string {
+	mu.Lock()
+	defer mu.Unlock()
+
+	if !isRunning {
+		return ""
+	}
+	if !isSafeConfigName(configName) {
+		return fmt.Sprintf("invalid config name: %q (only [A-Za-z0-9_-] allowed)", configName)
+	}
+
+	configPath := filepath.Join(getWorkingDir(), configName+".json")
+	if _, _, err := lumine.LoadConfig(configPath); err != nil {
+		return fmt.Sprintf("reload config error: %v", err)
+	}
+	if err := lumine.ResetRuntimeState(); err != nil {
+		return fmt.Sprintf("reload config reset error: %v", err)
+	}
+	mainLogger.Info("config reloaded: ", configName)
+	return ""
 }
 
 func IsRunning() bool {
 	mu.Lock()
 	defer mu.Unlock()
 	return isRunning
-}
-
-// ApplyConfig validates and atomically applies rules, default policy, DNS
-// upstreams, NAT64 policy fields, and log level without touching the TUN.
-// Non-empty results distinguish rebuild_required: (recreate Android TUN routes)
-// from restart_required: (restart only the Go core while keeping the TUN open).
-func ApplyConfig(jsonContent string) string {
-	mu.Lock()
-	defer mu.Unlock()
-	if !isRunning {
-		return "core_not_running: start the VPN before applying a live config"
-	}
-	if err := lumine.ApplyHotConfigJSON(jsonContent); err != nil {
-		return err.Error()
-	}
-	return ""
 }
 
 func CheckConfig(jsonContent string) string {
@@ -277,24 +243,6 @@ func GetStats() string {
 	return lumine.SnapshotStats().JSON()
 }
 
-// GetTelemetry returns one compact JSON snapshot for Android UI sampling.
-func GetTelemetry() string {
-	stats := json.RawMessage(lumine.SnapshotStats().JSON())
-	logMu.Lock()
-	cursor, dropped := logSeq, logDropped
-	logMu.Unlock()
-	payload := struct {
-		Stats       json.RawMessage `json:"stats"`
-		LogCursor   int64           `json:"log_cursor"`
-		LogsDropped int64           `json:"logs_dropped"`
-	}{Stats: stats, LogCursor: cursor, LogsDropped: dropped}
-	encoded, err := json.Marshal(payload)
-	if err != nil {
-		return `{"stats":{},"log_cursor":0,"logs_dropped":0}`
-	}
-	return string(encoded)
-}
-
 // TestDNSUpstream queries a signed known-answer domain using the selected transport.
 func TestDNSUpstream(upstreamType, addr string) string {
 	return TestDNSUpstreamWithBootstrap(upstreamType, addr, "")
@@ -303,6 +251,26 @@ func TestDNSUpstream(upstreamType, addr string) string {
 // TestDNSUpstreamWithBootstrap additionally pins DoH dialing to a bootstrap IP
 // without changing the endpoint hostname used for TLS verification.
 func TestDNSUpstreamWithBootstrap(upstreamType, addr, bootstrapIP string) string {
+	return probeDNSUpstreamJSON(lumine.DNSUpstream{
+		Type:        upstreamType,
+		Addr:        addr,
+		BootstrapIP: bootstrapIP,
+	})
+}
+
+// TestDNSUpstreamViaWarp probes like TestDNSUpstreamWithBootstrap but
+// the connection goes through the WARP tunnel, matching how a
+// via_warp-configured node is actually used.
+func TestDNSUpstreamViaWarp(upstreamType, addr, bootstrapIP string) string {
+	return probeDNSUpstreamJSON(lumine.DNSUpstream{
+		Type:        upstreamType,
+		Addr:        addr,
+		BootstrapIP: bootstrapIP,
+		ViaWarp:     true,
+	})
+}
+
+func probeDNSUpstreamJSON(upstream lumine.DNSUpstream) string {
 	result := struct {
 		OK       bool     `json:"ok"`
 		RTTMS    int64    `json:"rtt_ms"`
@@ -310,11 +278,7 @@ func TestDNSUpstreamWithBootstrap(upstreamType, addr, bootstrapIP string) string
 		DNSSECAD bool     `json:"dnssec_ad"`
 		Error    string   `json:"error,omitempty"`
 	}{}
-	probe, err := lumine.ProbeDNSUpstreamDetailed(lumine.DNSUpstream{
-		Type:        upstreamType,
-		Addr:        addr,
-		BootstrapIP: bootstrapIP,
-	})
+	probe, err := lumine.ProbeDNSUpstreamDetailed(upstream)
 	if err != nil {
 		result.Error = err.Error()
 	} else {

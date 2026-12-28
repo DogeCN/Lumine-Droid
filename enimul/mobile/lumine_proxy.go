@@ -2,10 +2,10 @@ package mobile
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net"
 	"net/netip"
+	"sync"
 	"time"
 
 	lumine "github.com/lzpls/enimul/internal/core"
@@ -16,19 +16,19 @@ import (
 	"github.com/xjasonlyu/tun2socks/v2/proxy/proto"
 )
 
-type lumineProxy struct{}
+type LumineProxy struct{}
 
 var tcpDialID, udpDialID lumine.Counter
 
-func (p *lumineProxy) Addr() string {
+func (p *LumineProxy) Addr() string {
 	return "lumine"
 }
 
-func (p *lumineProxy) Proto() proto.Proto {
+func (p *LumineProxy) Proto() proto.Proto {
 	return proto.Direct
 }
 
-func (p *lumineProxy) DialContext(ctx context.Context, m *metadata.Metadata) (net.Conn, error) {
+func (p *LumineProxy) DialContext(ctx context.Context, m *metadata.Metadata) (net.Conn, error) {
 	if m == nil || !m.DstIP.IsValid() {
 		return nil, fmt.Errorf("invalid tcp metadata: %+v", m)
 	}
@@ -63,11 +63,31 @@ func (p *lumineProxy) DialContext(ctx context.Context, m *metadata.Metadata) (ne
 		logger.Info("App route: WARP ->", target)
 		conn, err = dialWarpTCP(ctx, target)
 	case -1:
-		logger.Error("Cannot identify app owner for WARP app routing; refusing direct fallback: ", m.SourceAddress(), " -> ", m.DestinationAddress())
-		return nil, errors.New("cannot identify app owner for WARP app routing; refusing direct fallback")
+		// Owner identification is racy (socket-owner lookup vs. socket
+		// registration); refusing here hard-fails unrelated short-lived
+		// flows (e.g. QUIC media). Degrade to direct and keep the error
+		// log loud instead.
+		logger.Error("Cannot identify app owner for WARP app routing; falling back to direct: ", m.SourceAddress(), " -> ", m.DestinationAddress())
+		fallthrough
 	default:
 		dialer := &net.Dialer{Timeout: lumine.DefaultDialTimeout(plan.Policy)}
-		conn, err = dialer.DialContext(ctx, "tcp", target)
+		targets := plan.TargetCandidates
+		if len(targets) == 0 {
+			targets = []string{target}
+		}
+		for i, candidate := range targets {
+			conn, err = dialer.DialContext(ctx, "tcp", candidate)
+			if err == nil {
+				if i < len(plan.NAT64Prefixes) {
+					lumine.ReportNAT64DialResult(plan.NAT64Prefixes[i], true)
+				}
+				break
+			}
+			if i < len(plan.NAT64Prefixes) {
+				lumine.ReportNAT64DialResult(plan.NAT64Prefixes[i], false)
+				logger.Info("NAT64 node failed, trying next: ", plan.NAT64Prefixes[i], ": ", err)
+			}
+		}
 	}
 	if err != nil {
 		logger.Error("Connection failed:", err)
@@ -86,7 +106,7 @@ func (p *lumineProxy) DialContext(ctx context.Context, m *metadata.Metadata) (ne
 	}
 }
 
-func (p *lumineProxy) DialUDP(m *metadata.Metadata) (net.PacketConn, error) {
+func (p *LumineProxy) DialUDP(m *metadata.Metadata) (net.PacketConn, error) {
 	logger := lumine.NewSessionLogger(F.ConnIDToHex5('U', udpDialID.Next()))
 	if m == nil || !m.DstIP.IsValid() {
 		logger.Error("Invalid UDP metadata:", m)
@@ -103,8 +123,8 @@ func (p *lumineProxy) DialUDP(m *metadata.Metadata) (net.PacketConn, error) {
 		logger.Info("App route: WARP UDP ->", m.DestinationAddress())
 		packetConn, err = newWarpPacketConn()
 	case -1:
-		logger.Error("Cannot identify app owner for WARP app routing; refusing direct fallback: ", m.SourceAddress(), " -> ", m.DestinationAddress())
-		return nil, errors.New("cannot identify app owner for WARP app routing; refusing direct fallback")
+		logger.Error("Cannot identify app owner for WARP app routing; falling back to direct: ", m.SourceAddress(), " -> ", m.DestinationAddress())
+		fallthrough
 	default:
 		packetConn, err = lumine.NewDirectPacketConn(30 * time.Second)
 	}
@@ -123,6 +143,34 @@ func (p *lumineProxy) DialUDP(m *metadata.Metadata) (net.PacketConn, error) {
 type luminePacketConn struct {
 	net.PacketConn
 	logger log.Logger
+
+	// planCache memoizes the dial plan per destination IP. Without it,
+	// every UDP packet pays a full PlanRequest plus a logDialPlan line
+	// (string formatting + locked session-log file write); at QUIC
+	// media packet rates that stalls the flow. Misses still plan and
+	// log exactly as before, once per destination per conn.
+	planMu    sync.Mutex
+	planCache map[string]cachedUDPPlan
+
+	// QUIC SNI sniffing state: Initial packets are buffered until the
+	// ClientHello SNI is recovered (or sniffing gives up), so the whole
+	// flow—including the handshake—uses the domain plan instead of
+	// leaking out via the IP-only plan.
+	sniffMu     sync.Mutex
+	sniffDone   bool
+	sniffDomain string
+	// sniffForce mirrors SniffOverrideAlways: use the sniffed domain's
+	// plan even when no explicit domain rule matched.
+	sniffForce bool
+	sniffBuf   [][]byte
+}
+
+// cachedUDPPlan memoizes one flow's dial plan (resolved destination
+// plus the full plan, whose Policy carries sniff_override for the
+// QUIC path).
+type cachedUDPPlan struct {
+	dst  *net.UDPAddr
+	plan lumine.DialPlan
 }
 
 func (pc *luminePacketConn) WriteTo(b []byte, addr net.Addr) (int, error) {
@@ -147,25 +195,153 @@ func (pc *luminePacketConn) WriteTo(b []byte, addr net.Addr) (int, error) {
 		return pc.handleDNSQuery(b, udpAddr)
 	}
 
-	originHost := dstIP.String()
-	plan, err := lumine.PlanRequest(lumine.RequestContext{
-		Source: lumine.RequestSourceMobile,
-		Host:   originHost,
-		Port:   udpAddr.Port,
-	}, pc.logger)
+	if handled, err := pc.sniffStep(b, dstIP.String(), udpAddr.Port); handled {
+		if err != nil {
+			return 0, err
+		}
+		return len(b), nil
+	}
+	return pc.writePlanned(b, dstIP.String(), udpAddr.Port)
+}
+
+// sniffStep buffers QUIC Initial packets until the domain can be
+// recovered from the ClientHello SNI, then flushes them through the
+// domain plan. It reports handled=true when the packet was consumed
+// (buffered or flushed here); handled=false means "proceed normally".
+func (pc *luminePacketConn) sniffStep(payload []byte, dstIP string, port int) (bool, error) {
+	pc.sniffMu.Lock()
+	if pc.sniffDone {
+		pc.sniffMu.Unlock()
+		return false, nil
+	}
+	if port != 443 || !lumine.LooksLikeQUICInitial(payload) {
+		pc.sniffDone = true
+		pc.sniffMu.Unlock()
+		return false, nil
+	}
+	pc.sniffBuf = append(pc.sniffBuf, append([]byte(nil), payload...))
+	sni, ok := lumine.ExtractQUICSNI(pc.sniffBuf)
+	if !ok && len(pc.sniffBuf) < 6 {
+		pc.sniffMu.Unlock()
+		return true, nil // buffered; awaiting more Initial packets
+	}
+	pc.sniffDone = true
+	buffered := pc.sniffBuf
+	pc.sniffBuf = nil
+	pc.sniffMu.Unlock()
+
+	if ok {
+		// Honor the same sniff_override semantics as the TCP path:
+		// the base (IP) plan's policy decides whether the sniffed
+		// domain may override routing. Unset/Off keeps IP routing.
+		// Done outside sniffMu: planning may resolve over the network.
+		mode := lumine.SniffOverrideUnset
+		if _, basePlan, perr := pc.planOf("i:"+dstIP, dstIP, port); perr == nil {
+			mode = basePlan.Policy.SniffOverrideMode
+		}
+		pc.sniffMu.Lock()
+		switch mode {
+		case lumine.SniffOverrideAlways:
+			pc.sniffDomain = sni
+			pc.sniffForce = true
+		case lumine.SniffOverridePolicyExists, lumine.SniffOverrideRouteOnly:
+			pc.sniffDomain = sni
+		}
+		pc.sniffMu.Unlock()
+	}
+
+	for _, pkt := range buffered {
+		if _, err := pc.writePlanned(pkt, dstIP, port); err != nil {
+			return true, err
+		}
+	}
+	return true, nil
+}
+
+// writePlanned sends payload using the cached (or freshly built) plan
+// for this flow: the sniffed domain when one was recovered and
+// accepted (see sniffStep), otherwise the destination IP.
+func (pc *luminePacketConn) writePlanned(payload []byte, dstIP string, port int) (int, error) {
+	pc.sniffMu.Lock()
+	domain := pc.sniffDomain
+	force := pc.sniffForce
+	pc.sniffMu.Unlock()
+
+	if domain != "" {
+		dst, plan, err := pc.planOf("d:"+domain, domain, port)
+		if err != nil {
+			if pc.logger != nil {
+				pc.logger.Error("UDP sniffed-domain plan failed, falling back to IP: ", err)
+			}
+		} else if plan.Blocked && (plan.MatchedDomain || force) {
+			lumine.AddBlockedConn()
+			return 0, fmt.Errorf("blocked by policy: %s", domain)
+		} else if plan.MatchedDomain || force {
+			return pc.PacketConn.WriteTo(payload, dst)
+		}
+		// Sniffed name (e.g. an ECH public name) matched no domain rule
+		// and force is off: routing by re-resolving it would change the
+		// destination the app chose. Drop the domain for good.
+		pc.sniffMu.Lock()
+		pc.sniffDomain = ""
+		pc.sniffForce = false
+		pc.sniffMu.Unlock()
+	}
+
+	dst, plan, err := pc.planOf("i:"+dstIP, dstIP, port)
 	if err != nil {
 		return 0, err
 	}
 	if plan.Blocked {
 		lumine.AddBlockedConn()
-		return 0, fmt.Errorf("blocked by policy: %s", originHost)
+		return 0, fmt.Errorf("blocked by policy: %s", dstIP)
 	}
-	dst, err := net.ResolveUDPAddr("udp", plan.TargetAddress())
+	return pc.PacketConn.WriteTo(payload, dst)
+}
+
+// planOf returns the cached dial destination for cacheKey, planning
+// (and logging) on first use. Blocked plans are returned without a
+// cached destination; resolving failures are returned as errors.
+func (pc *luminePacketConn) planOf(cacheKey, host string, port int) (*net.UDPAddr, lumine.DialPlan, error) {
+	pc.planMu.Lock()
+	if pc.planCache == nil {
+		pc.planCache = make(map[string]cachedUDPPlan)
+	}
+	cached, hit := pc.planCache[cacheKey]
+	pc.planMu.Unlock()
+	if hit {
+		return cached.dst, cached.plan, nil
+	}
+
+	plan, err := lumine.PlanRequest(lumine.RequestContext{
+		Source: lumine.RequestSourceMobile,
+		Host:   host,
+		Port:   port,
+	}, pc.logger)
 	if err != nil {
-		return 0, err
+		return nil, plan, err
+	}
+	if plan.Blocked {
+		return nil, plan, nil
+	}
+	targetAddr := plan.TargetAddress()
+	if len(plan.TargetCandidates) > 0 {
+		targetAddr = plan.TargetCandidates[0]
+	}
+	dst, err := net.ResolveUDPAddr("udp", targetAddr)
+	if err != nil {
+		return nil, plan, err
 	}
 	logDialPlan(pc.logger, "UDP", plan, dst.String())
-	return pc.PacketConn.WriteTo(b, dst)
+
+	pc.planMu.Lock()
+	if len(pc.planCache) >= 64 {
+		pc.planCache = make(map[string]cachedUDPPlan)
+	}
+	pc.planCache[cacheKey] = cachedUDPPlan{dst: dst, plan: plan}
+	pc.planMu.Unlock()
+
+	return dst, plan, nil
 }
 
 func (pc *luminePacketConn) handleDNSQuery(payload []byte, addr *net.UDPAddr) (int, error) {

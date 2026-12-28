@@ -1,16 +1,16 @@
 package com.moi.lumine
 
-import kotlinx.coroutines.channels.BufferOverflow
-import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+
+data class VpnStatus(
+    val phase: String = "idle",
+    val message: String = "点此启动服务"
+)
 
 enum class RuntimeLogLevel {
     Info,
-    Warning,
     Error,
     Debug,
     Other
@@ -33,21 +33,22 @@ data class RuntimeLogSnapshot(
     val debugCount: Int = 0
 )
 
-object RuntimeLogStore {
+object VpnRuntimeState {
     private const val MAX_LOG_ENTRIES = 1000
     private val TIMESTAMP_REGEX = Regex("""^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2}\s+""")
     private val TAG_REGEX = Regex("""^\[[^\]]+\]""")
+
+    private val _status = MutableStateFlow(VpnStatus())
+    val status: StateFlow<VpnStatus> = _status.asStateFlow()
+
+    private val _isVpnActive = MutableStateFlow(false)
+    val isVpnActive: StateFlow<Boolean> = _isVpnActive.asStateFlow()
 
     private val _isLogCaptureEnabled = MutableStateFlow(true)
     val isLogCaptureEnabled: StateFlow<Boolean> = _isLogCaptureEnabled.asStateFlow()
 
     private val _logSnapshot = MutableStateFlow(RuntimeLogSnapshot())
     val logSnapshot: StateFlow<RuntimeLogSnapshot> = _logSnapshot.asStateFlow()
-    private val _logUpdates = MutableSharedFlow<RuntimeLogEntry>(
-        extraBufferCapacity = 256,
-        onBufferOverflow = BufferOverflow.DROP_OLDEST
-    )
-    val logUpdates: SharedFlow<RuntimeLogEntry> = _logUpdates.asSharedFlow()
 
     private val logLock = Any()
     private val logBuffer = ArrayDeque<RuntimeLogEntry>(MAX_LOG_ENTRIES)
@@ -55,6 +56,14 @@ object RuntimeLogStore {
     private var infoCount = 0
     private var errorCount = 0
     private var debugCount = 0
+
+    fun setStatus(phase: String, message: String) {
+        _status.value = VpnStatus(phase = phase, message = message)
+    }
+
+    fun setActive(active: Boolean) {
+        _isVpnActive.value = active
+    }
 
     fun setLogCaptureEnabled(enabled: Boolean) {
         _isLogCaptureEnabled.value = enabled
@@ -73,7 +82,6 @@ object RuntimeLogStore {
             lines.forEach { raw ->
                 val entry = parseLogEntry(raw)
                 logBuffer.addLast(entry)
-                _logUpdates.tryEmit(entry)
                 incrementCount(entry.level)
 
                 while (logBuffer.size > MAX_LOG_ENTRIES) {
@@ -85,14 +93,10 @@ object RuntimeLogStore {
         }
     }
 
-    fun entriesAfter(cursor: Long, limit: Int = 256): List<RuntimeLogEntry> = synchronized(logLock) {
-        if (limit <= 0) return@synchronized emptyList()
-        logBuffer.asSequence().filter { it.id > cursor }.take(limit).toList()
-    }
-
     fun clearLogs() {
         synchronized(logLock) {
             logBuffer.clear()
+            nextLogId = 0L
             infoCount = 0
             errorCount = 0
             debugCount = 0
@@ -133,7 +137,7 @@ object RuntimeLogStore {
             raw = raw,
             timestamp = timestamp,
             tag = tag,
-            level = detectLogLevel(withoutTimestamp),
+            level = detectLogLevel(message),
             message = message
         )
     }
@@ -142,8 +146,6 @@ object RuntimeLogStore {
         return when {
             message.contains("ERROR", ignoreCase = true) ||
                 message.contains("failed", ignoreCase = true) -> RuntimeLogLevel.Error
-
-            message.contains("WARN", ignoreCase = true) -> RuntimeLogLevel.Warning
 
             message.contains("DEBUG", ignoreCase = true) ||
                 message.contains("closed", ignoreCase = true) -> RuntimeLogLevel.Debug
@@ -159,7 +161,6 @@ object RuntimeLogStore {
     private fun incrementCount(level: RuntimeLogLevel) {
         when (level) {
             RuntimeLogLevel.Info -> infoCount += 1
-            RuntimeLogLevel.Warning -> Unit
             RuntimeLogLevel.Error -> errorCount += 1
             RuntimeLogLevel.Debug -> debugCount += 1
             RuntimeLogLevel.Other -> Unit
@@ -169,7 +170,6 @@ object RuntimeLogStore {
     private fun decrementCount(level: RuntimeLogLevel) {
         when (level) {
             RuntimeLogLevel.Info -> infoCount -= 1
-            RuntimeLogLevel.Warning -> Unit
             RuntimeLogLevel.Error -> errorCount -= 1
             RuntimeLogLevel.Debug -> debugCount -= 1
             RuntimeLogLevel.Other -> Unit

@@ -32,7 +32,6 @@ type RequestContext struct {
 }
 
 type DialPlan struct {
-	RoutingSnapshot *RoutingSnapshot
 	Source          RequestSource
 	OriginHost      string
 	OriginPort      int
@@ -41,8 +40,13 @@ type DialPlan struct {
 	MatchedIP       bool
 	TargetHost      string
 	TargetPort      int
-	Policy          Policy
-	Blocked         bool
+	// TargetCandidates lists full host:port dial targets in failover order
+	// (NAT64 pool); empty for non-NAT64 plans. NAT64Prefixes is the parallel
+	// list of pool prefixes for TargetCandidates, for failure reporting.
+	TargetCandidates []string
+	NAT64Prefixes    []string
+	Policy           Policy
+	Blocked          bool
 }
 
 func (p DialPlan) TargetAddress() string {
@@ -65,7 +69,6 @@ func (p DialPlan) OriginAddress() string {
 // (genPolicy already applies these), and a built-in GFW-list fallback for
 // domains with no explicit rule (genPolicy has no such fallback concept).
 func PlanRequest(req RequestContext, logger log.Logger) (DialPlan, error) {
-	snapshot := CurrentRoutingSnapshot()
 	if req.Host == "" {
 		return DialPlan{}, E.New("request host is empty")
 	}
@@ -82,7 +85,11 @@ func PlanRequest(req RequestContext, logger log.Logger) (DialPlan, error) {
 			planningHost = recoveredDomain
 			isIP = false
 		} else if logger != nil && isFakeIPAddress(req.Host) {
-			logger.Info("Plan fake-ip miss: ", req.Host)
+			// A fake-IP we cannot map back to a domain silently changes
+			// this flow's egress (domain policy -> default). Surface it
+			// loudly; this used to be the root cause of "sometimes the
+			// domain rule applies, sometimes it does not" reports.
+			logger.Error("Plan fake-ip miss (domain policy not applied): ", req.Host)
 		}
 	}
 
@@ -92,19 +99,18 @@ func PlanRequest(req RequestContext, logger log.Logger) (DialPlan, error) {
 	// and so we know whether the GFW-list fallback below should apply.
 	matchedDomain, matchedIP := false, false
 	if isIP {
-		_, matchedIP = getIPPolicyFrom(snapshot, planningHost)
+		_, matchedIP = getIPPolicy(planningHost)
 	} else {
-		_, matchedDomain = snapshot.DomainMatcher.Find(planningHost)
+		_, matchedDomain = domainMatcher.Find(planningHost)
 	}
 
 	returnWhenDomainNotFound := req.DomainTargetMode == PreserveDomainTarget
-	dstHost, policy, failed, blocked, domainNotFound := genPolicyFrom(snapshot, logger, planningHost, isIP, returnWhenDomainNotFound)
+	dstHost, policy, failed, blocked, domainNotFound := genPolicy(logger, planningHost, isIP, returnWhenDomainNotFound)
 	if failed {
 		return DialPlan{}, E.New("failed to resolve dial plan")
 	}
 	if blocked {
 		return DialPlan{
-			RoutingSnapshot: snapshot,
 			Source:          req.Source,
 			OriginHost:      req.Host,
 			OriginPort:      req.Port,
@@ -119,34 +125,23 @@ func PlanRequest(req RequestContext, logger log.Logger) (DialPlan, error) {
 		// stopped short of resolving, per PreserveDomainTarget); keep the
 		// request's own host as the target and fall back to defaultPolicy.
 		dstHost = planningHost
-		policy = &snapshot.DefaultPolicy
+		policy = &defaultPolicy
 	}
 
 	if !isIP && !matchedDomain {
-		switch classifyDomainRouteFrom(snapshot, planningHost) {
+		switch classifyDomainRoute(planningHost) {
 		case domainRouteGFW:
-			policy = mergePolicies(&gfwFallbackPolicy, &snapshot.DefaultPolicy)
+			policy = mergePolicies(&gfwFallbackPolicy, &defaultPolicy)
 			matchedDomain = true
 		case domainRoutePlain:
-			policy = mergePolicies(&plainFallbackPolicy, &snapshot.DefaultPolicy)
+			policy = mergePolicies(&plainFallbackPolicy, &defaultPolicy)
 		}
 	}
 
 	if !matchedIP && dstHost != "" && net.ParseIP(dstHost) != nil {
-		if _, found := getIPPolicyFrom(snapshot, dstHost); found {
+		if _, found := getIPPolicy(dstHost); found {
 			matchedIP = true
 		}
-	}
-
-	if isNAT64Enabled(policy) && (recoveredDomain != "" || !isFakeIPAddress(dstHost)) {
-		mapped, err := planNat64(logger, dstHost, policy)
-		if err != nil {
-			if logger != nil {
-				logger.Error("NAT64 plan:", err)
-			}
-			return DialPlan{}, err
-		}
-		dstHost = mapped
 	}
 
 	targetPort := req.Port
@@ -154,18 +149,36 @@ func PlanRequest(req RequestContext, logger log.Logger) (DialPlan, error) {
 		targetPort = policy.Port
 	}
 
+	var nat64Prefixes []string
+	var targetCandidates []string
+	if isNAT64Enabled(policy) && (recoveredDomain != "" || !isFakeIPAddress(dstHost)) {
+		mapped, prefixes, err := planNat64Candidates(logger, dstHost, policy)
+		if err != nil {
+			if logger != nil {
+				logger.Error("NAT64 plan:", err)
+			}
+			return DialPlan{}, err
+		}
+		dstHost = mapped[0]
+		nat64Prefixes = prefixes
+		for _, m := range mapped {
+			targetCandidates = append(targetCandidates, net.JoinHostPort(m, F.Int(targetPort)))
+		}
+	}
+
 	plan := DialPlan{
-		RoutingSnapshot: snapshot,
-		Source:          req.Source,
-		OriginHost:      req.Host,
-		OriginPort:      req.Port,
-		RecoveredDomain: recoveredDomain,
-		MatchedDomain:   matchedDomain,
-		MatchedIP:       matchedIP,
-		TargetHost:      dstHost,
-		TargetPort:      targetPort,
-		Policy:          *policy,
-		Blocked:         false,
+		Source:           req.Source,
+		OriginHost:       req.Host,
+		OriginPort:       req.Port,
+		RecoveredDomain:  recoveredDomain,
+		MatchedDomain:    matchedDomain,
+		MatchedIP:        matchedIP,
+		TargetHost:       dstHost,
+		TargetPort:       targetPort,
+		TargetCandidates: targetCandidates,
+		NAT64Prefixes:    nat64Prefixes,
+		Policy:           *policy,
+		Blocked:          false,
 	}
 	if logger != nil && recoveredDomain != "" {
 		logger.Info(

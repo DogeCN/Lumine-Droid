@@ -28,8 +28,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.concurrent.Executors
 import mobile.AppRouteResolver // This will be available after gomobile bind
-import com.moi.lumine.core.bridge.LumineCoreGateway
-import org.json.JSONObject
+import mobile.Mobile
 
 class LumineVpnService : VpnService() {
 
@@ -41,8 +40,6 @@ class LumineVpnService : VpnService() {
     }
     private val serviceScope = CoroutineScope(SupervisorJob() + transitionExecutor.asCoroutineDispatcher())
     private val repository by lazy { ConfigRepository(applicationContext) }
-    private val core by lazy { LumineCoreGateway.get(applicationContext) }
-    @Volatile private var logCursor = 0L
     private val transitionLock = Any()
     @Volatile private var logPumpJob: Job? = null
     @Volatile private var watchdogJob: Job? = null
@@ -51,7 +48,6 @@ class LumineVpnService : VpnService() {
     @Volatile private var coreStarted = false
     @Volatile private var coreOwnsTunFd = false
     @Volatile private var pendingStopRequested = false
-    @Volatile private var pendingReload = false
     @Volatile private var coreStopIssued = false
     @Volatile private var suppressAutoRestart = false
     @Volatile private var lastWatchdogRecoveryAt = 0L
@@ -71,47 +67,12 @@ class LumineVpnService : VpnService() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val action = intent?.action
-        if (action == ACTION_SET_ACTIVE_CONFIG) {
-            intent?.getStringExtra(EXTRA_CONFIG_NAME)?.takeIf { it.isNotBlank() }?.let {
-                configName = it
-                repository.setSelectedConfigName(it)
-                repository.setVpnShouldRun(true, it)
-                VpnController.setActiveConfig(it)
-            }
-            return START_STICKY
-        }
-        if (action == ACTION_RESTART_CORE) {
-            intent?.getStringExtra(EXTRA_CONFIG_NAME)?.takeIf { it.isNotBlank() }?.let {
-                configName = it
-                repository.setSelectedConfigName(it)
-                repository.setVpnShouldRun(true, it)
-                restartCoreOnly()
-            }
-            return START_STICKY
-        }
-        if (action == ACTION_RELOAD) {
-            val reloadConfig = intent.getStringExtra(EXTRA_CONFIG_NAME)?.takeIf { it.isNotBlank() }
-                ?: repository.getLastRunningConfigName()
-            if (reloadConfig != null) {
-                configName = reloadConfig
-                repository.setSelectedConfigName(reloadConfig)
-                repository.setVpnShouldRun(true, reloadConfig)
-                VpnController.setPhase("starting", "正在重建 VPN 路由")
-                if (VpnController.state.value.coreRunning || isStarting || isStopping || vpnInterface != null) {
-                    pendingReload = true
-                    stopVpn()
-                } else {
-                    startVpn()
-                }
-            }
-            return START_STICKY
-        }
         if (action == ACTION_STOP) {
             startForeground(NOTIFICATION_ID, buildNotification("正在停止代理"))
             repository.resetCrashCounter()
             suppressAutoRestart = false
             repository.setVpnShouldRun(false)
-            VpnController.setPhase("stopping", "正在停止代理")
+            VpnRuntimeState.setStatus("stopping", "正在停止代理")
             stopVpn()
             return START_NOT_STICKY
         }
@@ -129,8 +90,8 @@ class LumineVpnService : VpnService() {
             Log.w("LumineVpn", "Suppressing auto-recovery after repeated crashes")
             startForeground(NOTIFICATION_ID, buildNotification("已停止自动恢复"))
             repository.setVpnShouldRun(false)
-            VpnController.setTunnelActive(false)
-            VpnController.setPhase("idle", "多次异常退出，已停止自动恢复代理")
+            VpnRuntimeState.setActive(false)
+            VpnRuntimeState.setStatus("idle", "多次异常退出，已停止自动恢复代理")
             stopSelf()
             return START_NOT_STICKY
         }
@@ -138,7 +99,7 @@ class LumineVpnService : VpnService() {
         if (shouldRecover && VpnService.prepare(this) != null) {
             Log.i("LumineVpn", "VPN permission lost, requesting re-authorization")
             startForeground(NOTIFICATION_ID, buildNotification("等待 VPN 授权"))
-            VpnController.setPhase("authorizing", "需要重新授权 VPN 权限")
+            VpnRuntimeState.setStatus("authorizing", "需要重新授权 VPN 权限")
             requestVpnPermissionFromUi()
             return START_STICKY
         }
@@ -146,9 +107,9 @@ class LumineVpnService : VpnService() {
         if (targetConfig == null) {
             Log.i("LumineVpn", "Ignoring sticky restart without persisted running state")
             startForeground(NOTIFICATION_ID, buildNotification("待机"))
-            if (!VpnController.state.value.coreRunning && VpnController.state.value.phase != "error") {
-                VpnController.setTunnelActive(false)
-                VpnController.setPhase("idle", "点此启动服务")
+            if (!Mobile.isRunning() && VpnRuntimeState.status.value.phase != "error") {
+                VpnRuntimeState.setActive(false)
+                VpnRuntimeState.setStatus("idle", "点此启动服务")
             }
             return START_STICKY
         }
@@ -157,7 +118,7 @@ class LumineVpnService : VpnService() {
         repository.setSelectedConfigName(configName)
         repository.setVpnShouldRun(true, configName)
         if (shouldRecover) {
-            VpnController.setPhase("starting", "正在恢复代理")
+            VpnRuntimeState.setStatus("starting", "正在恢复代理")
             Log.i("LumineVpn", "Recovering VPN after service restart with config: $configName")
         }
         startVpn()
@@ -176,86 +137,6 @@ class LumineVpnService : VpnService() {
         }
     }
 
-    private fun restartCoreOnly() {
-        val canRestart = synchronized(transitionLock) {
-            if (isStarting || isStopping || !coreStarted || vpnInterface == null) {
-                false
-            } else {
-                isStarting = true
-                true
-            }
-        }
-        if (!canRestart) return
-        serviceScope.launch {
-            try {
-                startForeground(NOTIFICATION_ID, buildNotification("正在更新核心配置"))
-                stopLogPump()
-                stopWatchdog()
-                performCoreShutdownIfNeeded()
-                val tun = vpnInterface ?: throw IllegalStateException("VPN interface is not active")
-                coreStopIssued = false
-                configureCoreRuntime()
-                val error = core.start(tun.fd, configName)
-                if (error.isNotBlank()) throw IllegalStateException(error)
-                coreStarted = true
-                coreOwnsTunFd = true
-                VpnController.setCoreRunning(true)
-                VpnController.setTunnelActive(true)
-                VpnController.setActiveConfig(configName)
-                VpnController.setPhase("running", "配置已应用，VPN 路由保持不变")
-                updateNotification("代理运行中")
-                startLogPump()
-                startWatchdog()
-            } catch (error: Exception) {
-                Log.e("LumineVpn", "Core-only restart failed", error)
-                VpnController.setCoreRunning(false)
-                VpnController.setTunnelActive(false)
-                VpnController.setPhase("error", "核心重启失败：${error.message ?: "未知错误"}")
-                repository.setVpnShouldRun(false)
-                stopVpn()
-            } finally {
-                isStarting = false
-            }
-        }
-    }
-
-    private suspend fun configureCoreRuntime() {
-        core.setWorkingDirectory(filesDir.absolutePath)
-        val warpPackages = repository.getWarpRoutingPackages()
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q && warpPackages.isNotEmpty()) {
-            Log.w("LumineVpn", "Per-app WARP routing needs Android 10+; selected apps stay on the normal Lumine route")
-        }
-        core.setWarpRoutingEnabled(
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && warpPackages.isNotEmpty()
-        )
-        core.setAppRouteResolver(object : AppRouteResolver {
-            override fun appRoute(
-                protocol: Int,
-                localAddress: String,
-                localPort: Int,
-                remoteAddress: String,
-                remotePort: Int
-            ): Int {
-                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || warpPackages.isEmpty()) return 0
-                return try {
-                    val uid = getSystemService(ConnectivityManager::class.java).getConnectionOwnerUid(
-                        protocol,
-                        InetSocketAddress(InetAddress.getByName(localAddress), localPort),
-                        InetSocketAddress(InetAddress.getByName(remoteAddress), remotePort)
-                    )
-                    if (uid < 0) -1
-                    else {
-                        val ownerPackages = packageManager.getPackagesForUid(uid) ?: return -1
-                        if (ownerPackages.any { it in warpPackages }) 1 else 0
-                    }
-                } catch (e: Exception) {
-                    Log.d("LumineVpn", "Cannot resolve app owner for TUN flow: ${e.message}")
-                    -1
-                }
-            }
-        })
-    }
-
     private fun startVpn() {
         synchronized(transitionLock) {
             if (isStarting || isStopping || coreStarted || vpnInterface != null || coreTunFd != null) {
@@ -263,17 +144,14 @@ class LumineVpnService : VpnService() {
                 return
             }
             isStarting = true
-            VpnController.setActiveConfig(configName)
             pendingStopRequested = false
             coreStopIssued = false
         }
 
         try {
-            RuntimeLogStore.clearLogs()
-            logCursor = 0L
-            VpnController.setCoreRunning(false)
-            VpnController.setTunnelActive(false)
-            VpnController.setPhase("starting", "正在建立 VPN")
+            VpnRuntimeState.clearLogs()
+            VpnRuntimeState.setActive(false)
+            VpnRuntimeState.setStatus("starting", "正在建立 VPN")
             startForeground(NOTIFICATION_ID, buildNotification("正在启动代理"))
 
             val builder = Builder()
@@ -295,46 +173,86 @@ class LumineVpnService : VpnService() {
                 val pfd = established
                 val fd = pfd.fd
                 Log.i("LumineVpn", "Established TUN FD: $fd")
-                VpnController.setPhase("starting", "VPN 已建立，正在启动核心")
+                VpnRuntimeState.setStatus("starting", "VPN 已建立，正在启动核心")
 
                 serviceScope.launch {
                     try {
                         ensureConfigFile(configName)
                         if (consumePendingStopRequest()) {
                             closePendingTunFd()
-                            VpnController.setTunnelActive(false)
-                            VpnController.setPhase("idle", "点此启动服务")
+                            VpnRuntimeState.setActive(false)
+                            VpnRuntimeState.setStatus("idle", "点此启动服务")
                             return@launch
                         }
 
-                        configureCoreRuntime()
+                        Mobile.setWorkingDir(filesDir.absolutePath)
+                        val warpPackages = repository.getWarpRoutingPackages()
+                        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q && warpPackages.isNotEmpty()) {
+                            Log.w("LumineVpn", "Per-app WARP routing needs Android 10+; selected apps stay on the normal Lumine route")
+                        }
+                        Mobile.setWarpRoutingEnabled(
+                            Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && warpPackages.isNotEmpty()
+                        )
+                        Mobile.setAppRouteResolver(object : AppRouteResolver {
+                            override fun appRoute(
+                                protocol: Int,
+                                localAddress: String,
+                                localPort: Int,
+                                remoteAddress: String,
+                                remotePort: Int
+                            ): Int {
+                                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || warpPackages.isEmpty()) return 0
+                                fun lookupOwnerRoute(): Int {
+                                    return try {
+                                        val uid = getSystemService(ConnectivityManager::class.java).getConnectionOwnerUid(
+                                            protocol,
+                                            InetSocketAddress(InetAddress.getByName(localAddress), localPort),
+                                            InetSocketAddress(InetAddress.getByName(remoteAddress), remotePort)
+                                        )
+                                        if (uid < 0) -1
+                                        else {
+                                            val ownerPackages = packageManager.getPackagesForUid(uid) ?: return -1
+                                            if (ownerPackages.any { it in warpPackages }) 1 else 0
+                                        }
+                                    } catch (e: Exception) {
+                                        Log.d("LumineVpn", "Cannot resolve app owner for TUN flow: ${e.message}")
+                                        -1
+                                    }
+                                }
+                                val first = lookupOwnerRoute()
+                                if (first != -1) return first
+                                // Socket-owner lookups race socket registration in
+                                // the kernel; one brief retry recovers most
+                                // transient failures before giving up.
+                                runCatching { Thread.sleep(150) }
+                                return lookupOwnerRoute()
+                            }
+                        })
                         synchronized(transitionLock) {
                             if (pendingStopRequested) {
                                 closePendingTunFd()
-                                VpnController.setTunnelActive(false)
-                                VpnController.setPhase("idle", "点此启动服务")
+                                VpnRuntimeState.setActive(false)
+                                VpnRuntimeState.setStatus("idle", "点此启动服务")
                                 return@launch
                             }
                             coreOwnsTunFd = true
                         }
-                        val error = core.start(fd, configName)
+                        val error = Mobile.startLumine(fd.toLong(), configName)
                         closePendingTunFd()
                         if (error.isNotEmpty()) {
                             coreOwnsTunFd = false
-                            VpnController.setCoreRunning(false)
                             Log.e("LumineVpn", "Go core failed: $error")
                             updateNotification("启动失败: $error")
-                            VpnController.setTunnelActive(false)
-                            VpnController.setPhase("error", "启动失败: $error")
+                            VpnRuntimeState.setActive(false)
+                            VpnRuntimeState.setStatus("error", "启动失败: $error")
                             repository.setVpnShouldRun(false)
                             stopVpn()
                         } else {
                             coreStarted = true
-                            VpnController.setCoreRunning(true)
                             Log.i("LumineVpn", "Lumine started successfully")
                             FdDiag.dump(filesDir, "start", "original_fd=$fd engine=dup-close")
-                            VpnController.setTunnelActive(true)
-                            VpnController.setPhase("running", "代理运行中")
+                            VpnRuntimeState.setActive(true)
+                            VpnRuntimeState.setStatus("running", "代理运行中")
                             updateNotification("代理运行中")
                             startLogPump()
                             startWatchdog()
@@ -345,9 +263,8 @@ class LumineVpnService : VpnService() {
                     } catch (e: Exception) {
                         closePendingTunFd()
                         Log.e("LumineVpn", "Failed to initialize Go core", e)
-                        VpnController.setCoreRunning(false)
-                        VpnController.setTunnelActive(false)
-                        VpnController.setPhase("error", "核心初始化失败")
+                        VpnRuntimeState.setActive(false)
+                        VpnRuntimeState.setStatus("error", "核心初始化失败")
                         repository.setVpnShouldRun(false)
                         stopVpn()
                     } finally {
@@ -356,8 +273,8 @@ class LumineVpnService : VpnService() {
                 }
             } else {
                 isStarting = false
-                VpnController.setTunnelActive(false)
-                VpnController.setPhase("error", "VPN 建立失败")
+                VpnRuntimeState.setActive(false)
+                VpnRuntimeState.setStatus("error", "VPN 建立失败")
                 repository.setVpnShouldRun(false)
                 serviceScope.launch {
                     stopServiceShell()
@@ -366,8 +283,8 @@ class LumineVpnService : VpnService() {
         } catch (e: Exception) {
             Log.e("LumineVpn", "Failed to start VPN", e)
             isStarting = false
-            VpnController.setTunnelActive(false)
-            VpnController.setPhase("error", "启动 VPN 失败")
+            VpnRuntimeState.setActive(false)
+            VpnRuntimeState.setStatus("error", "启动 VPN 失败")
             repository.setVpnShouldRun(false)
             serviceScope.launch {
                 stopServiceShell()
@@ -403,7 +320,7 @@ class LumineVpnService : VpnService() {
                 performCoreShutdownIfNeeded()
                 FdDiag.dump(filesDir, "stop", "engine stopped")
                 pendingStopRequested = false
-                VpnController.setTunnelActive(false)
+                VpnRuntimeState.setActive(false)
 
                 val tun = synchronized(transitionLock) {
                     val t = vpnInterface
@@ -413,7 +330,6 @@ class LumineVpnService : VpnService() {
                 runCatching { tun?.close() }
 
                 withContext(Dispatchers.Main) {
-                    if (pendingReload) return@withContext
                     runCatching {
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                             stopForeground(STOP_FOREGROUND_REMOVE)
@@ -423,17 +339,18 @@ class LumineVpnService : VpnService() {
                         }
                     }
                     stopSelf()
-                    if (VpnController.state.value.phase != "error") {
-                        VpnController.setPhase("idle", "点此启动服务")
+                    if (VpnRuntimeState.status.value.phase != "error") {
+                        VpnRuntimeState.setStatus("idle", "点此启动服务")
                     }
                 }
+            } catch (e: Exception) {
+                // Shutdown must never crash the process: an uncaught
+                // exception in this supervisor-scope child would reach the
+                // default uncaught-exception handler and kill the app.
+                Log.e("LumineVpn", "Stop failed", e)
             } finally {
                 isStarting = false
                 isStopping = false
-            }
-            if (pendingReload) {
-                pendingReload = false
-                withContext(Dispatchers.Main) { startVpn() }
             }
         }
     }
@@ -455,13 +372,13 @@ class LumineVpnService : VpnService() {
         serviceScope.cancel()
         transitionExecutor.shutdown()
         pendingStopRequested = false
-        VpnController.setTunnelActive(false)
+        VpnRuntimeState.setActive(false)
         runCatching { vpnInterface?.close() }
         vpnInterface = null
         isStarting = false
         isStopping = false
-        if (VpnController.state.value.phase != "error") {
-            VpnController.setPhase("idle", "点此启动服务")
+        if (VpnRuntimeState.status.value.phase != "error") {
+            VpnRuntimeState.setStatus("idle", "点此启动服务")
         }
         super.onDestroy()
     }
@@ -496,7 +413,13 @@ class LumineVpnService : VpnService() {
                     runCatching { builder.addDisallowedApplication(pkg) }
                 }
             }
-            AppRoutingMode.ALL -> builder.addDisallowedApplication(packageName)
+            AppRoutingMode.ALL -> {
+                // `packages` is the direct-exit list in this mode so the
+                // per-app tri-state UI has one storage model for all modes.
+                (packages + packageName).forEach { pkg ->
+                    runCatching { builder.addDisallowedApplication(pkg) }
+                }
+            }
         }
     }
 
@@ -556,7 +479,7 @@ class LumineVpnService : VpnService() {
                     continue
                 }
 
-                val coreRunning = runCatching { core.isRunning() }.getOrDefault(false)
+                val coreRunning = runCatching { Mobile.isRunning() }.getOrDefault(false)
                 if (coreRunning) {
                     continue
                 }
@@ -571,8 +494,8 @@ class LumineVpnService : VpnService() {
                 lastWatchdogRecoveryAt = now
 
                 Log.w("LumineVpn", "Watchdog detected core/service desync, restarting VPN")
-                VpnController.setTunnelActive(false)
-                VpnController.setPhase("starting", "检测到核心退出，正在恢复")
+                VpnRuntimeState.setActive(false)
+                VpnRuntimeState.setStatus("starting", "检测到核心退出，正在恢复")
                 recoverVpnFromWatchdog()
             }
         }
@@ -584,21 +507,16 @@ class LumineVpnService : VpnService() {
     }
 
     private fun publishPendingLogs() {
-        val batch = runCatching { JSONObject(core.logsSinceBlocking(logCursor)) }.getOrNull() ?: return
-        val entries = batch.optJSONArray("entries") ?: return
-        val lines = ArrayList<String>(entries.length() + 1)
-        val dropped = batch.optLong("dropped", 0L)
-        if (dropped > 0L) lines += "[WARN] $dropped core log entries were overwritten before collection"
-        var latest = logCursor
-        for (index in 0 until entries.length()) {
-            val item = entries.optJSONObject(index) ?: continue
-            val sequence = item.optLong("sequence", latest)
-            val line = item.optString("line").trimEnd()
-            if (line.isNotBlank()) lines += line
-            if (sequence > latest) latest = sequence
+        val newLogs = Mobile.getLogs()
+        if (newLogs.isBlank()) {
+            return
         }
-        logCursor = maxOf(latest, batch.optLong("cursor", latest))
-        RuntimeLogStore.appendLogs(lines)
+        val lines = newLogs
+            .lineSequence()
+            .map { it.trimEnd() }
+            .filter { it.isNotBlank() }
+            .toList()
+        VpnRuntimeState.appendLogs(lines)
     }
 
     private fun consumePendingStopRequest(): Boolean {
@@ -687,8 +605,8 @@ class LumineVpnService : VpnService() {
         Log.w("LumineVpn", "Watchdog recovery giving up: $reason")
         suppressAutoRestart = true
         repository.setVpnShouldRun(false)
-        VpnController.setTunnelActive(false)
-        VpnController.setPhase("error", reason)
+        VpnRuntimeState.setActive(false)
+        VpnRuntimeState.setStatus("error", reason)
         stopServiceShell()
     }
 
@@ -703,21 +621,20 @@ class LumineVpnService : VpnService() {
 
         if (shouldStopCore) {
             FdDiag.dump(filesDir, "core_stop_before", "coreStarted=$coreStarted coreOwnsTunFd=$coreOwnsTunFd")
-            runCatching { core.stopBlocking() }
+            runCatching { Mobile.stopLumine() }
             FdDiag.dump(filesDir, "core_stop_after", "Go stop returned")
         } else {
             closePendingTunFd()
         }
 
-        publishPendingLogs()
+        runCatching { publishPendingLogs() }
         coreStarted = false
-        VpnController.setCoreRunning(false)
         coreOwnsTunFd = false
         coreTunFd = null
     }
 
     private suspend fun stopServiceShell() {
-        VpnController.setTunnelActive(false)
+        VpnRuntimeState.setActive(false)
         withContext(Dispatchers.Main) {
             runCatching {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
@@ -728,8 +645,8 @@ class LumineVpnService : VpnService() {
                 }
             }
             stopSelf()
-            if (VpnController.state.value.phase != "error") {
-                VpnController.setPhase("idle", "点此启动服务")
+            if (VpnRuntimeState.status.value.phase != "error") {
+                VpnRuntimeState.setStatus("idle", "点此启动服务")
             }
         }
     }
@@ -773,9 +690,6 @@ class LumineVpnService : VpnService() {
 
     companion object {
         const val ACTION_STOP = "STOP"
-        const val ACTION_RELOAD = "RELOAD"
-        const val ACTION_RESTART_CORE = "RESTART_CORE"
-        const val ACTION_SET_ACTIVE_CONFIG = "SET_ACTIVE_CONFIG"
         const val EXTRA_CONFIG_NAME = "CONFIG_NAME"
         const val EXTRA_REQUEST_VPN_PERMISSION = "REQUEST_VPN_PERMISSION"
         private const val NOTIFICATION_CHANNEL_ID = "lumine_vpn"

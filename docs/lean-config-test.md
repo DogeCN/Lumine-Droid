@@ -50,7 +50,7 @@
   对照默认 101 个存储组 / 777 个展开匹配模式；
 - **与默认配置逐字节一致**的字段：`dns`、`ttl_probing`、`default_policy`、
   `log_level`、`socks5_address`、`http_address`
-  —— 保证 DNS 与分流回退行为不变，唯一变量是规则；
+  —— 保证 DNS、分流回退、UDP 443 拦截行为不变，唯一变量是规则；
 - 所有字段均为现有模型已知字段（Moshi `failOnUnknown` 可导入，Go `CheckConfig` 可通过），
   已由测试 `TestDocsLeanConfigStaysMinimal` 守护；
 - **注意**：内置 GFW 分域列表在 Go 核心里，与配置无关，两套配置下完全相同。
@@ -94,18 +94,20 @@
   拒绝（拦截页/连接失败），改经 `2001:67c:2960:6464::/96` 网关出口后被接受。
   日志证据：`Plan target: domain=arena.ai target=[2001:67c:2960:6464::6812:530f]:443`
   与 `NAT64: <v4> -> <v6>` 行；
-- 因此 `nat64_prefix` 是 arena 规则的**必要配置**：`dee0101` 的移除属误判，
-  **已撤回**（`config_default.json` 与 `docs/config_lean.json` 恢复原样，
-  资产净变更归零）；`cdn.rpnet.cc` 优选重定向（只换 CF 边缘、不改源 IP）保留。
+- 因此 arena 规则必须开启 NAT64：`dee0101` 的移除属误判，**已撤回**。
+  现写法为规则级 `nat64: true` 勾选 + 全局 `nat64_nodes` 节点池（规则里不再写
+  前缀）；`cdn.rpnet.cc` 优选重定向（只换 CF 边缘、不改源 IP）保留。
 
-### Go 回归测试（config_lean_arena_test.go，随 CI 执行）
+### Go 回归测试（config_lean_test.go、config_default_seed_test.go，随 CI 执行）
 
-- `TestConfigDefaultArenaAiRulesKeepNAT64Bypass`：两条 arena 规则必须携带
-  `nat64_prefix: 2001:67c:2960:6464::` 且 `mode: tls-rf`；
-- `TestPlanRequestArenaAiRidesNAT64Egress`：行为测试钉住完整路由决策
-  （CF 段优选重定向在前、NAT64 合成在后，目标为合成 IPv6）；
-- `TestDocsLeanConfigStaysMinimal`：精简配置可解析、规则集极小、arena 规则
-  与默认配置一致。
+- `TestConfigDefaultSeedInvariants`：种子配置通用不变量（`default_policy` 不强制
+  NAT64、每条 `nat64: true` 规则经匹配器可达且合并后保持勾选、host 钉死规则
+  解析正确、`nat64_nodes` 恰为三个默认前缀）；
+- `TestPlanRequestNat64RidesPoolEgress`：合成域名的行为测试钉住完整路由决策
+  （CF 段优选重定向在前、经节点池 NAT64 合成在后，目标为合成 IPv6）；
+- `TestDocsLeanConfigStaysMinimal`：精简配置可解析、规则集极小、节点池为默认
+  三节点、NAT64 勾选有池可走；
+- `TestDomainMatcherPrecedenceSynthetic`：匹配器优先级（精确 > 通配、深通配优先）。
 
 ### 日志判读（保留）
 

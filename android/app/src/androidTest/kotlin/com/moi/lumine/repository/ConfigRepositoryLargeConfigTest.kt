@@ -100,18 +100,17 @@ class ConfigRepositoryLargeConfigTest {
     }
 
 
-    @Test fun unknownFieldsArePreservedWhenKnownConfigIsSaved() = runBlocking {
+    @Test fun unknownFieldsAreNotSilentlyOverwritten() = runBlocking {
         val file = File(context.filesDir, "$name.json")
-        file.writeText("""{"domain_policies":{"host.example":{"future_option":true}}}""")
-        val loaded = requireNotNull(repository.loadConfig(name))
-        repository.saveConfig(name, loaded)
-        val saved = org.json.JSONObject(file.readText())
-        assertEquals(
-            true,
-            saved.getJSONObject("domain_policies")
-                .getJSONObject("host.example")
-                .getBoolean("future_option")
-        )
+        val original = """{"domain_policies":{"host.example":{"future_option":true}}}"""
+        file.writeText(original)
+        assertNull(repository.loadConfig(name))
+        try {
+            repository.saveConfig(name, LumineConfig())
+            org.junit.Assert.fail("unknown fields must prevent overwrite")
+        } catch (expected: Exception) {
+            assertEquals(original, file.readText())
+        }
     }
 
 }

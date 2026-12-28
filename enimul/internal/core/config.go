@@ -13,6 +13,14 @@ import (
 	"github.com/cespare/xxhash/v2"
 )
 
+// NAT64Node is one exit prefix in the global NAT64 node pool. Rules that
+// opt into NAT64 (Policy.NAT64) dial through the pool in order and fail
+// over to the next node when a dial fails.
+type NAT64Node struct {
+	Name   string `json:"name"`
+	Prefix string `json:"prefix"`
+}
+
 type Config struct {
 	LogLevel         log.Level          `json:"log_level"`
 	LogOutput        string             `json:"log_output"`
@@ -33,17 +41,20 @@ type Config struct {
 	DefaultPolicy    Policy             `json:"default_policy"`
 	DomainPolicies   map[string]Policy  `json:"domain_policies"`
 	IpPolicies       map[string]Policy  `json:"ip_policies"`
+	NAT64Nodes       []NAT64Node        `json:"nat64_nodes,omitempty"`
 }
 
 func LoadConfig(filePath string) (string, string, error) {
-	raw, err := os.ReadFile(filePath)
+	file, err := os.Open(filePath)
 	if err != nil {
 		return "", "", err
 	}
 	var conf Config
-	if err = json.Unmarshal(raw, &conf); err != nil {
+	if err = json.NewDecoder(file).Decode(&conf); err != nil {
+		file.Close()
 		return "", "", err
 	}
+	file.Close()
 
 	if err := setLogOutput(conf.LogOutput); err != nil {
 		return "", "", err
@@ -62,6 +73,8 @@ func LoadConfig(filePath string) (string, string, error) {
 	}
 
 	defaultPolicy = conf.DefaultPolicy
+	setNAT64Nodes(conf.NAT64Nodes)
+	setNAT64FailoverEnabled(conf.DNSConfig.NAT64Enabled)
 
 	hostsMatcher = addrtrie.NewDomainMatcher[string]()
 	for patterns, host := range conf.Hosts {
@@ -148,9 +161,6 @@ func LoadConfig(filePath string) (string, string, error) {
 		return "", "", err
 	}
 
-	hotConfigMu.Lock()
-	loadedConfig = append(loadedConfig[:0], raw...)
-	hotConfigMu.Unlock()
 	return conf.Socks5Addr, conf.HttpAddr, nil
 }
 
