@@ -6,8 +6,9 @@ import (
 	"path/filepath"
 	"runtime/debug"
 	"sync"
-	"syscall"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 var (
@@ -133,7 +134,7 @@ func redirectRuntimeStderr() {
 			return
 		}
 		defer func() { _ = f.Close() }()
-		if err := syscall.Dup2(int(f.Fd()), 2); err != nil {
+		if err := unix.Dup2(int(f.Fd()), 2); err != nil {
 			return
 		}
 		mainLogger.Info("go runtime stderr redirected to crash_goruntime.log")
