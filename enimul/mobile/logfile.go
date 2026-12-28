@@ -5,13 +5,29 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"time"
 )
 
 var (
-	logFileMu sync.Mutex
-	logFile   *os.File
-	logToFile = true
+	logFileMu      sync.Mutex
+	logFile        *os.File
+	logToFile      = true
+	lastLogWriteOK time.Time
+	lastLogErrAt   time.Time
 )
+
+// reportLogFileErrorLocked surfaces file-logging failures in the
+// in-memory UI log stream (throttled to one line per minute) so a
+// dead file writer is diagnosable from the next export instead of
+// silently freezing the persisted log. Caller must hold logFileMu.
+func reportLogFileErrorLocked(err error) {
+	now := time.Now()
+	if now.Sub(lastLogErrAt) < time.Minute {
+		return
+	}
+	lastLogErrAt = now
+	pushLog(fmt.Sprintf("session log file error (retrying): %v\n", err))
+}
 
 func setLogFilesEnabled(enabled bool) {
 	logFileMu.Lock()
@@ -59,19 +75,30 @@ func writeSessionLog(b []byte) {
 	if !logToFile || len(b) == 0 {
 		return
 	}
+	// Heal a stale handle (replaced/unlinked file, wedged fd): if the
+	// last successful write is old, reopen from scratch. Append mode
+	// makes a healthy reopen harmless.
+	if logFile != nil && !lastLogWriteOK.IsZero() && time.Since(lastLogWriteOK) > 30*time.Second {
+		closeLogFileLocked()
+	}
 	if logFile == nil {
 		dir, err := ensureLogDirLocked()
 		if err != nil {
+			reportLogFileErrorLocked(err)
 			return
 		}
 		if err := openLogFileLocked(dir); err != nil {
+			reportLogFileErrorLocked(err)
 			return
 		}
 	}
 	if _, err := logFile.Write(b); err != nil {
 		_ = logFile.Close()
 		logFile = nil
+		reportLogFileErrorLocked(err)
+		return
 	}
+	lastLogWriteOK = time.Now()
 }
 
 func closeSessionLog() {

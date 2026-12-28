@@ -157,6 +157,7 @@ func StartLumine(fd int, configName string) (ret string) {
 	// LoadConfig sets its configured output (normally stdout), so install the
 	// persistent mobile log writer after it has completed.
 	lumine.SetLogWriter(&LogWriter{})
+	setLogFilesEnabled(true)
 	mainLogger.Info("Lumine mobile starting...")
 
 	engine.SetCustomProxy(&LumineProxy{})
@@ -273,6 +274,13 @@ func ReloadLumine(configName string) (ret string) {
 	if err := lumine.ResetRuntimeState(); err != nil {
 		return fmt.Sprintf("reload config reset error: %v", err)
 	}
+	// LoadConfig just reset the core log writer to the config's output
+	// (stdout by default) — reinstall the mobile session writer or
+	// every hot reload silently freezes the persisted log file for
+	// the rest of the session (observed 05:02: the file froze at a
+	// mid-session save while traffic kept flowing).
+	lumine.SetLogWriter(&LogWriter{})
+	setLogFilesEnabled(true)
 	mainLogger.Info("config reloaded: ", configName)
 	return ""
 }
