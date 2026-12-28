@@ -108,8 +108,15 @@ func appRoute(protocol int32, srcIP netip.Addr, srcPort uint16, dstIP netip.Addr
 func startWarpRoute(dataDir string) {
 	warpRouteMu.RLock()
 	enabled := warpRouteEnabled
+	existing := warpRoute
 	warpRouteMu.RUnlock()
 	if !enabled {
+		return
+	}
+	if existing != nil {
+		// A tunnel is already up (e.g. mid-session ensure after a
+		// selection change while running): keep it instead of
+		// churning a fresh client on every settings tweak.
 		return
 	}
 

@@ -22,6 +22,12 @@ var (
 	mu           sync.Mutex
 	isRunning    bool
 
+	// pendingEngineStop signals completion of the most recent bounded
+	// engine stop (StopLumine caps its wait). StartLumine waits for it
+	// before touching the engine again, so rapid stop->start toggling
+	// cannot race engine teardown.
+	pendingEngineStop chan struct{}
+
 	// Log management
 	logMu      sync.Mutex
 	logEntries []string
@@ -100,15 +106,34 @@ func isSafeConfigName(name string) bool {
 	return true
 }
 
-func StartLumine(fd int, configName string) string {
+func StartLumine(fd int, configName string) (ret string) {
 	mu.Lock()
 	defer mu.Unlock()
+	defer func() {
+		if r := recover(); r != nil {
+			ret = fmt.Sprintf("start panic recovered: %v", r)
+			mainLogger.Error("StartLumine panic recovered: ", r)
+		}
+	}()
 
 	if getWorkingDir() == "" {
 		return "working directory not set"
 	}
 	if isRunning {
 		return ""
+	}
+
+	// A previous bounded stop may still be draining the engine in its
+	// goroutine (StopLumine caps its wait at 5s). Starting the engine
+	// concurrently races that teardown and can abort the process —
+	// wait for it (bounded) before touching the engine again.
+	if pendingEngineStop != nil {
+		select {
+		case <-pendingEngineStop:
+		case <-time.After(10 * time.Second):
+			mainLogger.Error("previous engine stop still pending after 10s; starting anyway")
+		}
+		pendingEngineStop = nil
 	}
 
 	// E10: validate configName to prevent path traversal — only [A-Za-z0-9_-] allowed
@@ -192,6 +217,7 @@ func StopLumine() {
 	// next start proceeds — rare, and far better than a dead stop.
 	stopWarpRoute()
 	engineStopped := make(chan struct{})
+	pendingEngineStop = engineStopped
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {
@@ -223,9 +249,15 @@ func StopLumine() {
 // validate the config first (see CheckConfig / repository save paths);
 // if the load fails midway the in-core state may be partially applied,
 // so surface the error and fall back to a full restart.
-func ReloadLumine(configName string) string {
+func ReloadLumine(configName string) (ret string) {
 	mu.Lock()
 	defer mu.Unlock()
+	defer func() {
+		if r := recover(); r != nil {
+			ret = fmt.Sprintf("reload panic recovered: %v", r)
+			mainLogger.Error("ReloadLumine panic recovered: ", r)
+		}
+	}()
 
 	if !isRunning {
 		return ""
@@ -301,7 +333,13 @@ func TestDNSUpstreamViaWarp(upstreamType, addr, bootstrapIP string) string {
 	})
 }
 
-func probeDNSUpstreamJSON(upstream lumine.DNSUpstream) string {
+func probeDNSUpstreamJSON(upstream lumine.DNSUpstream) (ret string) {
+	defer func() {
+		if r := recover(); r != nil {
+			ret = `{"ok":false,"error":"probe panic recovered"}`
+			mainLogger.Error("DNS probe panic recovered: ", r)
+		}
+	}()
 	result := struct {
 		OK       bool     `json:"ok"`
 		RTTMS    int64    `json:"rtt_ms"`

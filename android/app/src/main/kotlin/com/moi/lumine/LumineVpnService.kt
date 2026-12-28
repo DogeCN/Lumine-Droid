@@ -37,12 +37,21 @@ class LumineVpnService : VpnService() {
     // allowed/disallowed lists still require a restart — Android freezes
     // them at establish().)
     private val warpRoutingListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-        if (key == repository.warpRoutingPackagesKey() && Mobile.isRunning()) {
-            val pkgs = repository.getWarpRoutingPackages()
-            val enabled = pkgs.isNotEmpty()
-            Mobile.setWarpRoutingEnabled(enabled)
-            if (enabled) Mobile.ensureWarpRoute() else Mobile.stopWarpRoute()
-            Log.i("LumineVpn", "WARP app selection changed mid-session: ${pkgs.size} app(s)")
+        if (key == repository.warpRoutingPackagesKey()) {
+            // SharedPreferences fires listeners synchronously on the
+            // caller's thread — the UI thread when apply() comes from
+            // a screen — and tunnel start/stop does network IO.
+            // Dispatch to the transition executor so selection changes
+            // never freeze the UI.
+            transitionExecutor.execute {
+                if (Mobile.isRunning()) {
+                    val pkgs = repository.getWarpRoutingPackages()
+                    val enabled = pkgs.isNotEmpty()
+                    Mobile.setWarpRoutingEnabled(enabled)
+                    if (enabled) Mobile.ensureWarpRoute() else Mobile.stopWarpRoute()
+                    Log.i("LumineVpn", "WARP app selection changed mid-session: ${pkgs.size} app(s)")
+                }
+            }
         }
     }
 
