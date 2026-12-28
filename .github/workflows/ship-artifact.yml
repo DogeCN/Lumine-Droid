@@ -85,14 +85,11 @@ jobs:
           notes="$(cat <<EOF
           设备测试包 · 满优化 release（R8 + 资源收缩）· 源 CI run ${SHIP_RUN} · 提交 ${GITHUB_SHA}
 
-          **相对 arena-test-65-1 的增量**：
-          - 点停止闪退继续根治（65-1 的 WARP goroutine 只是次要隐患；新证据：进程在引擎停干净后仍死、无任何栈痕迹，fd 快照 pid 为证，属上游同病——嫌疑是库里 packet pump/会话 goroutine 在拆除竞态中 panic）：
-            - tun2socks fork 的收发 pump goroutine 加 recover，栈打 stderr；
-            - 我们侧 TCP/UDP 入口、UDP 写路径、队列读 pump 加 recover 并把栈落进 lumine.log；
-            - Go 运行时 stderr 重定向到 `crash_goruntime.log`（诊断包收集 crash_*），runtime fatal 下次必留完整栈；
-            - 服务停止每一步在 lumine.log 落 `[stop-trace]` 标记，死亡点定位到具体步骤。
+          **相对 arena-test-66-1 的增量**：
+          - 点停止闪退根因修复（66-1 导出实锤：`fdsan: double-close of file descriptor 132 detected` 后进程 abort）：fork 的 fdbased 设备在停止时对 TUN fd 号做裸 close，绕过 Android fdsan 的簿记；fd 号被后续分配复用后 fdsan 误判 double-close 直接 abort（非 panic，recover 拦不住；上游同病）。现 TUN fd 改由 Java 侧 `Os.dup` 创建、独占并关闭一次，Go 与 fork 不再关闭该 fd 号，engine stop 关完置 nil 防重复停止。
+          - UDP/443 阻断默认开启（种子配置改 true）。已有安装的配置不会被种子覆盖，请在全局设置里手动打开一次「阻断 UDP/443」开关（切换即热重载生效）。
 
-          **这一版重点验证**：①反复点停止是否还消失；若还消失，把新导出的日志发我（看 crash_goruntime.log 的栈或 lumine.log 尾部的 stop-trace 停在哪一步）。②UDP/443 阻断实验不变：开阻断、强停 Firefox 重开、连刷 arena.ai 五次反馈是否还 Block。
+          **这一版重点验证**：①反复点停止是否还再消失（预期根除）；②UDP/443 阻断开启并强停 Firefox 后连刷 arena.ai 五次，是否还 Block。
 
           **安装注意**：本包为 release 构建，签名与历史 debug 测试包不同——若提示签名不一致，请先卸载旧包再装（应用数据会被清除）。日志保持 DEBUG 全量，测试反馈请附完整日志。
           EOF

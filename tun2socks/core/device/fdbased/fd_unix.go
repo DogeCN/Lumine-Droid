@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"strconv"
 
-	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/tcpip/stack"
 
 	"github.com/xjasonlyu/tun2socks/v2/core/device"
@@ -42,7 +41,14 @@ func (f *FD) Name() string {
 
 func (f *FD) Close() {
 	defer f.LinkEndpoint.Close()
-	_ = unix.Close(f.fd)
+	// Deliberately do not close f.fd here. The fd is a
+	// bionic-tracked dup owned by the host app, which closes it
+	// exactly once after engine stop. A raw close here bypasses
+	// Android fdsan bookkeeping: when the number is later reused
+	// by a tracked allocation, fdsan aborts the process with a
+	// spurious double-close (observed as silent death on VPN
+	// stop). Standalone CLI use leaks the fd until exit, which
+	// is harmless there.
 }
 
 var _ device.Device = (*FD)(nil)

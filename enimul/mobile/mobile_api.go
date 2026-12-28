@@ -164,25 +164,23 @@ func StartLumine(fd int, configName string) (ret string) {
 
 	engine.SetCustomProxy(&LumineProxy{})
 
-	// The engine's fdbased device takes the raw fd and closes it with a raw
-	// close(2), which bypasses Android's fdsan ownership bookkeeping. Passing
-	// the VpnService fd directly would leave a stale ownership tag that trips
-	// fdsan later when the fd number is reused. Duplicate the fd first so the
-	// engine owns an untagged copy; the original is closed by the Java side.
-	tunFd, err := dupFd(fd)
-	if err != nil {
-		return fmt.Sprintf("dup tun fd error: %v", err)
-	}
-	mainLogger.Info(fmt.Sprintf("tun fd provenance: original=%d engine_dup=%d (untagged, closed by engine on stop)", fd, tunFd))
+	// The passed fd is a bionic-tracked dup (Os.dup of the
+	// VpnService PFD) owned by the Java side, which closes it
+	// exactly once after StopLumine. Go must never close this fd
+	// number: raw Go closes bypass fdsan bookkeeping, and when
+	// the number is later reused by a tracked allocation fdsan
+	// aborts the process with a spurious double-close (the
+	// silent death on Stop captured in 66-1 exports). The fork's
+	// FD.Close is a no-op for the fd for the same reason.
+	mainLogger.Info(fmt.Sprintf("tun fd provenance: engine_fd=%d (Java-owned dup, closed by Java side once)", fd))
 
 	engine.Insert(&engine.Key{
-		Device:   fmt.Sprintf("fd://%d", tunFd),
+		Device:   fmt.Sprintf("fd://%d", fd),
 		LogLevel: "debug",
 		MTU:      1500,
 	})
 	if err = engine.StartErr(); err != nil {
 		engine.ClearCustomProxy()
-		_ = closeFd(tunFd)
 		return fmt.Sprintf("engine start error: %v", err)
 	}
 	isRunning = true
