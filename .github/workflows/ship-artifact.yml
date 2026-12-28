@@ -86,7 +86,7 @@ jobs:
           设备测试包 · 满优化 release（R8 + 资源收缩）· 源 CI run ${SHIP_RUN} · 提交 ${GITHUB_SHA}
 
           **相对 arena-test-66-1 的增量**：
-          - 点停止闪退根因修复（66-1 导出实锤：`fdsan: double-close of file descriptor 132 detected` 后进程 abort）：fork 的 fdbased 设备在停止时对 TUN fd 号做裸 close，绕过 Android fdsan 的簿记；fd 号被后续分配复用后 fdsan 误判 double-close 直接 abort（非 panic，recover 拦不住；上游同病）。现 TUN fd 改由 Java 侧 `Os.dup` 创建、独占并关闭一次，Go 与 fork 不再关闭该 fd 号，engine stop 关完置 nil 防重复停止。
+          - 点停止闪退根因修复（66-1 导出实锤：`fdsan: double-close of file descriptor 132 detected` 后进程 abort）：fork 的 fdbased 设备在停止时对 TUN fd 号做裸 close，绕过 Android fdsan 的簿记；fd 号被后续分配复用后 fdsan 误判 double-close 直接 abort（非 panic，recover 拦不住；上游同病）。现 TUN fd 由 Java 侧独占拥有并在引擎停止后关闭一次，Go 与 fork 不再关闭该 fd 号，engine stop 关完置 nil 防重复停止。
           - UDP/443 阻断默认开启（种子配置改 true）。已有安装的配置不会被种子覆盖，请在全局设置里手动打开一次「阻断 UDP/443」开关（切换即热重载生效）。
 
           **这一版重点验证**：①反复点停止是否还再消失（预期根除）；②UDP/443 阻断开启并强停 Firefox 后连刷 arena.ai 五次，是否还 Block。

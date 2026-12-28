@@ -10,12 +10,10 @@ import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
-import android.system.Os
 import android.util.Log
 import com.moi.lumine.keepalive.KeepAlive
 import com.moi.lumine.repository.ConfigRepository
 import java.io.File
-import java.io.FileDescriptor
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -62,12 +60,6 @@ class LumineVpnService : VpnService() {
 
     @Volatile private var vpnInterface: ParcelFileDescriptor? = null
     @Volatile private var coreTunFd: Int? = null
-
-    // Bionic-tracked dup of the TUN fd handed to the Go engine.
-    // Owned (and closed exactly once) by this side; Go never
-    // closes the number (raw closes bypass fdsan bookkeeping and
-    // caused spurious double-close aborts on Stop).
-    @Volatile private var coreDupFd: FileDescriptor? = null
     @Volatile private var configName: String = "config" // Default config name
     private val transitionExecutor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "lumine-lifecycle").apply { isDaemon = false }
@@ -274,10 +266,13 @@ class LumineVpnService : VpnService() {
                             }
                             coreOwnsTunFd = true
                         }
-                        val engineFd = Os.dup(pfd.fileDescriptor)
-                        synchronized(transitionLock) { coreDupFd = engineFd }
-                        val error = Mobile.startLumine(engineFd.fd.toLong(), configName)
-                        closePendingTunFd()
+                        val error = Mobile.startLumine(fd.toLong(), configName)
+                        // Keep vpnInterface installed while the engine runs:
+                        // Go never closes the fd number, so this side
+                        // closes the PFD exactly once, in
+                        // performCoreShutdownIfNeeded after the engine
+                        // stops (raw Go closes bypass fdsan bookkeeping
+                        // and caused spurious double-close aborts).
                         if (error.isNotEmpty()) {
                             coreOwnsTunFd = false
                             Log.e("LumineVpn", "Go core failed: $error")
@@ -289,7 +284,7 @@ class LumineVpnService : VpnService() {
                         } else {
                             coreStarted = true
                             Log.i("LumineVpn", "Lumine started successfully")
-                            FdDiag.dump(filesDir, "start", "original_fd=$fd engine_dup=${engineFd.fd}")
+                            FdDiag.dump(filesDir, "start", "original_fd=$fd engine=pfd-direct")
                             VpnRuntimeState.setActive(true)
                             VpnRuntimeState.setStatus("running", "代理运行中")
                             updateNotification("代理运行中")
@@ -570,16 +565,6 @@ class LumineVpnService : VpnService() {
         runCatching { pfd?.close() }
     }
 
-    private fun closeCoreDupFd() {
-        val dup = synchronized(transitionLock) {
-            val pending = coreDupFd
-            coreDupFd = null
-            pending
-        }
-        if (dup != null) {
-            runCatching { Os.close(dup) }
-        }
-    }
 
     private suspend fun recoverVpnFromWatchdog() {
         val attempts = ++watchdogRecoveryAttempts
@@ -664,11 +649,10 @@ class LumineVpnService : VpnService() {
         if (shouldStopCore) {
             FdDiag.dump(filesDir, "core_stop_before", "coreStarted=$coreStarted coreOwnsTunFd=$coreOwnsTunFd")
             runCatching { Mobile.stopLumine() }
-            closeCoreDupFd()
+            closePendingTunFd()
             FdDiag.dump(filesDir, "core_stop_after", "Go stop returned")
         } else {
             closePendingTunFd()
-            closeCoreDupFd()
         }
 
         runCatching { publishPendingLogs() }
@@ -678,7 +662,6 @@ class LumineVpnService : VpnService() {
     }
 
     private suspend fun stopServiceShell() {
-        closeCoreDupFd()
         VpnRuntimeState.setActive(false)
         withContext(Dispatchers.Main) {
             runCatching {
