@@ -5,6 +5,7 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"sync/atomic"
 
 	"github.com/lzpls/enimul/internal/addrtrie"
 	"github.com/lzpls/enimul/internal/dial"
@@ -20,6 +21,15 @@ type NAT64Node struct {
 	Name   string `json:"name"`
 	Prefix string `json:"prefix"`
 }
+
+// globalBlockUDP443 is the top-level UDP/443 drop switch: when on, UDP
+// packets to destination port 443 are silently dropped so apps fall
+// back to TCP (mirrors v2rayNG's default UDP443 block). Refreshed by
+// every LoadConfig, including hot reloads.
+var globalBlockUDP443 atomic.Bool
+
+// ShouldBlockUDP443 reports the global UDP/443 drop switch.
+func ShouldBlockUDP443() bool { return globalBlockUDP443.Load() }
 
 type Config struct {
 	LogLevel         log.Level          `json:"log_level"`
@@ -42,6 +52,7 @@ type Config struct {
 	DomainPolicies   map[string]Policy  `json:"domain_policies"`
 	IpPolicies       map[string]Policy  `json:"ip_policies"`
 	NAT64Nodes       []NAT64Node        `json:"nat64_nodes,omitempty"`
+	BlockUDP443      bool               `json:"block_udp_443,omitempty"`
 }
 
 func LoadConfig(filePath string) (string, string, error) {
@@ -160,6 +171,8 @@ func LoadConfig(filePath string) (string, string, error) {
 	if err = setTTLProbing(conf.TTLProbingConfig); err != nil {
 		return "", "", err
 	}
+
+	globalBlockUDP443.Store(conf.BlockUDP443)
 
 	return conf.Socks5Addr, conf.HttpAddr, nil
 }

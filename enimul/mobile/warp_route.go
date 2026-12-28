@@ -77,6 +77,20 @@ func SetWarpRoutingEnabled(enabled bool) {
 	warpRouteMu.Unlock()
 }
 
+// EnsureWarpRoute (re)starts the WARP tunnel mid-session after the
+// app-routing selection changes while the VPN is running. It is a
+// no-op while routing is disabled (startWarpRoute checks the flag).
+func EnsureWarpRoute() {
+	startWarpRoute(getWorkingDir())
+}
+
+// StopWarpRoute tears the WARP tunnel down mid-session once no WARP
+// apps are selected anymore. In-flight WARP flows break; new flows
+// take the normal route.
+func StopWarpRoute() {
+	stopWarpRoute()
+}
+
 func appRoute(protocol int32, srcIP netip.Addr, srcPort uint16, dstIP netip.Addr, dstPort uint16) int32 {
 	warpRouteMu.RLock()
 	resolver := appRouteResolver
@@ -465,9 +479,11 @@ func openSocksUDP(proxyAddr string) (net.PacketConn, error) {
 }
 
 type socksUDPConn struct {
-	control net.Conn
-	udp     *net.UDPConn
-	relay   netip.AddrPort
+	control   net.Conn
+	udp       *net.UDPConn
+	relay     netip.AddrPort
+	closeOnce sync.Once
+	closeErr  error
 }
 
 func (c *socksUDPConn) WriteTo(payload []byte, target net.Addr) (int, error) {
@@ -512,12 +528,18 @@ func (c *socksUDPConn) ReadFrom(b []byte) (int, net.Addr, error) {
 }
 
 func (c *socksUDPConn) Close() error {
-	udpErr := c.udp.Close()
-	controlErr := c.control.Close()
-	if udpErr != nil {
-		return udpErr
-	}
-	return controlErr
+	// Engine stop can race per-session cleanup; close underlying
+	// sockets exactly once and share the result.
+	c.closeOnce.Do(func() {
+		udpErr := c.udp.Close()
+		controlErr := c.control.Close()
+		if udpErr != nil {
+			c.closeErr = udpErr
+		} else {
+			c.closeErr = controlErr
+		}
+	})
+	return c.closeErr
 }
 func (c *socksUDPConn) LocalAddr() net.Addr                { return c.udp.LocalAddr() }
 func (c *socksUDPConn) SetDeadline(t time.Time) error      { return c.udp.SetDeadline(t) }

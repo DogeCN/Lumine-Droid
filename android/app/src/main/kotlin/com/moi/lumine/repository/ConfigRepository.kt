@@ -1,6 +1,7 @@
 package com.moi.lumine.repository
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.net.Uri
 import android.os.SystemClock
 import android.util.AtomicFile
@@ -277,6 +278,16 @@ class ConfigRepository(private val context: Context) {
 
     fun setWarpRoutingPackages(packages: Set<String>) {
         prefs.edit().putStringSet(KEY_WARP_ROUTING_PACKAGES, packages).apply()
+    }
+
+    fun warpRoutingPackagesKey(): String = KEY_WARP_ROUTING_PACKAGES
+
+    fun registerWarpRoutingListener(listener: SharedPreferences.OnSharedPreferenceChangeListener) {
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+    }
+
+    fun unregisterWarpRoutingListener(listener: SharedPreferences.OnSharedPreferenceChangeListener) {
+        prefs.unregisterOnSharedPreferenceChangeListener(listener)
     }
 
     fun recordCrashRestart(): Boolean {

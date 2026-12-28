@@ -85,15 +85,15 @@ jobs:
           notes="$(cat <<EOF
           设备测试包 · 满优化 release（R8 + 资源收缩）· 源 CI run ${SHIP_RUN} · 提交 ${GITHUB_SHA}
 
-          **内容**（基线 test-52.1 之后的应用层改动合集）：
-          - 嗅探语义统一：种子 sniff_override=policy_exists；TCP 解析失败透传不吞流量；QUIC 按基策略决策；新增 QUIC(SNI) 嗅探。
-          - FakeIP 未命中提级为 Error 日志，便于定位首包丢失。
-          - 按应用分流改单表三态（直连/默认/WARP），WARP 模式名单在 VPN 层真实生效。
-          - 配置热重载：保存/切换配置后自动重载核心，无需重启 VPN。
-          - DNS 节点新增可选经 WARP 出口(via_warp，默认关，QUIC 不支持)；测速走真实路径。种子默认仍为单个 Cloudflare Gateway DoH，未改动。
-          - 删除订阅与进化模式；首页精简；NAT64 池化执行；逐包计划缓存等四现象修复。
+          **相对 arena-test-59-1 的增量**：
+          - 全局加回 UDP/443 阻断（顶层 block_udp_443，种子默认开；与 v2rayNG 默认一致）：UDP 包静默丢弃，应用回落 TCP。分流规则不变。
+          - 分应用 WARP 选择支持会话内生效：改名单即时启停隧道、无需重启 VPN（直连切换与全局名单模式仍需重启，Android 限制）。
+          - 关闭路径硬化：UDP 会话与 SOCKS UDP 的 Close 改为严格幂等（整包防重复关闭崩溃）。
+          - 59-1 内容不变：嗅探统一、FakeIP 提级、单表三态、配置热重载、DNS via_warp、NAT64 池化、订阅整删。
 
-          **安装注意**：本包为 release 构建，签名与历史 debug 测试包不同——若提示签名不一致，请先卸载旧包再装（应用数据会被清除）。日志保持 DEBUG 全量，长期测试反馈请附完整日志。
+          **这一版重点验证**：YouTube 视频能否播放（UDP443 阻断后应走 TCP）；关 VPN 是否仍崩溃（若崩请随日志一起反馈操作顺序与最后几十行）；在 Lumine 里给任意应用选 WARP 后，DNS via_warp 节点测速应不再 not ready。
+
+          **安装注意**：本包为 release 构建，签名与历史 debug 测试包不同——若提示签名不一致，请先卸载旧包再装（应用数据会被清除）。日志保持 DEBUG 全量，测试反馈请附完整日志。
           EOF
           )"
           assets=("$apk")

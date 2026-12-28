@@ -4,6 +4,7 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Intent
+import android.content.SharedPreferences
 import android.net.ConnectivityManager
 import android.net.VpnService
 import android.os.Build
@@ -32,6 +33,20 @@ import mobile.Mobile
 
 class LumineVpnService : VpnService() {
 
+    // Mid-session WARP selection changes: flip the Go-side enabled flag and
+    // start/stop the tunnel without restarting the VPN. (Builder-level
+    // allowed/disallowed lists still require a restart — Android freezes
+    // them at establish().)
+    private val warpRoutingListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key == repository.warpRoutingPackagesKey() && Mobile.isRunning()) {
+            val pkgs = repository.getWarpRoutingPackages()
+            val enabled = pkgs.isNotEmpty()
+            Mobile.setWarpRoutingEnabled(enabled)
+            if (enabled) Mobile.ensureWarpRoute() else Mobile.stopWarpRoute()
+            Log.i("LumineVpn", "WARP app selection changed mid-session: ${pkgs.size} app(s)")
+        }
+    }
+
     @Volatile private var vpnInterface: ParcelFileDescriptor? = null
     @Volatile private var coreTunFd: Int? = null
     @Volatile private var configName: String = "config" // Default config name
@@ -56,6 +71,7 @@ class LumineVpnService : VpnService() {
     override fun onCreate() {
         super.onCreate()
         isServiceRunning = true
+        repository.registerWarpRoutingListener(warpRoutingListener)
         if (repository.recordCrashRestart()) {
             suppressAutoRestart = true
             Log.w("LumineVpn", "Too many rapid restarts, suppressing auto-recovery")
@@ -201,7 +217,9 @@ class LumineVpnService : VpnService() {
                                 remoteAddress: String,
                                 remotePort: Int
                             ): Int {
-                                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || warpPackages.isEmpty()) return 0
+                                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return 0
+                                val liveWarpPackages = repository.getWarpRoutingPackages()
+                                if (liveWarpPackages.isEmpty()) return 0
                                 fun lookupOwnerRoute(): Int {
                                     return try {
                                         val uid = getSystemService(ConnectivityManager::class.java).getConnectionOwnerUid(
@@ -212,7 +230,7 @@ class LumineVpnService : VpnService() {
                                         if (uid < 0) -1
                                         else {
                                             val ownerPackages = packageManager.getPackagesForUid(uid) ?: return -1
-                                            if (ownerPackages.any { it in warpPackages }) 1 else 0
+                                            if (ownerPackages.any { it in liveWarpPackages }) 1 else 0
                                         }
                                     } catch (e: Exception) {
                                         Log.d("LumineVpn", "Cannot resolve app owner for TUN flow: ${e.message}")
@@ -364,6 +382,7 @@ class LumineVpnService : VpnService() {
 
     override fun onDestroy() {
         isServiceRunning = false
+        runCatching { repository.unregisterWarpRoutingListener(warpRoutingListener) }
         stopWatchdog()
         stopLogPump()
         transitionExecutor.execute {

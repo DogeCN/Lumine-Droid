@@ -195,6 +195,13 @@ func (pc *luminePacketConn) WriteTo(b []byte, addr net.Addr) (int, error) {
 		return pc.handleDNSQuery(b, udpAddr)
 	}
 
+	// Global UDP/443 drop (top-level config switch): swallow QUIC
+	// packets so apps fall back to TCP, whose path is fully planned.
+	if udpAddr.Port == 443 && lumine.ShouldBlockUDP443() {
+		pc.logger.Info("Drop UDP 443 (global): ", addr.String())
+		return len(b), nil
+	}
+
 	if handled, err := pc.sniffStep(b, dstIP.String(), udpAddr.Port); handled {
 		if err != nil {
 			return 0, err

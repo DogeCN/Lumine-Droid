@@ -24,7 +24,9 @@ data class LumineConfig(
     @Json(name = "default_policy") val defaultPolicy: Policy = Policy(),
     @Json(name = "ip_policies") val ipPolicies: Map<String, Policy> = emptyMap(),
     @Json(name = "domain_policies") val domainPolicies: Map<String, Policy> = emptyMap(),
-    @Json(name = "nat64_nodes") val nat64Nodes: List<Nat64Node> = emptyList()
+    @Json(name = "nat64_nodes") val nat64Nodes: List<Nat64Node> = emptyList(),
+    /** Global switch: silently drop all UDP/443 packets so apps fall back to TCP. Null = omit (core default off). */
+    @Json(name = "block_udp_443") val blockUdp443: Boolean? = null
 )
 
 @JsonClass(generateAdapter = true)

@@ -23,6 +23,7 @@ type queuedPacketConn struct {
 	packets   chan queuedPacket
 	closed    chan struct{}
 	closeOnce sync.Once
+	closeErr  error
 
 	deadlineMu   sync.RWMutex
 	readDeadline time.Time
@@ -108,9 +109,13 @@ func (pc *queuedPacketConn) WriteTo(p []byte, addr net.Addr) (int, error) {
 func (pc *queuedPacketConn) Close() error {
 	// Shutdown races (engine stop vs per-session timeout cleanup) can call
 	// Close concurrently; closing the channel twice would panic and take
-	// down the whole app process, so guard it with sync.Once.
-	pc.closeOnce.Do(func() { close(pc.closed) })
-	return pc.base.Close()
+	// down the whole app process, so guard everything with sync.Once and
+	// report the first close's result to every caller.
+	pc.closeOnce.Do(func() {
+		close(pc.closed)
+		pc.closeErr = pc.base.Close()
+	})
+	return pc.closeErr
 }
 
 func (pc *queuedPacketConn) LocalAddr() net.Addr {
