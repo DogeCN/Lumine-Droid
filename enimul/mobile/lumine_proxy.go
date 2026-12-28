@@ -83,12 +83,13 @@ func (p *LumineProxy) DialContext(ctx context.Context, m *metadata.Metadata) (ne
 	var conn net.Conn
 	switch route {
 	case -1:
-		// Owner identification is racy (socket-owner lookup vs. socket
-		// registration); refusing here hard-fails unrelated short-lived
-		// flows (e.g. QUIC media). Degrade to direct and keep the error
-		// log loud instead.
-		logger.Error("Cannot identify app owner for WARP app routing; falling back to direct: ", m.SourceAddress(), " -> ", m.DestinationAddress())
-		fallthrough
+		// Owner identification failed (already retried resolver-side):
+		// refuse the flow rather than leak it out via a direct exit
+		// nobody selected for this app. A failed flow is recoverable;
+		// a silently mis-exited one is the Block bug. Keep the log
+		// loud — this line is the diagnosis trail.
+		logger.Error("Cannot identify app owner for WARP app routing; refusing direct fallback: ", m.SourceAddress(), " -> ", m.DestinationAddress())
+		return nil, fmt.Errorf("cannot identify app owner for WARP app routing; refusing direct fallback")
 	default:
 		dialer := &net.Dialer{Timeout: lumine.DefaultDialTimeout(plan.Policy)}
 		targets := plan.TargetCandidates
@@ -143,8 +144,8 @@ func (p *LumineProxy) DialUDP(m *metadata.Metadata) (net.PacketConn, error) {
 		logger.Info("App route: WARP UDP ->", m.DestinationAddress())
 		packetConn, err = newWarpPacketConn()
 	case -1:
-		logger.Error("Cannot identify app owner for WARP app routing; falling back to direct: ", m.SourceAddress(), " -> ", m.DestinationAddress())
-		fallthrough
+		logger.Error("Cannot identify app owner for WARP app routing; refusing direct fallback: ", m.SourceAddress(), " -> ", m.DestinationAddress())
+		return nil, fmt.Errorf("cannot identify app owner for WARP app routing; refusing direct fallback")
 	default:
 		packetConn, err = lumine.NewDirectPacketConn(30 * time.Second)
 	}
