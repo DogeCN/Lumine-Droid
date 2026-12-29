@@ -9,6 +9,7 @@ import com.moi.lumine.model.LumineConfig
 import com.moi.lumine.model.Policy
 import kotlinx.coroutines.runBlocking
 import org.junit.After
+import org.junit.Before
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -21,6 +22,16 @@ class ConfigRepositoryLargeConfigTest {
     private val context = ApplicationProvider.getApplicationContext<Context>()
     private val repository = ConfigRepository(context)
     private val name = "test_large_config_repository"
+
+    @Before fun markMigrationsDone() {
+        // These tests assert save/load fidelity, not the one-time
+        // app-layer migrations in ConfigRepository; preset their
+        // flags so a migration never rewrites the fixtures mid-test.
+        context.getSharedPreferences("lumine_prefs", Context.MODE_PRIVATE).edit()
+            .putBoolean("learn_rebuild_v1", true)
+            .putBoolean("nat64_refusal_restore_v1", true)
+            .apply()
+    }
 
     @After fun cleanup() {
         File(context.filesDir, "$name.json").delete()
