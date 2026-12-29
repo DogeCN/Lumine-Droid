@@ -68,7 +68,7 @@ func (p *LumineProxy) DialContext(ctx context.Context, m *metadata.Metadata) (re
 			return nil, err
 		}
 		lumine.IncTCPConn()
-		return lumine.NewSessionConn(conn), nil
+		return lumine.NewSessionConnLogged(conn, logger, target), nil
 	}
 
 	plan, err := lumine.PlanRequest(lumine.RequestContext{
@@ -107,7 +107,7 @@ func (p *LumineProxy) DialContext(ctx context.Context, m *metadata.Metadata) (re
 		}
 		lumine.IncTCPConn()
 		logDialPlan(logger, "TCP", plan, warpTarget)
-		return lumine.NewSessionConn(wconn), nil
+		return lumine.NewSessionConnLogged(wconn, logger, warpTarget), nil
 	}
 
 	target := plan.TargetAddress()
@@ -146,7 +146,7 @@ func (p *LumineProxy) DialContext(ctx context.Context, m *metadata.Metadata) (re
 		return nil, err
 	}
 	lumine.IncTCPConn()
-	conn = lumine.NewSessionConn(conn)
+	conn = lumine.NewSessionConnLogged(conn, logger, target)
 
 	logDialPlan(logger, "TCP", plan, target)
 	switch plan.Policy.Mode {

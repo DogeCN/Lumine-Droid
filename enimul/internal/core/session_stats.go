@@ -2,9 +2,14 @@ package core
 
 import (
 	"encoding/json"
+	"errors"
+	"io"
 	"net"
+	"strings"
 	"sync/atomic"
 	"time"
+
+	"github.com/lzpls/enimul/internal/log"
 )
 
 type sessionStatsState struct {
@@ -100,22 +105,50 @@ func (s StatsSnapshot) JSON() string {
 
 type sessionConn struct {
 	net.Conn
+	// errLog, when set, records the first mid-transfer transport
+	// error (e.g. a reset injected after the dial succeeded) into
+	// the session log, where the in-app log search can find it.
+	// The tun2socks copy loop otherwise swallows these at DEBUG
+	// into a diagnostic file the log screen never reads.
+	errLog    log.Logger
+	target    string
+	errLogged atomic.Bool
+}
+
+func (c *sessionConn) noteErr(op string, err error) {
+	if c.errLog == nil || err == nil || errors.Is(err, io.EOF) || errors.Is(err, net.ErrClosed) {
+		return
+	}
+	if strings.Contains(err.Error(), "use of closed network connection") {
+		return
+	}
+	if c.errLogged.CompareAndSwap(false, true) {
+		c.errLog.Error("Connection lost during transfer: ", c.target, " ", op, ": ", err)
+	}
 }
 
 func (c *sessionConn) Read(p []byte) (int, error) {
 	n, err := c.Conn.Read(p)
 	AddRxBytes(n)
+	c.noteErr("read", err)
 	return n, err
 }
 
 func (c *sessionConn) Write(p []byte) (int, error) {
 	n, err := c.Conn.Write(p)
 	AddTxBytes(n)
+	c.noteErr("write", err)
 	return n, err
 }
 
 func NewSessionConn(conn net.Conn) net.Conn {
 	return &sessionConn{Conn: conn}
+}
+
+// NewSessionConnLogged is NewSessionConn plus one-time mid-transfer
+// error logging under the given session logger.
+func NewSessionConnLogged(conn net.Conn, logger log.Logger, target string) net.Conn {
+	return &sessionConn{Conn: conn, errLog: logger, target: target}
 }
 
 type sessionPacketConn struct {
