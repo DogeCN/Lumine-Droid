@@ -274,6 +274,7 @@ fun AppRoutingScreen(navController: NavController, viewModel: ConfigViewModel) {
             }
         }
     }
+}
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
