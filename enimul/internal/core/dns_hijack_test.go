@@ -11,29 +11,29 @@ import (
 
 func withFakeIPFixtures(t *testing.T) {
 	t.Helper()
-	origDomainMatcher := domainMatcher
-	origGFWMatcher := gfwDomainMatcher
-	origGFWBypass := gfwBypassMatcher
+	origDomainMatcher := domainMatcher.Load()
+	origGFWMatcher := gfwDomainMatcher.Load()
+	origGFWBypass := gfwBypassMatcher.Load()
 	origV4 := defaultFakeIPv4Store
 	origV6 := defaultFakeIPv6Store
 	t.Cleanup(func() {
-		domainMatcher = origDomainMatcher
-		gfwDomainMatcher = origGFWMatcher
-		gfwBypassMatcher = origGFWBypass
+		domainMatcher.Store(origDomainMatcher)
+		gfwDomainMatcher.Store(origGFWMatcher)
+		gfwBypassMatcher.Store(origGFWBypass)
 		defaultFakeIPv4Store = origV4
 		defaultFakeIPv6Store = origV6
 	})
 
-	domainMatcher = addrtrie.NewDomainMatcher[*Policy]()
-	gfwDomainMatcher = addrtrie.NewDomainMatcher[struct{}]()
-	gfwBypassMatcher = addrtrie.NewDomainMatcher[struct{}]()
+	domainMatcher.Store(addrtrie.NewDomainMatcher[*Policy]())
+	gfwDomainMatcher.Store(addrtrie.NewDomainMatcher[struct{}]())
+	gfwBypassMatcher.Store(addrtrie.NewDomainMatcher[struct{}]())
 	defaultFakeIPv4Store = mustNewFakeIPStore(fakeIPv4CIDR)
 	defaultFakeIPv6Store = mustNewFakeIPStore(fakeIPv6CIDR)
 }
 
 func TestHandleDNSQueryFakeAResponsePreservesUpstreamRecords(t *testing.T) {
 	withFakeIPFixtures(t)
-	domainMatcher.Add("www.example.com", &Policy{})
+	domainMatcher.Load().Add("www.example.com", &Policy{})
 
 	origExchange := dnsExchange
 	t.Cleanup(func() { dnsExchange = origExchange })
@@ -92,7 +92,7 @@ func TestHandleDNSQueryFakeAResponsePreservesUpstreamRecords(t *testing.T) {
 
 func TestHandleDNSQueryFakeAAAAResponse(t *testing.T) {
 	withFakeIPFixtures(t)
-	domainMatcher.Add("example.com", &Policy{})
+	domainMatcher.Load().Add("example.com", &Policy{})
 
 	origExchange := dnsExchange
 	t.Cleanup(func() { dnsExchange = origExchange })

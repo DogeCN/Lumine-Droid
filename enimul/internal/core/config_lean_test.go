@@ -44,7 +44,7 @@ func TestDocsLeanConfigStaysMinimal(t *testing.T) {
 // pool node so the connection originates from the NAT64 gateway egress.
 func TestPlanRequestNat64RidesPoolEgress(t *testing.T) {
 	withDialPlanFixtures(t)
-	ipMatcher.Insert("104.16.0.0/13", &Policy{
+	ipMatcher.Load().Insert("104.16.0.0/13", &Policy{
 		Mode:  ModeTLSRF,
 		MapTo: "edge.example",
 		Host:  unsetString,
@@ -52,7 +52,7 @@ func TestPlanRequestNat64RidesPoolEgress(t *testing.T) {
 	})
 	setNAT64Nodes([]NAT64Node{{Name: "test", Prefix: "2001:67c:2960:6464::"}})
 	defer setNAT64Nodes(nil)
-	domainMatcher.Add("nat64.example", &Policy{
+	domainMatcher.Load().Add("nat64.example", &Policy{
 		Mode:  ModeTLSRF,
 		NAT64: BoolTrue,
 		Host:  unsetString,

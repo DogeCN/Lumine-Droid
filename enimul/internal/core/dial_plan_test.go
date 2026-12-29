@@ -12,35 +12,35 @@ var testLogger = newLogger("[test] ")
 
 func withDialPlanFixtures(t *testing.T) {
 	t.Helper()
-	origDomainMatcher := domainMatcher
-	origHostsMatcher := hostsMatcher
-	origIPMatcher := ipMatcher
-	origIPv6Matcher := ipv6Matcher
+	origDomainMatcher := domainMatcher.Load()
+	origHostsMatcher := hostsMatcher.Load()
+	origIPMatcher := ipMatcher.Load()
+	origIPv6Matcher := ipv6Matcher.Load()
 	origDefaultPolicy := defaultPolicy
-	origGFWMatcher := gfwDomainMatcher
-	origGFWBypass := gfwBypassMatcher
+	origGFWMatcher := gfwDomainMatcher.Load()
+	origGFWBypass := gfwBypassMatcher.Load()
 	origV4 := defaultFakeIPv4Store
 	origV6 := defaultFakeIPv6Store
 	origExchange := dnsExchange
 	t.Cleanup(func() {
-		domainMatcher = origDomainMatcher
-		hostsMatcher = origHostsMatcher
-		ipMatcher = origIPMatcher
-		ipv6Matcher = origIPv6Matcher
+		domainMatcher.Store(origDomainMatcher)
+		hostsMatcher.Store(origHostsMatcher)
+		ipMatcher.Store(origIPMatcher)
+		ipv6Matcher.Store(origIPv6Matcher)
 		defaultPolicy = origDefaultPolicy
-		gfwDomainMatcher = origGFWMatcher
-		gfwBypassMatcher = origGFWBypass
+		gfwDomainMatcher.Store(origGFWMatcher)
+		gfwBypassMatcher.Store(origGFWBypass)
 		defaultFakeIPv4Store = origV4
 		defaultFakeIPv6Store = origV6
 		dnsExchange = origExchange
 	})
 
-	domainMatcher = addrtrie.NewDomainMatcher[*Policy]()
-	hostsMatcher = addrtrie.NewDomainMatcher[string]()
-	ipMatcher = addrtrie.NewIPv4Trie[*Policy]()
-	ipv6Matcher = addrtrie.NewIPv6Trie[*Policy]()
-	gfwDomainMatcher = addrtrie.NewDomainMatcher[struct{}]()
-	gfwBypassMatcher = addrtrie.NewDomainMatcher[struct{}]()
+	domainMatcher.Store(addrtrie.NewDomainMatcher[*Policy]())
+	hostsMatcher.Store(addrtrie.NewDomainMatcher[string]())
+	ipMatcher.Store(addrtrie.NewIPv4Trie[*Policy]())
+	ipv6Matcher.Store(addrtrie.NewIPv6Trie[*Policy]())
+	gfwDomainMatcher.Store(addrtrie.NewDomainMatcher[struct{}]())
+	gfwBypassMatcher.Store(addrtrie.NewDomainMatcher[struct{}]())
 	defaultFakeIPv4Store = mustNewFakeIPStore(fakeIPv4CIDR)
 	defaultFakeIPv6Store = mustNewFakeIPStore(fakeIPv6CIDR)
 	defaultPolicy = Policy{Mode: ModeDirect, DNSMode: DNSModeDefault, Host: unsetString, MapTo: unsetString, Port: unsetInt}
@@ -91,7 +91,7 @@ func TestPlanRequestPreserveDomainTargetWithoutHostsEntry(t *testing.T) {
 
 func TestPlanRequestAppliesGFWFallbackForUnmatchedListedDomain(t *testing.T) {
 	withDialPlanFixtures(t)
-	gfwDomainMatcher.Add("*blocked.example", struct{}{})
+	gfwDomainMatcher.Load().Add("*blocked.example", struct{}{})
 	stubDNSExchangeA(net.IPv4(203, 0, 113, 50))
 
 	plan, err := PlanRequest(RequestContext{Host: "blocked.example", Port: 443}, testLogger)
@@ -124,8 +124,8 @@ func TestPlanRequestAppliesPlainFallbackForUnlistedDomain(t *testing.T) {
 
 func TestPlanRequestExplicitDomainRuleSkipsFallback(t *testing.T) {
 	withDialPlanFixtures(t)
-	domainMatcher.Add("rule.example", &Policy{Mode: ModeDirect, Host: unsetString, MapTo: unsetString, Port: unsetInt})
-	gfwDomainMatcher.Add("*rule.example", struct{}{}) // also GFW-listed; explicit rule must win
+	domainMatcher.Load().Add("rule.example", &Policy{Mode: ModeDirect, Host: unsetString, MapTo: unsetString, Port: unsetInt})
+	gfwDomainMatcher.Load().Add("*rule.example", struct{}{}) // also GFW-listed; explicit rule must win
 	stubDNSExchangeA(net.IPv4(203, 0, 113, 52))
 
 	plan, err := PlanRequest(RequestContext{Host: "rule.example", Port: 443}, testLogger)
@@ -146,7 +146,7 @@ func TestPlanRequestExplicitDomainRuleSkipsFallback(t *testing.T) {
 // would crash the mobile proxy on every single blocked connection.
 func TestPlanRequestBlockedDomainDoesNotPanic(t *testing.T) {
 	withDialPlanFixtures(t)
-	domainMatcher.Add("blocked-rule.example", &Policy{Mode: ModeBlock, Host: unsetString, MapTo: unsetString, Port: unsetInt})
+	domainMatcher.Load().Add("blocked-rule.example", &Policy{Mode: ModeBlock, Host: unsetString, MapTo: unsetString, Port: unsetInt})
 
 	plan, err := PlanRequest(RequestContext{Host: "blocked-rule.example", Port: 443}, testLogger)
 	if err != nil {
@@ -159,7 +159,7 @@ func TestPlanRequestBlockedDomainDoesNotPanic(t *testing.T) {
 
 func TestPlanRequestDirectIPTargetMatchesIPPolicy(t *testing.T) {
 	withDialPlanFixtures(t)
-	ipMatcher.Insert("203.0.113.0/24", &Policy{Mode: ModeDirect, Host: unsetString, MapTo: unsetString, Port: unsetInt})
+	ipMatcher.Load().Insert("203.0.113.0/24", &Policy{Mode: ModeDirect, Host: unsetString, MapTo: unsetString, Port: unsetInt})
 
 	plan, err := PlanRequest(RequestContext{Host: "203.0.113.9", Port: 443}, testLogger)
 	if err != nil {
@@ -175,7 +175,7 @@ func TestPlanRequestDirectIPTargetMatchesIPPolicy(t *testing.T) {
 
 func TestPlanRequestRecoversFakeIPToDomain(t *testing.T) {
 	withDialPlanFixtures(t)
-	domainMatcher.Add("app.example", &Policy{Mode: ModeDirect, Host: unsetString, MapTo: unsetString, Port: unsetInt})
+	domainMatcher.Load().Add("app.example", &Policy{Mode: ModeDirect, Host: unsetString, MapTo: unsetString, Port: unsetInt})
 	stubDNSExchangeA(net.IPv4(203, 0, 113, 60))
 
 	fakeIP, err := defaultFakeIPv4Store.Allocate("app.example", 0)

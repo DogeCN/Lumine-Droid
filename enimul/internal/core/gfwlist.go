@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"unicode"
 
 	"github.com/lzpls/enimul/internal/addrtrie"
@@ -18,8 +19,8 @@ import (
 var embeddedGFWList string
 
 var (
-	gfwDomainMatcher *addrtrie.DomainMatcher[struct{}]
-	gfwBypassMatcher *addrtrie.DomainMatcher[struct{}]
+	gfwDomainMatcher atomic.Pointer[addrtrie.DomainMatcher[struct{}]]
+	gfwBypassMatcher atomic.Pointer[addrtrie.DomainMatcher[struct{}]]
 
 	gfwHostRegexp = regexp.MustCompile(`([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+)`)
 )
@@ -30,19 +31,23 @@ func loadBuiltinGFWList() error {
 		return err
 	}
 
-	gfwDomainMatcher = addrtrie.NewDomainMatcher[struct{}]()
+	dm := addrtrie.NewDomainMatcher[struct{}]()
 	for _, pattern := range blocked {
-		if err := gfwDomainMatcher.Add(pattern, struct{}{}); err != nil {
+		if err := dm.Add(pattern, struct{}{}); err != nil {
 			return err
 		}
 	}
 
-	gfwBypassMatcher = addrtrie.NewDomainMatcher[struct{}]()
+	bm := addrtrie.NewDomainMatcher[struct{}]()
 	for _, pattern := range bypass {
-		if err := gfwBypassMatcher.Add(pattern, struct{}{}); err != nil {
+		if err := bm.Add(pattern, struct{}{}); err != nil {
 			return err
 		}
 	}
+
+	// Publish only fully-built matchers (see policy.go globals).
+	gfwDomainMatcher.Store(dm)
+	gfwBypassMatcher.Store(bm)
 
 	return nil
 }
@@ -144,16 +149,20 @@ func mapKeysSorted(m map[string]struct{}) []string {
 }
 
 func isGFWDomain(domain string) bool {
-	if domain == "" || gfwDomainMatcher == nil {
+	if domain == "" {
+		return false
+	}
+	m := gfwDomainMatcher.Load()
+	if m == nil {
 		return false
 	}
 	domain = strings.ToLower(domain)
-	if gfwBypassMatcher != nil {
-		if _, bypass := gfwBypassMatcher.Find(domain); bypass {
+	if bm := gfwBypassMatcher.Load(); bm != nil {
+		if _, bypass := bm.Find(domain); bypass {
 			return false
 		}
 	}
-	_, matched := gfwDomainMatcher.Find(domain)
+	_, matched := m.Find(domain)
 	return matched
 }
 
@@ -175,10 +184,8 @@ func classifyDomainRoute(domain string) domainRouteClass {
 	if domain == "" {
 		return domainRoutePlain
 	}
-	if domainMatcher != nil {
-		if _, found := domainMatcher.Find(domain); found {
-			return domainRouteRule
-		}
+	if _, found := findDomainPolicy(domain); found {
+		return domainRouteRule
 	}
 	if isGFWDomain(domain) {
 		return domainRouteGFW

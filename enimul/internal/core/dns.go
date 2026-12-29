@@ -706,7 +706,7 @@ func ProbeDNSUpstreamDetailed(upstream DNSUpstream) (DNSProbeResult, error) {
 	if probeConf.UDPSize == 0 {
 		probeConf.UDPSize = 1232
 	}
-	standalone := domainMatcher == nil && !upstreams[0].ViaWarp
+	standalone := domainMatcher.Load() == nil && !upstreams[0].ViaWarp
 	exchange, _, httpClient, err := buildDNSUpstreamExchangeWithMode(upstreams[0], probeConf, timeout, standalone)
 	if err != nil {
 		return DNSProbeResult{}, err

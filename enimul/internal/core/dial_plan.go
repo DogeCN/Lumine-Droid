@@ -81,7 +81,7 @@ func PureResolveForWarp(fakeIP string) (string, bool) {
 		return "", false
 	}
 	policy := &defaultPolicy
-	if domainPolicy, found := domainMatcher.Find(domain); found {
+	if domainPolicy, found := findDomainPolicy(domain); found {
 		policy = mergePolicies(domainPolicy, &defaultPolicy)
 	}
 	mode := dnsModeForPolicy(policy)
@@ -136,7 +136,7 @@ func PlanRequest(req RequestContext, logger log.Logger) (DialPlan, error) {
 	if isIP {
 		_, matchedIP = getIPPolicy(planningHost)
 	} else {
-		_, matchedDomain = domainMatcher.Find(planningHost)
+		_, matchedDomain = findDomainPolicy(planningHost)
 	}
 
 	returnWhenDomainNotFound := req.DomainTargetMode == PreserveDomainTarget

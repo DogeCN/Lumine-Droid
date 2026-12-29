@@ -277,7 +277,7 @@ func handleTLS(logger log.Logger, recordLen int,
 		logger.Info("Mismatched SNI: ", sniStr)
 		switch p.SniffOverrideMode {
 		case SniffOverrideRouteOnly:
-			if sniPolicy, exists := domainMatcher.Find(sniStr); exists {
+			if sniPolicy, exists := findDomainPolicy(sniStr); exists {
 				if sniPolicy.Mode == ModeBlock {
 					logger.Info("Connection blocked: ", sniStr)
 					return

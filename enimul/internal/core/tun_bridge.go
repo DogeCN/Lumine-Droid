@@ -151,7 +151,7 @@ func (c *tunPolicyConn) handleTLSLocked(record []byte) error {
 		c.logger.Info("ECH detected, ignored")
 		mode = ModeDirect
 	} else if sniStr := string(record[sniStart : sniStart+sniLen]); sniStr != "" {
-		if domainPolicy, exists := domainMatcher.Find(sniStr); exists {
+		if domainPolicy, exists := findDomainPolicy(sniStr); exists {
 			sniPolicy := mergePolicies(domainPolicy, &defaultPolicy)
 			switch sniPolicy.Mode {
 			case ModeBlock:

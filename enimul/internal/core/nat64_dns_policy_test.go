@@ -104,7 +104,7 @@ func TestPlanRequestNat64DomainNeverTargetsNativeAAAA(t *testing.T) {
 	stubDualStackDNS()
 	setNAT64Nodes([]NAT64Node{{Name: "test", Prefix: nat64TestPrefix}})
 	defer setNAT64Nodes(nil)
-	domainMatcher.Add("nat64.example", &Policy{
+	domainMatcher.Load().Add("nat64.example", &Policy{
 		Mode:    ModeTLSRF,
 		NAT64:   BoolTrue,
 		DNSMode: DNSModePreferIPv6,
@@ -137,7 +137,7 @@ func TestPlanRequestNativeAAAALiteralFailsClosedUnderNAT64IPPolicy(t *testing.T)
 	withDialPlanFixtures(t)
 	setNAT64Nodes([]NAT64Node{{Name: "test", Prefix: nat64TestPrefix}})
 	defer setNAT64Nodes(nil)
-	ipv6Matcher.Insert("2a03:2880::/32", &Policy{
+	ipv6Matcher.Load().Insert("2a03:2880::/32", &Policy{
 		NAT64: BoolTrue,
 		Host:  unsetString,
 		MapTo: unsetString,

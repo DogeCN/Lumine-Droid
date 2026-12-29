@@ -87,16 +87,17 @@ func LoadConfig(filePath string) (string, string, error) {
 	setNAT64Nodes(conf.NAT64Nodes)
 	setNAT64FailoverEnabled(conf.DNSConfig.NAT64Enabled)
 
-	hostsMatcher = addrtrie.NewDomainMatcher[string]()
+	hosts := addrtrie.NewDomainMatcher[string]()
 	for patterns, host := range conf.Hosts {
 		for elem := range strings.SplitSeq(patterns, ";") {
 			for _, pattern := range expandPattern(elem) {
-				hostsMatcher.Add(pattern, host)
+				hosts.Add(pattern, host)
 			}
 		}
 	}
+	hostsMatcher.Store(hosts)
 
-	domainMatcher = addrtrie.NewDomainMatcher[*Policy]()
+	dm := addrtrie.NewDomainMatcher[*Policy]()
 	type entry struct {
 		pattern, source string
 		policy          Policy
@@ -141,28 +142,32 @@ func LoadConfig(filePath string) (string, string, error) {
 			slots[slot] = e.source
 		}
 		policy := e.policy
-		if err := domainMatcher.Add(e.pattern, &policy); err != nil {
+		if err := dm.Add(e.pattern, &policy); err != nil {
 			return "", "", err
 		}
 	}
+
+	domainMatcher.Store(dm)
 
 	if err := loadBuiltinGFWList(); err != nil {
 		return "", "", err
 	}
 
-	ipMatcher = addrtrie.NewIPv4Trie[*Policy]()
-	ipv6Matcher = addrtrie.NewIPv6Trie[*Policy]()
+	ipv4Trie := addrtrie.NewIPv4Trie[*Policy]()
+	ipv6Trie := addrtrie.NewIPv6Trie[*Policy]()
 	for patterns, policy := range conf.IpPolicies {
 		for elem := range strings.SplitSeq(patterns, ";") {
 			for _, ipOrNet := range expandPattern(elem) {
 				if isIPv6(ipOrNet) {
-					ipv6Matcher.Insert(ipOrNet, &policy)
+					ipv6Trie.Insert(ipOrNet, &policy)
 				} else {
-					ipMatcher.Insert(ipOrNet, &policy)
+					ipv4Trie.Insert(ipOrNet, &policy)
 				}
 			}
 		}
 	}
+	ipMatcher.Store(ipv4Trie)
+	ipv6Matcher.Store(ipv6Trie)
 
 	if err = setDNS(conf.DNSConfig); err != nil {
 		return "", "", err

@@ -132,9 +132,17 @@ func TestDoHBootstrapPinsDialIPButKeepsURLHostname(t *testing.T) {
 // matchers or dialers. The normal DoH transport relies on those globals and
 // would panic in an http.Transport goroutine, taking down the whole process.
 func TestDoHProbeBeforeEngineInitialization(t *testing.T) {
-	oldDomains, oldHosts, oldIP, oldIPv6 := domainMatcher, hostsMatcher, ipMatcher, ipv6Matcher
-	domainMatcher, hostsMatcher, ipMatcher, ipv6Matcher = nil, nil, nil, nil
-	t.Cleanup(func() { domainMatcher, hostsMatcher, ipMatcher, ipv6Matcher = oldDomains, oldHosts, oldIP, oldIPv6 })
+	oldDomains, oldHosts, oldIP, oldIPv6 := domainMatcher.Load(), hostsMatcher.Load(), ipMatcher.Load(), ipv6Matcher.Load()
+	domainMatcher.Store(nil)
+	hostsMatcher.Store(nil)
+	ipMatcher.Store(nil)
+	ipv6Matcher.Store(nil)
+	t.Cleanup(func() {
+		domainMatcher.Store(oldDomains)
+		hostsMatcher.Store(oldHosts)
+		ipMatcher.Store(oldIP)
+		ipv6Matcher.Store(oldIPv6)
+	})
 
 	reached := make(chan struct{}, 1)
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -187,9 +195,17 @@ func TestDoHProbeBeforeEngineInitialization(t *testing.T) {
 }
 
 func TestDoHProbeInvalidTLSFailsWithoutEngine(t *testing.T) {
-	oldDomains, oldHosts, oldIP, oldIPv6 := domainMatcher, hostsMatcher, ipMatcher, ipv6Matcher
-	domainMatcher, hostsMatcher, ipMatcher, ipv6Matcher = nil, nil, nil, nil
-	t.Cleanup(func() { domainMatcher, hostsMatcher, ipMatcher, ipv6Matcher = oldDomains, oldHosts, oldIP, oldIPv6 })
+	oldDomains, oldHosts, oldIP, oldIPv6 := domainMatcher.Load(), hostsMatcher.Load(), ipMatcher.Load(), ipv6Matcher.Load()
+	domainMatcher.Store(nil)
+	hostsMatcher.Store(nil)
+	ipMatcher.Store(nil)
+	ipv6Matcher.Store(nil)
+	t.Cleanup(func() {
+		domainMatcher.Store(oldDomains)
+		hostsMatcher.Store(oldHosts)
+		ipMatcher.Store(oldIP)
+		ipv6Matcher.Store(oldIPv6)
+	})
 	server := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	defer server.Close()
 	if _, err := ProbeDNSUpstream(DNSUpstream{Type: "https", Addr: server.URL}); err == nil {

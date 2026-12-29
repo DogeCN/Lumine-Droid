@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/lzpls/enimul/internal/addrtrie"
@@ -19,11 +20,31 @@ import (
 
 var (
 	defaultPolicy Policy
-	domainMatcher *addrtrie.DomainMatcher[*Policy]
-	ipMatcher     *addrtrie.IPv4Trie[*Policy]
-	ipv6Matcher   *addrtrie.IPv6Trie[*Policy]
-	hostsMatcher  *addrtrie.DomainMatcher[string]
+
+	// Matchers are immutable after publication: builders construct
+	// them locally and Store() once fully built (see LoadConfig);
+	// readers only Load(). Publishing half-built tries raced
+	// concurrent DNS lookups into a fatal concurrent map
+	// read/write crash during hot reload (captured 2026-12-29).
+	domainMatcher atomic.Pointer[addrtrie.DomainMatcher[*Policy]]
+	ipMatcher     atomic.Pointer[addrtrie.IPv4Trie[*Policy]]
+	ipv6Matcher   atomic.Pointer[addrtrie.IPv6Trie[*Policy]]
+	hostsMatcher  atomic.Pointer[addrtrie.DomainMatcher[string]]
 )
+
+func findDomainPolicy(domain string) (*Policy, bool) {
+	if m := domainMatcher.Load(); m != nil {
+		return m.Find(domain)
+	}
+	return nil, false
+}
+
+func findHostsEntry(host string) (string, bool) {
+	if m := hostsMatcher.Load(); m != nil {
+		return m.Find(host)
+	}
+	return "", false
+}
 
 const (
 	unsetInt    = -1
@@ -568,9 +589,15 @@ func isIPv6(ip string) bool {
 
 func getIPPolicy(ip string) (*Policy, bool) {
 	if isIPv6(ip) {
-		return ipv6Matcher.Find(ip)
+		if m := ipv6Matcher.Load(); m != nil {
+			return m.Find(ip)
+		}
+		return nil, false
 	}
-	return ipMatcher.Find(ip)
+	if m := ipMatcher.Load(); m != nil {
+		return m.Find(ip)
+	}
+	return nil, false
 }
 
 type policyConn struct {
@@ -648,7 +675,7 @@ func genDoHDialFuncFor(dohURL string) (func(ctx context.Context, network, addres
 			return nil, E.WithStr("ip redirect", err)
 		}
 	} else {
-		domainPolicy, foundDomainPolicy := domainMatcher.Find(host)
+		domainPolicy, foundDomainPolicy := findDomainPolicy(host)
 		if foundDomainPolicy {
 			pol = mergePolicies(domainPolicy, &defaultPolicy)
 		} else {
@@ -661,7 +688,7 @@ func genDoHDialFuncFor(dohURL string) (func(ctx context.Context, network, addres
 		var selectedHost string
 		if policyHost == "" || policyHost == unsetString {
 			var foundInHosts bool
-			selectedHost, foundInHosts = hostsMatcher.Find(host)
+			selectedHost, foundInHosts = findHostsEntry(host)
 			if foundInHosts && strings.HasPrefix(selectedHost, noRedirectPrefix) {
 				selectedHost = selectedHost[1:]
 			}
@@ -727,7 +754,7 @@ func genPolicy(logger log.Logger, originHost string, isIP, returnWhenDomainNotFo
 		return
 	}
 
-	domainPolicy, foundDomainPolicy := domainMatcher.Find(originHost)
+	domainPolicy, foundDomainPolicy := findDomainPolicy(originHost)
 	if foundDomainPolicy {
 		if domainPolicy.Mode == ModeBlock {
 			return "", nil, false, true, false
@@ -745,7 +772,7 @@ func genPolicy(logger log.Logger, originHost string, isIP, returnWhenDomainNotFo
 	var selectedHost string
 	var foundInHosts bool
 	if policyHost == "" || policyHost == unsetString {
-		selectedHost, foundInHosts = hostsMatcher.Find(originHost)
+		selectedHost, foundInHosts = findHostsEntry(originHost)
 		noRedirect = strings.HasPrefix(selectedHost, noRedirectPrefix)
 		if noRedirect {
 			selectedHost = selectedHost[1:]
