@@ -17,6 +17,7 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import org.json.JSONArray
 import org.json.JSONObject
 import okio.buffer
 import okio.source
@@ -415,7 +416,17 @@ class ConfigRepository(private val context: Context) {
         val safeName = name.replace(Regex("[^A-Za-z0-9_-]+"), "_")
         val fileName = "lumine-config-$safeName-$stamp.json"
         val file = File(exportDir, fileName)
-        file.writeText(adapter.toJson(config))
+        // Carry the per-app routing lists along: they live in
+        // SharedPreferences (global, not part of any named config),
+        // so a bare engine-config export would silently drop them
+        // on reinstall/new device. Import strips and restores them.
+        file.writeText(
+            mergeAppListsIntoConfigJson(
+                adapter.toJson(config),
+                getAppRoutingPackages().sorted(),
+                getWarpRoutingPackages().sorted()
+            )
+        )
 
         val uri = FileProvider.getUriForFile(
             context,
@@ -434,8 +445,17 @@ class ConfigRepository(private val context: Context) {
         if (content.isNullOrBlank()) {
             return@withContext ("配置文件为空或不可读" to null)
         }
+        val extracted = try {
+            extractAppListsFromConfigJson(content)
+        } catch (e: Exception) {
+            null
+        }
+        if (extracted == null) {
+            return@withContext ("配置 JSON 无效或包含当前版本不支持的字段，未导入" to null)
+        }
+        val (cleanedContent, directPkgs, warpPkgs) = extracted
         val parsed = try {
-            adapter.fromJson(content)
+            adapter.fromJson(cleanedContent)
         } catch (e: Exception) {
             null
         }
@@ -443,7 +463,7 @@ class ConfigRepository(private val context: Context) {
             return@withContext ("配置 JSON 无效或包含当前版本不支持的字段，未导入" to null)
         }
         val engineCheck = try {
-            mobile.Mobile.checkConfig(content)
+            mobile.Mobile.checkConfig(cleanedContent)
         } catch (e: Throwable) {
             e.message
         }
@@ -453,6 +473,8 @@ class ConfigRepository(private val context: Context) {
         val configName = generateConfigName("import")
         try {
             saveConfig(configName, parsed)
+            if (directPkgs != null) setAppRoutingPackages(directPkgs)
+            if (warpPkgs != null) setWarpRoutingPackages(warpPkgs)
             null to configName
         } catch (e: Exception) {
             "保存配置失败：${e.message ?: "未知错误"}" to null
@@ -480,3 +502,36 @@ data class ExportedLogFile(
     val uri: Uri,
     val fileName: String
 )
+
+/**
+ * Merges the global per-app routing lists into an exported engine
+ * config JSON. The lists normally live in SharedPreferences (see
+ * ConfigRepository.getAppRoutingPackages), outside any named
+ * config file; without this, exporting and re-importing (or
+ * moving to a new device) silently loses the user's app routing.
+ * Empty lists are omitted.
+ */
+internal fun mergeAppListsIntoConfigJson(configJson: String, direct: List<String>, warp: List<String>): String {
+    val root = JSONObject(configJson)
+    if (direct.isNotEmpty()) root.put("app_routing_packages", JSONArray(direct))
+    if (warp.isNotEmpty()) root.put("warp_routing_packages", JSONArray(warp))
+    return root.toString(4)
+}
+
+/**
+ * Inverse of [mergeAppListsIntoConfigJson]: extracts the app
+ * routing lists (null when absent, i.e. pre-unification exports)
+ * and returns the remaining JSON for the strict model/engine
+ * validation path. Throws on malformed JSON.
+ */
+internal fun extractAppListsFromConfigJson(content: String): Triple<String, Set<String>?, Set<String>?> {
+    val root = JSONObject(content)
+    fun take(key: String): Set<String>? {
+        val arr = root.optJSONArray(key) ?: return null
+        root.remove(key)
+        return (0 until arr.length()).map { arr.optString(it) }.filter { it.isNotBlank() }.toSet()
+    }
+    val direct = take("app_routing_packages")
+    val warp = take("warp_routing_packages")
+    return Triple(root.toString(), direct, warp)
+}

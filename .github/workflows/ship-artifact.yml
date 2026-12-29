@@ -85,11 +85,11 @@ jobs:
           notes="$(cat <<EOF
           设备测试包 · 满优化 release（R8 + 资源收缩）· 源 CI run ${SHIP_RUN} · 提交 ${GITHUB_SHA}
 
-          **相对 arena-test-67-1 的增量**：
-          - 运行中崩溃根因修复：完整栈锁定 `fatal error: concurrent map read and map write`——配置加载把各 matcher 先发布到全局再逐条填充，与 DNS 并发读取撞车（runtime fatal 不可恢复）。六个 matcher（GFW 域/绕过、域名策略、hosts、IPv4/IPv6 trie）统一改为本地建好后一次原子发布，读者只见完整 trie；新增并发回归测试。
-          - 67-1 的停止闪退修复已验证有效（四轮停启完整走完）；UDP/443 阻断开启后 arena.ai 暂未观察到 Block，继续观察。
+          **相对 arena-test-68-1 的增量**：
+          - 导出/导入配置补上分应用设置：导出文件新增 `app_routing_packages`（直连名单）与 `warp_routing_packages`（WARP 名单），导入时自动恢复（旧导出无此两键则不动现有名单）。此前两项只存在全局 SharedPreferences、不入配置，换机/重装必丢。注：按配置名保存的「禁用规则」快照仍只在本地 prefs、不在导出范围。
+          - 68-1 的 matcher 并发崩溃修复后暂无新崩溃；67-1 的停止闪退修复持续有效；UDP/443 阻断开启后 arena.ai 暂未再 Block，继续观察。
 
-          **这一版重点验证**：①运行中保存配置/改开关是否还崩；②反复点停止；③arena.ai 在 UDP/443 阻断下是否还 Block。
+          **这一版重点验证**：①导出配置后检查文件含两个名单键，删配置/重装导入后分应用名单是否恢复；②运行中保存配置与反复停启是否还崩；③arena.ai 继续观察。
 
           **安装注意**：本包为 release 构建，签名与历史 debug 测试包不同——若提示签名不一致，请先卸载旧包再装（应用数据会被清除）。日志保持 DEBUG 全量，测试反馈请附完整日志。
           EOF
