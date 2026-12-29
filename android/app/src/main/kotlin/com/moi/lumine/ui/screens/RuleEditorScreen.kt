@@ -60,6 +60,7 @@ private fun sanitizeHost(raw: String): String {
 private val MODE_OPTIONS = listOf(
     "tls-rf" to "TLS 分片",
     "direct" to "透传",
+    "warp" to "WARP 出口",
     "raw" to "原始直连",
     "ttl-d" to "TTL 探测",
     "block" to "阻断"

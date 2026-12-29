@@ -69,10 +69,13 @@ class LumineVpnService : VpnService() {
                     liveWarpPackages = cfg.warpRoutingPackages.toSet()
                     liveDirectPackages = cfg.appRoutingPackages
                     if (Mobile.isRunning()) {
-                        val enabled = liveWarpPackages.isNotEmpty()
+                        val policyWarp = cfg.defaultPolicy.mode == "warp" ||
+                            cfg.domainPolicies.values.any { it.mode == "warp" } ||
+                            cfg.ipPolicies.values.any { it.mode == "warp" }
+                        val enabled = liveWarpPackages.isNotEmpty() || policyWarp
                         Mobile.setWarpRoutingEnabled(enabled)
                         if (enabled) Mobile.ensureWarpRoute() else Mobile.stopWarpRoute()
-                        Log.i("LumineVpn", "WARP app selection changed mid-session: ${liveWarpPackages.size} app(s)")
+                        Log.i("LumineVpn", "WARP selection changed mid-session: ${liveWarpPackages.size} app(s), policyWarp=$policyWarp")
                     }
                 }.onFailure {
                     Log.e("LumineVpn", "saved config handling failed", it)
@@ -205,8 +208,13 @@ class LumineVpnService : VpnService() {
                         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q && warpPackages.isNotEmpty()) {
                             Log.w("LumineVpn", "Per-app WARP routing needs Android 10+; selected apps stay on the normal Lumine route")
                         }
+                        val policyWarp = startConfig?.let {
+                            it.defaultPolicy.mode == "warp" ||
+                                it.domainPolicies.values.any { p -> p.mode == "warp" } ||
+                                it.ipPolicies.values.any { p -> p.mode == "warp" }
+                        } ?: false
                         Mobile.setWarpRoutingEnabled(
-                            Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && warpPackages.isNotEmpty()
+                            (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && warpPackages.isNotEmpty()) || policyWarp
                         )
                         Mobile.setAppRouteResolver(object : AppRouteResolver {
                             override fun appRoute(

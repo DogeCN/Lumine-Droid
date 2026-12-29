@@ -163,7 +163,7 @@ func PlanRequest(req RequestContext, logger log.Logger) (DialPlan, error) {
 		policy = &defaultPolicy
 	}
 
-	if !isIP && !matchedDomain {
+	if !isIP && !matchedDomain && defaultPolicy.Mode != ModeWarp {
 		switch classifyDomainRoute(planningHost) {
 		case domainRouteGFW:
 			policy = mergePolicies(&gfwFallbackPolicy, &defaultPolicy)

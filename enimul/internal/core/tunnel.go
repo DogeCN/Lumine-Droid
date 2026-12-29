@@ -339,7 +339,7 @@ func handleTLS(logger log.Logger, recordLen int,
 	}
 
 	switch mode {
-	case ModeDirect, ModeRaw:
+	case ModeDirect, ModeRaw, ModeWarp:
 		if _, err = dstConn.Write(record); err != nil {
 			logger.Error("Send ClientHello directly: ", err)
 			return

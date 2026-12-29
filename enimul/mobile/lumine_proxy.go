@@ -85,6 +85,30 @@ func (p *LumineProxy) DialContext(ctx context.Context, m *metadata.Metadata) (re
 		return nil, fmt.Errorf("blocked by policy: %s", originHost)
 	}
 
+	// Policy-selected WARP egress: rules stay in charge (blocking
+	// above already applied), but the connection itself leaves via
+	// the WARP tunnel instead of a direct/NAT64 dial, with no
+	// desync wrapping. Fake-IP targets go back to pure resolutions.
+	if plan.Policy.Mode == lumine.ModeWarp {
+		warpTarget := plan.TargetAddress()
+		if lumine.IsFakeIP(originHost) {
+			if pure, ok := lumine.PureResolveForWarp(originHost); ok {
+				warpTarget = net.JoinHostPort(pure, fmt.Sprintf("%d", m.DstPort))
+			} else {
+				logger.Error("Policy WARP route: fake-ip destination has no pure resolution: ", originHost)
+			}
+		}
+		logger.Info("Policy route: WARP ->", warpTarget)
+		wconn, werr := dialWarpTCP(ctx, warpTarget)
+		if werr != nil {
+			logger.Error("Connection failed:", werr)
+			return nil, werr
+		}
+		lumine.IncTCPConn()
+		logDialPlan(logger, "TCP", plan, warpTarget)
+		return lumine.NewSessionConn(wconn), nil
+	}
+
 	target := plan.TargetAddress()
 	var conn net.Conn
 	switch route {
@@ -159,7 +183,26 @@ func (p *LumineProxy) DialUDP(m *metadata.Metadata) (retPC net.PacketConn, retEr
 		logger.Error("Cannot identify app owner for WARP app routing; refusing direct fallback: ", m.SourceAddress(), " -> ", m.DestinationAddress())
 		return nil, fmt.Errorf("cannot identify app owner for WARP app routing; refusing direct fallback")
 	default:
-		packetConn, err = lumine.NewDirectPacketConn(30 * time.Second)
+		if lumine.WarpPolicyActive() {
+			// A policy may select the WARP egress for this
+			// destination (fake-IP domain recovery included);
+			// plan once now so the flow can take the WARP
+			// passthrough. Blocked plans stay on the direct
+			// conn so WriteTo enforces the block per packet.
+			if plan, perr := lumine.PlanRequest(lumine.RequestContext{
+				Source: lumine.RequestSourceMobile,
+				Host:   m.DstIP.String(),
+				Port:   int(m.DstPort),
+			}, logger); perr == nil && !plan.Blocked && plan.Policy.Mode == lumine.ModeWarp {
+				logger.Info("Policy route: WARP UDP ->", m.DestinationAddress())
+				route = 1
+				packetConn, err = newWarpPacketConn()
+			} else {
+				packetConn, err = lumine.NewDirectPacketConn(30 * time.Second)
+			}
+		} else {
+			packetConn, err = lumine.NewDirectPacketConn(30 * time.Second)
+		}
 	}
 	if err != nil {
 		logger.Error("Open UDP packet conn:", err)

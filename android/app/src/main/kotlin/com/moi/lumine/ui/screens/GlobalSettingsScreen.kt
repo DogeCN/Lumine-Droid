@@ -108,7 +108,7 @@ fun GlobalSettingsScreen(navController: NavController, viewModel: ConfigViewMode
             )
             SettingsCard {
                 OptionChips(
-                    options = listOf("tls-rf", "direct", "raw", "ttl-d", "block"),
+                    options = listOf("tls-rf", "direct", "warp", "raw", "ttl-d", "block"),
                     selected = config.defaultPolicy.mode ?: "tls-rf",
                     onSelect = { mode ->
                         viewModel.updateConfig(

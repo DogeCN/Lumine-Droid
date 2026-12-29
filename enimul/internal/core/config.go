@@ -84,6 +84,18 @@ func LoadConfig(filePath string) (string, string, error) {
 	}
 
 	defaultPolicy = conf.DefaultPolicy
+	warpSelected := conf.DefaultPolicy.Mode == ModeWarp
+	for _, p := range conf.DomainPolicies {
+		if p.Mode == ModeWarp {
+			warpSelected = true
+		}
+	}
+	for _, p := range conf.IpPolicies {
+		if p.Mode == ModeWarp {
+			warpSelected = true
+		}
+	}
+	warpPolicyActive.Store(warpSelected)
 	setNAT64Nodes(conf.NAT64Nodes)
 	setNAT64FailoverEnabled(conf.DNSConfig.NAT64Enabled)
 	setNAT64LoadBalanceEnabled(conf.DNSConfig.Nat64LoadBalance)

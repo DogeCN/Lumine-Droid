@@ -21,6 +21,12 @@ import (
 var (
 	defaultPolicy Policy
 
+	// warpPolicyActive reports whether any installed policy (default
+	// or per-host) uses ModeWarp. The mobile UDP dialer consults it
+	// to decide whether a per-flow plan is worth building at dial
+	// time; TCP plans always carry the mode already.
+	warpPolicyActive atomic.Bool
+
 	// Matchers are immutable after publication: builders construct
 	// them locally and Store() once fully built (see LoadConfig);
 	// readers only Load(). Publishing half-built tries raced
@@ -91,6 +97,7 @@ const (
 	ModeTTLD
 	ModeBlock
 	ModeTLSAlert
+	ModeWarp
 	ModeDefault = ModeTLSRF
 )
 
@@ -101,6 +108,7 @@ const (
 	ModeNameTTLD     = "ttl-d"
 	ModeNameBlock    = "block"
 	ModeNameTLSAlert = "tls-alert"
+	ModeNameWarp     = "warp"
 )
 
 func (m *Mode) UnmarshalJSON(data []byte) error {
@@ -121,6 +129,8 @@ func (m *Mode) UnmarshalJSON(data []byte) error {
 		*m = ModeBlock
 	case ModeNameTLSAlert:
 		*m = ModeTLSAlert
+	case ModeNameWarp:
+		*m = ModeWarp
 	default:
 		return E.New("invalid mode: " + s)
 	}
@@ -141,6 +151,8 @@ func (m Mode) String() string {
 		return ModeNameBlock
 	case ModeTLSAlert:
 		return ModeNameTLSAlert
+	case ModeWarp:
+		return ModeNameWarp
 	}
 	return "unknown"
 }
@@ -627,7 +639,7 @@ func (c *policyConn) Write(b []byte) (n int, err error) {
 		return c.Conn.Write(b)
 	}
 	switch c.policy.Mode {
-	case ModeDirect, ModeRaw:
+	case ModeDirect, ModeRaw, ModeWarp:
 		return c.Conn.Write(b)
 	case ModeTTLD:
 		raddr := c.RemoteAddr().String()
@@ -945,3 +957,7 @@ func transformIP(ipStr string, targetNetStr string) (string, error) {
 
 	return newIP.String(), nil
 }
+
+// WarpPolicyActive reports whether any installed policy selects the
+// WARP egress (ModeWarp).
+func WarpPolicyActive() bool { return warpPolicyActive.Load() }
