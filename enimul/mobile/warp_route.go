@@ -58,7 +58,6 @@ func (s *warpRouteState) replaceClient(ctx context.Context, client *warp.Client)
 var (
 	warpRouteMu      sync.RWMutex
 	warpRoute        *warpRouteState
-	warpRouteEnabled bool
 	warpRouteFailed  atomic.Bool
 	appRouteResolver AppRouteResolver
 )
@@ -71,20 +70,18 @@ func SetAppRouteResolver(resolver AppRouteResolver) {
 	warpRouteMu.Unlock()
 }
 
-// SetWarpRoutingEnabled enables the WARP tunnel when at least one app is
-// selected in the Android app-routing screen.
+// SetWarpRoutingEnabled is a compatibility no-op: the WARP tunnel is
+// no longer tied to the config selection. It always starts with the
+// engine (see startWarpRoute in StartLumine) and stops with it, so
+// there is nothing to enable or disable here. Kept exported because
+// the gomobile bindings (and older Kotlin call sites) reference it.
 func SetWarpRoutingEnabled(enabled bool) {
-	warpRouteMu.Lock()
-	warpRouteEnabled = enabled
-	warpRouteMu.Unlock()
-	if !enabled {
-		warpRouteFailed.Store(false)
-	}
 }
 
-// EnsureWarpRoute (re)starts the WARP tunnel mid-session after the
-// app-routing selection changes while the VPN is running. It is a
-// no-op while routing is disabled (startWarpRoute checks the flag).
+// EnsureWarpRoute starts the WARP tunnel if it is not already up.
+// The tunnel normally starts with the engine; this remains for
+// callers that want to bring it up mid-session (and no-ops when it
+// is already running).
 func EnsureWarpRoute() {
 	startWarpRoute(getWorkingDir())
 }
@@ -96,20 +93,17 @@ func StopWarpRoute() {
 	stopWarpRoute()
 }
 
-// WarpRouteStatus reports the selected-app WARP route state for UI:
-// "off" (not enabled), "starting" (tunnel up, first probe pending),
-// "on" (egress probe succeeded), or "failed" (initialization
-// failed, or probes kept failing after the tunnel had been up).
-// Startup probe failures stay "starting": the first handshake takes
-// several seconds and must not flash red before it had a chance.
+// WarpRouteStatus reports the WARP tunnel state for UI: "off" (no
+// tunnel — engine stopped), "starting" (tunnel up, first probe
+// pending), "on" (egress probe succeeded), or "failed"
+// (initialization failed, or probes kept failing after the tunnel
+// had been up). Startup probe failures stay "starting": the first
+// handshake takes several seconds and must not flash red before it
+// had a chance.
 func WarpRouteStatus() string {
 	warpRouteMu.RLock()
-	enabled := warpRouteEnabled
 	state := warpRoute
 	warpRouteMu.RUnlock()
-	if !enabled {
-		return "off"
-	}
 	if state != nil && state.ready.Load() {
 		return "on"
 	}
@@ -119,7 +113,10 @@ func WarpRouteStatus() string {
 	if state != nil && state.everReady.Load() && state.probeFailures.Load() >= 3 {
 		return "failed"
 	}
-	return "starting"
+	if state != nil {
+		return "starting"
+	}
+	return "off"
 }
 
 // RetryWarpRoute is the explicit, user-triggered recovery path: the
@@ -129,12 +126,8 @@ func WarpRouteStatus() string {
 // tunnel initialization itself failed and no state exists).
 func RetryWarpRoute() {
 	warpRouteMu.RLock()
-	enabled := warpRouteEnabled
 	state := warpRoute
 	warpRouteMu.RUnlock()
-	if !enabled {
-		return
-	}
 	if state != nil {
 		if state.recovering.CompareAndSwap(false, true) {
 			mainLogger.Info("WARP route retry requested by user")
@@ -148,25 +141,19 @@ func RetryWarpRoute() {
 func appRoute(protocol int32, srcIP netip.Addr, srcPort uint16, dstIP netip.Addr, dstPort uint16) int32 {
 	warpRouteMu.RLock()
 	resolver := appRouteResolver
-	enabled := warpRouteEnabled
 	warpRouteMu.RUnlock()
-	if !enabled {
+	if resolver == nil || !srcIP.IsValid() || !dstIP.IsValid() {
 		return 0
 	}
-	if resolver == nil || !srcIP.IsValid() || !dstIP.IsValid() {
-		return -1
-	}
+	// The resolver itself returns 0 immediately when no app is
+	// selected for WARP, so the normal route pays no owner lookup.
 	return resolver.AppRoute(protocol, srcIP.String(), int32(srcPort), dstIP.String(), int32(dstPort))
 }
 
 func startWarpRoute(dataDir string) {
 	warpRouteMu.RLock()
-	enabled := warpRouteEnabled
 	existing := warpRoute
 	warpRouteMu.RUnlock()
-	if !enabled {
-		return
-	}
 	if existing != nil {
 		// A tunnel is already up (e.g. mid-session ensure after a
 		// selection change while running): keep it instead of
@@ -199,7 +186,7 @@ func startWarpRoute(dataDir string) {
 		stopWarpClientQuietly(oldClient)
 	}
 
-	mainLogger.Info("WARP selected-app route starting (WireGuard UDP; first connection may take several seconds)")
+	mainLogger.Info("WARP route starting (WireGuard UDP; first connection may take several seconds)")
 	go runWarpClient(ctx, state, client, dataDir, addr)
 	go func() {
 		defer recoverPanicLog("warp route probe loop")
@@ -222,7 +209,7 @@ func startWarpRoute(dataDir string) {
 					warpRouteFailed.Store(false)
 					state.probeFailures.Store(0)
 					if state.ready.CompareAndSwap(false, true) {
-						mainLogger.Info("WARP egress probe succeeded; selected-app route enabled (health checks continue), egress ", ip.String())
+						mainLogger.Info("WARP egress probe succeeded; route enabled (health checks continue), egress ", ip.String())
 					}
 					continue
 				}
@@ -233,7 +220,7 @@ func startWarpRoute(dataDir string) {
 				failures := state.probeFailures.Add(1)
 				mainLogger.Error("WARP egress probe failed #", failures, ": ", probeErr)
 				if failures >= 3 && state.ready.Swap(false) {
-					mainLogger.Error("WARP egress probe failed repeatedly; selected-app WARP traffic is paused")
+					mainLogger.Error("WARP egress probe failed repeatedly; WARP traffic is paused")
 				}
 			}
 		}
@@ -408,7 +395,7 @@ func stopWarpRoute() {
 		// canceled route is already detached and can finish cleanup safely.
 		go stopWarpClientQuietly(client)
 	}
-	mainLogger.Info("WARP selected-app route stopped; tunnel cleanup continues in background")
+	mainLogger.Info("WARP route stopped; tunnel cleanup continues in background")
 }
 
 func currentWarpRoute() (*warpRouteState, error) {

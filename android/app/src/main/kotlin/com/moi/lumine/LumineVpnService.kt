@@ -68,15 +68,8 @@ class LumineVpnService : VpnService() {
                 runCatching {
                     liveWarpPackages = cfg.warpRoutingPackages.toSet()
                     liveDirectPackages = cfg.appRoutingPackages
-                    if (Mobile.isRunning()) {
-                        val policyWarp = cfg.defaultPolicy.mode == "warp" ||
-                            cfg.domainPolicies.values.any { it.mode == "warp" } ||
-                            cfg.ipPolicies.values.any { it.mode == "warp" }
-                        val enabled = liveWarpPackages.isNotEmpty() || policyWarp
-                        Mobile.setWarpRoutingEnabled(enabled)
-                        if (enabled) Mobile.ensureWarpRoute() else Mobile.stopWarpRoute()
-                        Log.i("LumineVpn", "WARP selection changed mid-session: ${liveWarpPackages.size} app(s), policyWarp=$policyWarp")
-                    }
+                    // The WARP tunnel itself always runs with the
+                    // engine now; only per-app routing reads these sets.
                 }.onFailure {
                     Log.e("LumineVpn", "saved config handling failed", it)
                 }
@@ -204,18 +197,8 @@ class LumineVpnService : VpnService() {
                         }
 
                         Mobile.setWorkingDir(filesDir.absolutePath)
-                        val warpPackages = liveWarpPackages
-                        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q && warpPackages.isNotEmpty()) {
-                            Log.w("LumineVpn", "Per-app WARP routing needs Android 10+; selected apps stay on the normal Lumine route")
-                        }
-                        val policyWarp = startConfig?.let {
-                            it.defaultPolicy.mode == "warp" ||
-                                it.domainPolicies.values.any { p -> p.mode == "warp" } ||
-                                it.ipPolicies.values.any { p -> p.mode == "warp" }
-                        } ?: false
-                        Mobile.setWarpRoutingEnabled(
-                            (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && warpPackages.isNotEmpty()) || policyWarp
-                        )
+                        // WARP tunnel starts unconditionally with the
+                        // engine; config only decides which flows use it.
                         Mobile.setAppRouteResolver(object : AppRouteResolver {
                             override fun appRoute(
                                 protocol: Int,

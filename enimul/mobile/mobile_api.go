@@ -201,7 +201,6 @@ func StopLumine() {
 	if !isRunning {
 		stopWarpRoute()
 		SetAppRouteResolver(nil)
-		SetWarpRoutingEnabled(false)
 		return
 	}
 
@@ -237,7 +236,6 @@ func StopLumine() {
 	}
 	engine.ClearCustomProxy()
 	SetAppRouteResolver(nil)
-	SetWarpRoutingEnabled(false)
 	lumine.StopIPPools()
 	dial.StopLocalAddrMonitor()
 	isRunning = false
