@@ -186,7 +186,7 @@ func PlanRequest(req RequestContext, logger log.Logger) (DialPlan, error) {
 
 	var nat64Prefixes []string
 	var targetCandidates []string
-	if isNAT64Enabled(policy) && (recoveredDomain != "" || !isFakeIPAddress(dstHost)) {
+	if isNAT64Enabled(policy) && policy.Mode != ModeWarp && (recoveredDomain != "" || !isFakeIPAddress(dstHost)) {
 		mapped, prefixes, err := planNat64Candidates(logger, dstHost, policy)
 		if err != nil {
 			if logger != nil {

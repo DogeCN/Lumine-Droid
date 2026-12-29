@@ -20,6 +20,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Search
@@ -107,6 +108,9 @@ fun RuleListScreen(navController: NavController, viewModel: ConfigViewModel) {
                         }
                         IconButton(onClick = { viewModel.setRulesEnabled(keys, false) }) {
                             Icon(Icons.Default.Block, contentDescription = "禁用选中")
+                        }
+                        IconButton(onClick = { viewModel.setRulesMode(keys, "warp") }) {
+                            Icon(Icons.Default.Cloud, contentDescription = "设为 WARP 出口")
                         }
                         IconButton(onClick = { showDeleteSelected = true }) {
                             Icon(
@@ -260,16 +264,17 @@ private fun CreateRuleDialog(
 }
 
 @Composable
-private fun PolicyBadge(label: String) {
+private fun PolicyBadge(label: String, accent: Boolean = false) {
+    val scheme = MaterialTheme.colorScheme
     Surface(
         shape = MaterialTheme.shapes.small,
-        color = MaterialTheme.colorScheme.tertiaryContainer
+        color = if (accent) scheme.primaryContainer else scheme.tertiaryContainer
     ) {
         Text(
             text = label,
-            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
             style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onTertiaryContainer,
+            color = if (accent) scheme.onPrimaryContainer else scheme.onTertiaryContainer,
             maxLines = 1
         )
     }
@@ -314,7 +319,7 @@ private fun RuleCard(
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
-            if (effectiveNat64 || effectiveMode == "tls-rf") {
+            if (effectiveNat64 || effectiveMode == "tls-rf" || effectiveMode == "warp") {
                 Spacer(modifier = Modifier.height(8.dp))
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -322,6 +327,7 @@ private fun RuleCard(
                 ) {
                     if (effectiveNat64) PolicyBadge("NAT64")
                     if (effectiveMode == "tls-rf") PolicyBadge("TLS-RF")
+                    if (effectiveMode == "warp") PolicyBadge("WARP", accent = true)
                 }
             }
         }

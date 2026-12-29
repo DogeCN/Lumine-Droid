@@ -18,7 +18,10 @@ type queuedPacket struct {
 }
 
 type queuedPacketConn struct {
-	base net.PacketConn
+	// baseMu guards base swaps (claims of the WARP egress after a
+	// sniffed-domain plan) against concurrent reads/writes.
+	baseMu sync.RWMutex
+	base   net.PacketConn
 
 	packets   chan queuedPacket
 	closed    chan struct{}
@@ -35,15 +38,33 @@ func newQueuedPacketConn(base net.PacketConn) *queuedPacketConn {
 		packets: make(chan queuedPacket, 32),
 		closed:  make(chan struct{}),
 	}
-	go pc.pumpBaseReads()
+	go pc.pumpBaseReads(base)
 	return pc
 }
 
-func (pc *queuedPacketConn) pumpBaseReads() {
+// replaceBase swaps the underlying connection (closing the old one)
+// and starts a fresh read pump for the new base. Packets already
+// queued stay queued, so readers see no gap.
+func (pc *queuedPacketConn) replaceBase(newBase net.PacketConn) {
+	select {
+	case <-pc.closed:
+		_ = newBase.Close()
+		return
+	default:
+	}
+	pc.baseMu.Lock()
+	old := pc.base
+	pc.base = newBase
+	pc.baseMu.Unlock()
+	_ = old.Close()
+	go pc.pumpBaseReads(newBase)
+}
+
+func (pc *queuedPacketConn) pumpBaseReads(base net.PacketConn) {
 	defer recoverPanicLog("queued packet pump reads")
 	for {
 		buf := make([]byte, 64*1024)
-		n, addr, err := pc.base.ReadFrom(buf)
+		n, addr, err := base.ReadFrom(buf)
 		if err != nil {
 			select {
 			case <-pc.closed:
@@ -104,7 +125,10 @@ func (pc *queuedPacketConn) ReadFrom(p []byte) (int, net.Addr, error) {
 }
 
 func (pc *queuedPacketConn) WriteTo(p []byte, addr net.Addr) (int, error) {
-	return pc.base.WriteTo(p, addr)
+	pc.baseMu.RLock()
+	base := pc.base
+	pc.baseMu.RUnlock()
+	return base.WriteTo(p, addr)
 }
 
 func (pc *queuedPacketConn) Close() error {
@@ -114,12 +138,17 @@ func (pc *queuedPacketConn) Close() error {
 	// report the first close's result to every caller.
 	pc.closeOnce.Do(func() {
 		close(pc.closed)
-		pc.closeErr = pc.base.Close()
+		pc.baseMu.RLock()
+		base := pc.base
+		pc.baseMu.RUnlock()
+		pc.closeErr = base.Close()
 	})
 	return pc.closeErr
 }
 
 func (pc *queuedPacketConn) LocalAddr() net.Addr {
+	pc.baseMu.RLock()
+	defer pc.baseMu.RUnlock()
 	return pc.base.LocalAddr()
 }
 
@@ -138,6 +167,8 @@ func (pc *queuedPacketConn) SetReadDeadline(t time.Time) error {
 }
 
 func (pc *queuedPacketConn) SetWriteDeadline(t time.Time) error {
+	pc.baseMu.RLock()
+	defer pc.baseMu.RUnlock()
 	return pc.base.SetWriteDeadline(t)
 }
 

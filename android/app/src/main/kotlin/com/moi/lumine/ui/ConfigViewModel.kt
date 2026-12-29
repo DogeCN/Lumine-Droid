@@ -330,6 +330,27 @@ class ConfigViewModel(application: Application) : AndroidViewModel(application) 
         saveConfig()
     }
 
+    /** Set the mode on every selected rule (enabled or disabled), one save. */
+    fun setRulesMode(keys: Collection<String>, mode: String) {
+        if (!configIsLoaded()) return
+        val keySet = keys.toSet()
+        val config = _currentConfig.value
+        updateConfig(
+            config.copy(
+                domainPolicies = config.domainPolicies.mapValues { (k, p) ->
+                    if (k in keySet) p.copy(mode = mode) else p
+                },
+                ipPolicies = config.ipPolicies.mapValues { (k, p) ->
+                    if (k in keySet) p.copy(mode = mode) else p
+                },
+                disabledRules = config.disabledRules.mapValues { (k, r) ->
+                    if (k in keySet) r.copy(p = r.p.copy(mode = mode)) else r
+                }
+            )
+        )
+        saveConfig()
+    }
+
     fun deleteRules(keys: Collection<String>) {
         if (!configIsLoaded()) return
         val keySet = keys.toSet()

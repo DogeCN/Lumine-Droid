@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/netip"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	lumine "github.com/lzpls/enimul/internal/core"
@@ -210,11 +211,14 @@ func (p *LumineProxy) DialUDP(m *metadata.Metadata) (retPC net.PacketConn, retEr
 	}
 	lumine.IncUDPConn()
 	logger.Debug("UDP relay ready for", m.DestinationAddress())
-	return &luminePacketConn{
-		PacketConn: newQueuedPacketConn(lumine.NewSessionPacketConn(packetConn)),
+	queued := newQueuedPacketConn(lumine.NewSessionPacketConn(packetConn))
+	lpc := &luminePacketConn{
+		PacketConn: queued,
+		queued:     queued,
 		logger:     logger,
-		warpBypass: route == 1,
-	}, nil
+	}
+	lpc.warpBypass.Store(route == 1)
+	return lpc, nil
 }
 
 type luminePacketConn struct {
@@ -241,11 +245,15 @@ type luminePacketConn struct {
 	sniffForce bool
 	sniffBuf   [][]byte
 
-	// warpBypass marks app-level WARP flows: packets go to the WARP
-	// PacketConn with no rule transforms (no sniffing, no global
-	// UDP443 drop, no plan-based destination rewriting). Fake-IP
-	// destinations are resolved to real IPs once (warpDst).
-	warpBypass   bool
+	queued *queuedPacketConn
+
+	// warpBypass marks WARP-egress flows (app-level selection, a
+	// warp-mode plan known at dial time, or a sniffed-domain warp
+	// plan that switched the egress mid-flow): packets go to the
+	// WARP PacketConn with no rule transforms (no sniffing, no
+	// global UDP443 drop, no plan-based destination rewriting).
+	// Fake-IP destinations are resolved to real IPs once (warpDst).
+	warpBypass atomic.Bool
 	warpDst      *net.UDPAddr
 	warpDstTried bool
 }
@@ -286,7 +294,7 @@ func (pc *luminePacketConn) WriteTo(b []byte, addr net.Addr) (written int, err e
 		return pc.handleDNSQuery(b, udpAddr)
 	}
 
-	if pc.warpBypass {
+	if pc.warpBypass.Load() {
 		return pc.writeWarpPassthrough(b, udpAddr)
 	}
 
@@ -304,6 +312,31 @@ func (pc *luminePacketConn) WriteTo(b []byte, addr net.Addr) (written int, err e
 		return len(b), nil
 	}
 	return pc.writePlanned(b, dstIP.String(), udpAddr.Port)
+}
+
+// switchToWarpEgress moves this flow's egress to the WARP tunnel:
+// the queued conn's base is swapped (its read pump follows), so
+// packets already buffered by sniffing flush over WARP and later
+// packets take the passthrough. Used when a warp-mode plan only
+// becomes certain after dial time — a sniffed QUIC domain, or a
+// hot-reloaded config. Safe to call repeatedly.
+func (pc *luminePacketConn) switchToWarpEgress() error {
+	if pc.warpBypass.Load() {
+		return nil
+	}
+	pc.planMu.Lock()
+	defer pc.planMu.Unlock()
+	if pc.warpBypass.Load() {
+		return nil
+	}
+	wpc, err := newWarpPacketConn()
+	if err != nil {
+		pc.logger.Error("Policy WARP UDP switch failed: ", err)
+		return err
+	}
+	pc.queued.replaceBase(lumine.NewSessionPacketConn(wpc))
+	pc.warpBypass.Store(true)
+	return nil
 }
 
 // writeWarpPassthrough forwards packets for app-level WARP flows
@@ -407,6 +440,12 @@ func (pc *luminePacketConn) writePlanned(payload []byte, dstIP string, port int)
 			lumine.AddBlockedConn()
 			return 0, fmt.Errorf("blocked by policy: %s", domain)
 		} else if plan.MatchedDomain || force {
+			if plan.Policy.Mode == lumine.ModeWarp {
+				if err := pc.switchToWarpEgress(); err != nil {
+					return 0, err
+				}
+				pc.logger.Info("Policy route: WARP UDP (sniffed domain) -> ", dst)
+			}
 			return pc.PacketConn.WriteTo(payload, dst)
 		}
 		// Sniffed name (e.g. an ECH public name) matched no domain rule
@@ -425,6 +464,18 @@ func (pc *luminePacketConn) writePlanned(payload []byte, dstIP string, port int)
 	if plan.Blocked {
 		lumine.AddBlockedConn()
 		return 0, fmt.Errorf("blocked by policy: %s", dstIP)
+	}
+	if plan.Policy.Mode == lumine.ModeWarp && !pc.warpBypass.Load() {
+		// The dial-time plan did not select WARP (e.g. the config
+		// changed mid-flow); switch now and send via passthrough
+		// semantics so fake-IP destinations resolve purely.
+		if err := pc.switchToWarpEgress(); err != nil {
+			return 0, err
+		}
+		dstIPAddr := net.ParseIP(dstIP)
+		if dstIPAddr != nil {
+			return pc.writeWarpPassthrough(payload, &net.UDPAddr{IP: dstIPAddr, Port: port})
+		}
 	}
 	return pc.PacketConn.WriteTo(payload, dst)
 }
