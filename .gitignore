@@ -63,3 +63,4 @@ android/app/libs/
 
 # SDD spec workspace
 spec/
+.ship-release
