@@ -61,7 +61,7 @@ private fun sanitizeHost(raw: String): String {
     return if (hasSingleColon) t.substringBefore(':').trim() else t
 }
 
-private data class ModeOpt(val id: String, val label: String, val desc: String, val usable: Boolean)
+private data class ModeOpt(val id: String, val label: String)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -185,7 +185,7 @@ fun RuleEditorScreen(navController: NavController, viewModel: ConfigViewModel, t
                         OutlinedTextField(
                             value = editableRuleKey,
                             onValueChange = { editableRuleKey = it },
-                            label = { Text("规则路径") },
+                            label = { Text("匹配") },
                             modifier = Modifier.fillMaxWidth(),
                             placeholder = {
                                 Text(
@@ -206,40 +206,34 @@ fun RuleEditorScreen(navController: NavController, viewModel: ConfigViewModel, t
             }
 
             val modeOptions = listOf(
-                ModeOpt("tls-rf", "TLS 分片", "TLS 分片/记录重排，抗 SNI 阻断", true),
-                ModeOpt("transparent", "透传", "不解密 TLS，仅透传", true),
-                ModeOpt("raw", "原始直连", "不经任何处理的原始直连", true),
-                ModeOpt("ttl-d", "TTL 探测", "TTL desync 抗封锁探测", true),
-                ModeOpt("block", "阻断", "匹配后直接阻断连接", true),
-                ModeOpt("mitm", "MITM", "需 CA 证书，移动端不支持", false),
-                ModeOpt("quic", "QUIC 分片混淆", "桌面代理专有，移动端不支持", false),
-                ModeOpt("migration", "会话恢复", "TLS 会话恢复迁移，桌面代理专有", false)
+                ModeOpt("tls-rf", "TLS 分片"),
+                ModeOpt("transparent", "透传"),
+                ModeOpt("raw", "原始直连"),
+                ModeOpt("ttl-d", "TTL 探测"),
+                ModeOpt("block", "阻断")
             )
             val modeValue = if (mode == "direct") "transparent" else mode
             items(modeOptions.size, key = { modeOptions[it].id }) { index ->
-                val (id, label, desc, usable) = modeOptions[index]
+                val (id, label) = modeOptions[index]
                 val selected = modeValue == id
                 RadioOptionRow(
                     label = label,
                     selected = selected,
                     onClick = {
-                        if (usable) {
-                            mode = if (id == "transparent") "direct" else id
-                        }
+                        mode = if (id == "transparent") "direct" else id
                     },
-                    description = desc,
                     modifier = Modifier
                 )
             }
 
             item {
                 Spacer(modifier = Modifier.height(8.dp))
-                SectionHeader(text = "上游服务器 (Upstream)")
+                SectionHeader(text = "上游")
                 Spacer(modifier = Modifier.height(4.dp))
                 OutlinedTextField(
                     value = host,
                     onValueChange = { host = it },
-                    label = { Text("上游服务器 (Upstream)") },
+                    label = { Text("上游") },
                     modifier = Modifier.fillMaxWidth(),
                     placeholder = { Text("留空直连，或填写 IP / 域名（如 1.2.3.4）") },
                     supportingText = { Text("仅接受单个 IP 或域名；填写 ip:port 时仅取 IP 部分。") }
@@ -248,7 +242,7 @@ fun RuleEditorScreen(navController: NavController, viewModel: ConfigViewModel, t
                 OutlinedTextField(
                     value = mapTo,
                     onValueChange = { mapTo = it },
-                    label = { Text("映射到 (Map To)") },
+                    label = { Text("映射") },
                     modifier = Modifier.fillMaxWidth(),
                     placeholder = { Text("例如 127.0.0.1:8080") }
                 )
@@ -257,10 +251,10 @@ fun RuleEditorScreen(navController: NavController, viewModel: ConfigViewModel, t
                 Spacer(modifier = Modifier.height(4.dp))
                 val dnsOptions = listOf(
                     "" to "默认",
-                    "prefer_ipv4" to "IPv4 优先 (prefer_ipv4)",
-                    "ipv4_only" to "仅 IPv4 (ipv4_only)",
-                    "prefer_ipv6" to "IPv6 优先 (prefer_ipv6)",
-                    "ipv6_only" to "仅 IPv6 (ipv6_only)"
+                    "prefer_ipv4" to "IPv4 优先",
+                    "ipv4_only" to "仅 IPv4",
+                    "prefer_ipv6" to "IPv6 优先",
+                    "ipv6_only" to "仅 IPv6"
                 )
                 val selectedDnsLabel = dnsOptions.firstOrNull { it.first == dnsMode }?.second
                     ?: "自定义：$dnsMode"

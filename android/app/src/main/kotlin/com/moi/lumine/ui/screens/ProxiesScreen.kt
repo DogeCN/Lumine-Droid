@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -22,7 +23,6 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -58,6 +58,9 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -92,7 +95,7 @@ fun ProxiesScreen(navController: NavController, viewModel: ConfigViewModel) {
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("代理") },
+                title = { Text("NAT64 设置") },
                 navigationIcon = {
                     IconButton(onClick = { navController.popBackStack() }) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
@@ -106,16 +109,34 @@ fun ProxiesScreen(navController: NavController, viewModel: ConfigViewModel) {
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            item {
-                Text(
-                    text = if (!ipv6Ok) "当前网络为纯 IPv4：NAT64 配置已禁用且不可点击，检测到 IPv6 后将自动恢复。" else
-                        "配置独立规则前缀以便绕过特定黑名单封锁；在「分流规则 → 编辑 → NAT64」中可选用这些配置。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+            if (!ipv6Ok) {
+                item {
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surfaceContainerLow
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Lock,
+                                contentDescription = null,
+                                modifier = Modifier.size(14.dp),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                "IPv4",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
             }
 
-            item { SectionHeader(text = "NAT64 配置管理") }
+            item { SectionHeader(text = "配置") }
 
             if (profiles.isEmpty()) {
                 item {
@@ -124,7 +145,7 @@ fun ProxiesScreen(navController: NavController, viewModel: ConfigViewModel) {
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
                     ) {
                         Text(
-                            text = "暂无 NAT64 配置",
+                            text = "暂无",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(16.dp)
@@ -156,35 +177,31 @@ fun ProxiesScreen(navController: NavController, viewModel: ConfigViewModel) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(p.name, style = MaterialTheme.typography.bodyLarge,
                             color = MaterialTheme.colorScheme.onSurface)
-                        Text("前缀：${p.prefix}", style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            TextButton(
-                                onClick = {
-                                    testingIds = testingIds + p.id
-                                    scope.launch {
-                                        val rtt = nat64Rtt(p.prefix)
-                                        val label = if (rtt != null) "${rtt}ms" else "连接失败"
-                                        testResults = testResults + (p.id to label)
-                                        testingIds = testingIds - p.id
-                                    }
-                                },
-                                enabled = p.id !in testingIds,
-                                contentPadding = PaddingValues(horizontal = 8.dp),
-                                colors = ButtonDefaults.textButtonColors(
-                                    contentColor = MaterialTheme.colorScheme.primary
-                                )
+                        Text(p.prefix, style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
+                        testResults[p.id]?.let { label ->
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.surfaceContainerLow
                             ) {
                                 Text(
-                                    if (p.id in testingIds) "测试中..." else "测试连接",
-                                    style = MaterialTheme.typography.labelMedium
+                                    label,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (label == "连接失败") MaterialTheme.colorScheme.error
+                                        else MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                                 )
                             }
-                            testResults[p.id]?.let {
-                                Text(it, style = MaterialTheme.typography.bodySmall,
-                                    color = if (it == "连接失败") MaterialTheme.colorScheme.error
-                                    else MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
+                        }
+                        if (p.id in testingIds) {
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                "测试中",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                     }
                     IconButton(onClick = { editing = p }, enabled = ipv6Ok) {
@@ -199,14 +216,39 @@ fun ProxiesScreen(navController: NavController, viewModel: ConfigViewModel) {
             }
 
             item {
-                OutlinedButton(
-                    onClick = { showAdd = true },
-                    enabled = ipv6Ok,
-                    modifier = Modifier.fillMaxWidth()
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Icon(Icons.Default.Add, contentDescription = null)
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("添加 NAT64 配置")
+                    OutlinedButton(
+                        onClick = { showAdd = true },
+                        enabled = ipv6Ok,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Default.Add, contentDescription = null)
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("添加")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            testingIds = profiles.map { it.id }.toSet()
+                            scope.launch {
+                                val out = coroutineScope {
+                                    profiles.map { p ->
+                                        async {
+                                            p.id to (nat64Rtt(p.prefix)?.let { "${it}ms" } ?: "连接失败")
+                                        }
+                                    }.awaitAll().toMap()
+                                }
+                                testResults = testResults + out
+                                testingIds = emptySet()
+                            }
+                        },
+                        enabled = profiles.isNotEmpty() && testingIds.isEmpty() && ipv6Ok,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(if (testingIds.isNotEmpty()) "测试中" else "全部测试")
+                    }
                 }
             }
 
@@ -218,23 +260,7 @@ fun ProxiesScreen(navController: NavController, viewModel: ConfigViewModel) {
                 )
             }
 
-            item { SectionHeader(text = "ECH 配置管理") }
-            item {
-                DisabledCard(
-                    icon = Icons.Default.Lock,
-                    title = "ECH 配置管理",
-                    desc = "需要 CA 证书与桌面代理架构（MITM/ECH 终结），移动端不支持。"
-                )
-            }
 
-            item { SectionHeader(text = "连接迁移服务") }
-            item {
-                DisabledCard(
-                    icon = Icons.Default.Sync,
-                    title = "连接迁移服务",
-                    desc = "依赖 TLS 会话票据重写（桌面代理专有），移动端不支持。"
-                )
-            }
         }
     }
 
@@ -261,8 +287,8 @@ fun ProxiesScreen(navController: NavController, viewModel: ConfigViewModel) {
     deleting?.let { p ->
         AlertDialog(
             onDismissRequest = { deleting = null },
-            title = { Text("删除 NAT64 配置") },
-            text = { Text("确定要删除此 NAT64 配置吗？") },
+            title = { Text("删除") },
+            text = { Text("删除该配置？") },
             confirmButton = {
                 TextButton(onClick = {
                     save(profiles.filter { it.id != p.id })
@@ -277,25 +303,6 @@ fun ProxiesScreen(navController: NavController, viewModel: ConfigViewModel) {
 }
 
 @Composable
-private fun DisabledCard(icon: androidx.compose.ui.graphics.vector.ImageVector, title: String, desc: String) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
-    ) {
-        Row(modifier = Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.outline)
-            Spacer(modifier = Modifier.width(14.dp))
-            Column {
-                Text(title, style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text(desc, style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f))
-            }
-        }
-    }
-}
-
-@Composable
 private fun ProfileDialog(
     initial: Nat64Profile?,
     onDismiss: () -> Unit,
@@ -305,7 +312,7 @@ private fun ProfileDialog(
     var prefix by remember { mutableStateOf(initial?.prefix ?: "2001:67c:2960:6464::") }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (initial == null) "添加 NAT64 配置" else "编辑 NAT64 配置") },
+        title = { Text(if (initial == null) "添加" else "编辑") },
         text = {
             Column {
                 OutlinedTextField(
@@ -323,7 +330,7 @@ private fun ProfileDialog(
                     placeholder = { Text("例如：64:ff9b::") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-                    supportingText = { Text("支持裸前缀或 CIDR（如 /96）。常用：level66 2001:67c:2960:6464:: · nat64.net 2a01:4f9:c010:3f02:64::") }
+                    supportingText = { Text("裸前缀或 /96") }
                 )
             }
         },

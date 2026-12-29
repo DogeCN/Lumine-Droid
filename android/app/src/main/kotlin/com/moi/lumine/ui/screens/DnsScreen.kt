@@ -120,9 +120,9 @@ fun DnsScreen(navController: NavController, viewModel: ConfigViewModel) {
                             )
                             if (result.optBoolean("ok")) {
                                 val answers = result.optJSONArray("answers")
-                                val answerText = if (answers == null || answers.length() == 0) "" else " · A=${answers.optString(0)}"
-                                val adText = if (result.optBoolean("dnssec_ad")) "DNS 上游标记 AD" else "DNS 查询成功（无 AD 标记）"
-                                "$adText$answerText · ${result.optLong("rtt_ms")}ms"
+                                val answerText = if (answers == null || answers.length() == 0) "" else "  A=${answers.optString(0)}"
+                                val adText = if (result.optBoolean("dnssec_ad")) "AD" else "无 AD"
+                                "$adText$answerText  ${result.optLong("rtt_ms")}ms"
                             } else {
                                 "失败：${result.optString("error", "无响应")}".take(180)
                             }
@@ -152,17 +152,10 @@ fun DnsScreen(navController: NavController, viewModel: ConfigViewModel) {
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            item {
-                Text(
-                    text = "运行时并发询问已配置节点，首个有效响应返回；每个节点都会看到查询域名。测速按节点配置的真实路径查询 example.com A（经 WARP 出口的节点走隧道实测），展示答案、单次 RTT 和上游 DNSSEC AD 标记（AD 不作为连通成功条件）。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            item { SectionHeader(text = "DNS 节点（协议 · 地址 · 引导 IP）") }
+            item { SectionHeader(text = "节点") }
             if (nodes.isEmpty()) {
                 item {
-                    Text("暂无 DNS 节点", style = MaterialTheme.typography.bodyMedium,
+                    Text("暂无", style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(vertical = 8.dp))
                 }
@@ -185,11 +178,25 @@ fun DnsScreen(navController: NavController, viewModel: ConfigViewModel) {
                     }
                     Spacer(modifier = Modifier.width(14.dp))
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            "${if (i == 0) "主节点" else "备用 $i"} · ${typeOptions.firstOrNull { it.first == nodes[i].type }?.second ?: nodes[i].type}",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary
-                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                if (i == 0) "主节点" else "备用 $i",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.surfaceContainerLow
+                            ) {
+                                Text(
+                                    typeOptions.firstOrNull { it.first == nodes[i].type }?.second ?: nodes[i].type,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
                         Text(
                             nodes[i].addr,
                             style = MaterialTheme.typography.bodyMedium,
@@ -197,7 +204,7 @@ fun DnsScreen(navController: NavController, viewModel: ConfigViewModel) {
                             maxLines = 1
                         )
                         nodes[i].bootstrapIp?.takeIf(String::isNotBlank)?.let { ip ->
-                            Text("DoH 引导 IP · $ip", style = MaterialTheme.typography.bodySmall,
+                            Text("引导 $ip", style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                         }
                         if (nodes[i].viaWarp == true) {
@@ -296,7 +303,7 @@ fun DnsScreen(navController: NavController, viewModel: ConfigViewModel) {
         AlertDialog(
             onDismissRequest = { deletingIdx = null },
             title = { Text("删除 DNS 节点") },
-            text = { Text("移除后将不再使用该节点进行 DNS 解析。") },
+            text = { Text("删除该节点？") },
             confirmButton = {
                 TextButton(onClick = {
                     val list = nodes.toMutableList()
@@ -413,7 +420,7 @@ private fun NodeDialog(
                 )
                 presets.forEach { preset ->
                     Text(
-                        text = "· ${preset.label}",
+                        text = preset.label,
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.primary,
                         modifier = Modifier
@@ -452,11 +459,11 @@ private data class DnsPreset(val label: String, val upstream: DnsUpstream)
 
 private val DNS_PRESETS = listOf(
     DnsPreset("原默认 Cloudflare Gateway（保留）", DnsUpstream("https", "https://xwfpeb16ii.cloudflare-gateway.com/dns-query")),
-    DnsPreset("Google DNS64 IPv6 · 用户已测可用", DnsUpstream("https", "https://[2001:4860:4860::64]/dns-query")),
-    DnsPreset("Google DNS64 DoH 主机名 · IPv6 引导 ::6464（需 NAT64）", DnsUpstream("https", "https://dns64.dns.google/dns-query", "2001:4860:4860::6464")),
-    DnsPreset("Google 标准 DoH · IPv6 引导（备选待测）", DnsUpstream("https", "https://dns.google/dns-query", "2001:4860:4860::8888")),
-    DnsPreset("Cloudflare 标准 DoH · IPv6 引导（备选待测）", DnsUpstream("https", "https://cloudflare-dns.com/dns-query", "2606:4700:4700::1111")),
-    DnsPreset("Quad9 DoH · IPv6 引导（备选待测）", DnsUpstream("https", "https://dns.quad9.net/dns-query", "2620:fe::fe")),
+    DnsPreset("Google DNS64 IPv6", DnsUpstream("https", "https://[2001:4860:4860::64]/dns-query")),
+    DnsPreset("Google DNS64 主机名", DnsUpstream("https", "https://dns64.dns.google/dns-query", "2001:4860:4860::6464")),
+    DnsPreset("Google DoH", DnsUpstream("https", "https://dns.google/dns-query", "2001:4860:4860::8888")),
+    DnsPreset("Cloudflare DoH", DnsUpstream("https", "https://cloudflare-dns.com/dns-query", "2606:4700:4700::1111")),
+    DnsPreset("Quad9 DoH", DnsUpstream("https", "https://dns.quad9.net/dns-query", "2620:fe::fe")),
     DnsPreset("IIJ (DoH)", DnsUpstream("https", "https://public.dns.iij.jp/dns-query")),
     DnsPreset("IIJ (DoT)", DnsUpstream("tls", "public.dns.iij.jp:853"))
 )

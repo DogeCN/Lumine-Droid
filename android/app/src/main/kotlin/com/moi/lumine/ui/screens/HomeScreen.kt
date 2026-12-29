@@ -10,6 +10,8 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,8 +32,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Assignment
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Dns
-import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.PowerSettingsNew
+import androidx.compose.material.icons.filled.ArrowDownward
+import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.Cloud
+import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Settings
@@ -55,6 +60,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -73,6 +79,7 @@ fun HomeScreen(
 ) {
     val isConnected by viewModel.isVpnActive.collectAsState()
     val vpnStatus by viewModel.vpnStatus.collectAsState()
+    val config by viewModel.currentConfig.collectAsState()
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
@@ -102,16 +109,14 @@ fun HomeScreen(
         }
 
         item {
-            SessionStatsLine(active = isConnected)
+            SessionBadges(active = isConnected, warpCount = config.warpRoutingPackages.size)
         }
 
         item {
             MenuGroup {
-                MenuRow(Icons.Default.Settings, "代理") { navController.navigate(Screen.Proxies.route) }
+                MenuRow(Icons.Default.Language, "NAT64 设置") { navController.navigate(Screen.Nat64.route) }
                 MenuDivider()
                 MenuRow(Icons.Default.Tune, "分流规则") { navController.navigate(Screen.Rules.route) }
-                MenuDivider()
-                MenuRow(Icons.Default.Security, "自动分流") { navController.navigate(Screen.Routing.route) }
                 MenuDivider()
                 MenuRow(Icons.Default.PhoneAndroid, "分应用路由") { navController.navigate(Screen.AppRouting.route) }
                 MenuDivider()
@@ -121,42 +126,131 @@ fun HomeScreen(
                 MenuDivider()
                 MenuRow(Icons.Default.Settings, "系统设置") { navController.navigate(Screen.Settings.route) }
                 MenuDivider()
-                MenuRow(Icons.Default.Info, "关于") { navController.navigate(Screen.About.route) }
-                MenuDivider()
                 MenuRow(Icons.Default.Security, "保活设置") { navController.navigate(Screen.KeepAlive.route) }
+            }
+        }
+
+        item {
+            val context = LocalContext.current
+            val versionName = remember {
+                runCatching {
+                    context.packageManager.getPackageInfo(context.packageName, 0)
+                }.getOrNull()?.versionName ?: "unknown"
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 6.dp),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                FooterChip("v$versionName")
+                Spacer(modifier = Modifier.width(8.dp))
+                FooterChip("enimul")
+                Spacer(modifier = Modifier.width(8.dp))
+                FooterChip("AGPL-3.0")
             }
         }
     }
 }
 
 @Composable
-private fun SessionStatsLine(active: Boolean) {
-    var line by remember { mutableStateOf("") }
+private fun FooterChip(text: String) {
+    Surface(
+        shape = CircleShape,
+        color = MaterialTheme.colorScheme.surfaceContainerLow
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+        )
+    }
+}
+
+@Composable
+private fun SessionBadges(active: Boolean, warpCount: Int) {
+    var down by remember { mutableStateOf("0 B") }
+    var up by remember { mutableStateOf("0 B") }
+    var tcp by remember { mutableStateOf("0") }
+    var udp by remember { mutableStateOf("0") }
     LaunchedEffect(active) {
         while (active && isActive) {
             runCatching {
                 val json = JSONObject(mobile.Mobile.getStats())
-                val down = json.optLong("down", 0L)
-                val up = json.optLong("up", 0L)
-                val blocked = json.optLong("blocked", 0L)
-                val tcp = json.optLong("tcp_conns", 0L)
-                val udp = json.optLong("udp_conns", 0L)
-                line = "↓ ${formatBytes(homeBytes = down)}  ↑ ${formatBytes(homeBytes = up)}  " +
-                    "阻断 $blocked  TCP $tcp / UDP $udp"
+                down = formatBytes(json.optLong("down", 0L))
+                up = formatBytes(json.optLong("up", 0L))
+                tcp = json.optLong("tcp_conns", 0L).toString()
+                udp = json.optLong("udp_conns", 0L).toString()
             }
             delay(2000L)
         }
-        if (!active) line = ""
+        if (!active) {
+            down = "0 B"; up = "0 B"; tcp = "0"; udp = "0"
+        }
     }
-    if (line.isBlank()) return
-    Text(
-        text = line,
-        style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 8.dp)
-    )
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        StatBadge(icon = Icons.Default.ArrowDownward, value = down)
+        StatBadge(icon = Icons.Default.ArrowUpward, value = up)
+        StatBadge(label = "TCP", value = tcp)
+        StatBadge(label = "UDP", value = udp)
+        StatBadge(
+            icon = Icons.Default.Cloud,
+            label = "WARP",
+            value = warpCount.toString(),
+            highlighted = warpCount > 0
+        )
+    }
+}
+
+@Composable
+private fun StatBadge(
+    value: String,
+    icon: ImageVector? = null,
+    label: String? = null,
+    highlighted: Boolean = false
+) {
+    val scheme = MaterialTheme.colorScheme
+    Surface(
+        shape = CircleShape,
+        color = if (highlighted) scheme.tertiaryContainer else scheme.surfaceContainerLow
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            if (icon != null) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    modifier = Modifier.size(14.dp),
+                    tint = if (highlighted) scheme.onTertiaryContainer else scheme.onSurfaceVariant
+                )
+            }
+            if (label != null) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (highlighted) scheme.onTertiaryContainer.copy(alpha = 0.75f)
+                        else scheme.onSurfaceVariant
+                )
+            }
+            Text(
+                text = value,
+                style = MaterialTheme.typography.labelLarge,
+                color = if (highlighted) scheme.onTertiaryContainer else scheme.onSurface
+            )
+        }
+    }
 }
 
 private fun formatBytes(homeBytes: Long): String {
@@ -183,10 +277,10 @@ fun StatusCard(isConnected: Boolean, statusMessage: String, isBusy: Boolean, onC
     )
 
     val title = when {
-        isBusy && isConnected -> "正在断开代理"
-        isBusy -> "正在连接代理"
-        isConnected -> "代理已连接"
-        else -> "代理未连接"
+        isBusy && isConnected -> "断开中"
+        isBusy -> "连接中"
+        isConnected -> "已连接"
+        else -> "未连接"
     }
     val summary = statusMessage
 

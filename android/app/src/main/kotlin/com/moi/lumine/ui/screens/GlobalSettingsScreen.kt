@@ -42,8 +42,6 @@ import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
 import com.moi.lumine.network.NetworkMonitor
 import androidx.compose.material3.Switch
-import com.moi.lumine.model.DnsUpstream
-import com.moi.lumine.model.Nat64Node
 import com.moi.lumine.model.IPPool
 import com.moi.lumine.ui.ConfigViewModel
 import com.moi.lumine.ui.components.RadioOptionRow
@@ -51,7 +49,6 @@ import com.moi.lumine.ui.components.SectionHeader
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import org.json.JSONObject
 import java.io.File
 
 private fun formatBytesSafe(bytes: Long): String {
@@ -61,69 +58,27 @@ private fun formatBytesSafe(bytes: Long): String {
     return String.format("%.2f MB", bytes / (1024f * 1024f))
 }
 
-private fun formatUptime(ms: Long): String {
-    if (ms <= 0) return "-"
-    val s = ms / 1000
-    val h = s / 3600
-    val m = (s % 3600) / 60
-    val sec = s % 60
-    return if (h > 0) "${h}h${m}m" else if (m > 0) "${m}m${sec}s" else "${sec}s"
-}
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun GlobalSettingsScreen(navController: NavController, viewModel: ConfigViewModel) {
     val config by viewModel.currentConfig.collectAsState()
     val networkStatus by NetworkMonitor.status.collectAsState()
 
-    var dnsUpstreamsText by remember {
-        mutableStateOf(config.dns.effectiveUpstreams().joinToString("\n") { "${it.type}|${it.addr}|${it.bootstrapIp.orEmpty()}" })
-    }
-    var nat64NodesText by remember {
-        mutableStateOf(
-            config.nat64Nodes.joinToString("\n") { node ->
-                if (node.name.isBlank()) node.prefix else "${node.name}|${node.prefix}"
-            }
-        )
-    }
     var logLevel by remember { mutableStateOf(config.logLevel) }
     var defaultMode by remember { mutableStateOf(config.defaultPolicy.mode ?: "tls-rf") }
     var notice by remember { mutableStateOf<String?>(null) }
-    var statsLine by remember { mutableStateOf("") }
     var logFilesLine by remember { mutableStateOf("") }
     var showAddPool by remember { mutableStateOf(false) }
 
     val context = LocalContext.current
 
-    LaunchedEffect(config.dns, config.nat64Nodes, config.logLevel, config.defaultPolicy.mode) {
-        dnsUpstreamsText = config.dns.effectiveUpstreams().joinToString("\n") { "${it.type}|${it.addr}|${it.bootstrapIp.orEmpty()}" }
-        nat64NodesText = config.nat64Nodes.joinToString("\n") { node ->
-            if (node.name.isBlank()) node.prefix else "${node.name}|${node.prefix}"
-        }
+    LaunchedEffect(config.logLevel, config.defaultPolicy.mode) {
         logLevel = config.logLevel
         defaultMode = config.defaultPolicy.mode ?: "tls-rf"
     }
 
     LaunchedEffect(Unit) {
         while (isActive) {
-            runCatching {
-                val json = JSONObject(mobile.Mobile.getStats())
-                val down = json.optLong("down", 0L)
-                val up = json.optLong("up", 0L)
-                val blocked = json.optLong("blocked", 0L)
-                val tcp = json.optLong("tcp_conns", 0L)
-                val udp = json.optLong("udp_conns", 0L)
-                val uptime = json.optLong("uptime_ms", 0L)
-                val dnsHits = json.optLong("dns_cache_hits", 0L)
-                val dnsStale = json.optLong("dns_cache_stale_hits", 0L)
-                val dnsMisses = json.optLong("dns_cache_misses", 0L)
-                val dnsRefreshes = json.optLong("dns_cache_refreshes", 0L)
-                val dnsRefreshErrors = json.optLong("dns_cache_refresh_errors", 0L)
-                val dnsCoalesced = json.optLong("dns_cache_coalesced", 0L)
-                statsLine =
-                    "↓ ${formatBytesSafe(down)}  ↑ ${formatBytesSafe(up)}  阻断 $blocked  TCP $tcp / UDP $udp  运行 ${formatUptime(uptime)}\n" +
-                    "DNS 缓存：命中 $dnsHits / stale $dnsStale / miss $dnsMisses · 刷新 $dnsRefreshes（失败 $dnsRefreshErrors）· 合并 $dnsCoalesced"
-            }
             runCatching {
                 val dir = File(context.filesDir, "logs")
                 val files = dir.listFiles()?.filter { it.name.startsWith("lumine") } ?: emptyList()
@@ -161,25 +116,7 @@ fun GlobalSettingsScreen(navController: NavController, viewModel: ConfigViewMode
                 },
                 actions = {
                     IconButton(onClick = {
-                        val parsedUpstreams = dnsUpstreamsText.lineSequence()
-                            .mapNotNull { line ->
-                                val fields = line.split('|', limit = 3).map(String::trim)
-                                if (fields.size < 2 || fields[0].isBlank() || fields[1].isBlank()) null
-                                else DnsUpstream(fields[0], fields[1], fields.getOrNull(2)?.takeIf(String::isNotBlank))
-                            }
-                            .toList()
-                        val parsedNat64Nodes = nat64NodesText.lineSequence()
-                            .map { it.trim() }
-                            .filter { it.isNotEmpty() }
-                            .map { line ->
-                                val fields = line.split('|', limit = 2).map(String::trim)
-                                if (fields.size == 2) Nat64Node(fields[0], fields[1]) else Nat64Node("", fields[0])
-                            }
-                            .filter { it.prefix.isNotBlank() }
-                            .toList()
                         val updatedConfig = config.copy(
-                            dns = if (parsedUpstreams.isEmpty()) config.dns else config.dns.withUpstreams(parsedUpstreams),
-                            nat64Nodes = parsedNat64Nodes,
                             logLevel = logLevel,
                             defaultPolicy = config.defaultPolicy.copy(mode = defaultMode)
                         )
@@ -210,7 +147,7 @@ fun GlobalSettingsScreen(navController: NavController, viewModel: ConfigViewMode
             }
 
             SectionHeader(
-                text = "核心设置",
+                text = "核心",
                 modifier = Modifier.padding(top = 8.dp, bottom = 8.dp)
             )
 
@@ -221,14 +158,9 @@ fun GlobalSettingsScreen(navController: NavController, viewModel: ConfigViewMode
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "NAT64 节点池自动故障转移",
+                        text = "NAT64 自动故障转移",
                         style = MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Text(
-                        text = "勾选规则的 NAT64 拨号失败时切换到节点池下一节点；关闭后只试第一个。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
                 Switch(
@@ -252,14 +184,9 @@ fun GlobalSettingsScreen(navController: NavController, viewModel: ConfigViewMode
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "阻断 UDP/443（QUIC）",
+                        text = "阻断 UDP/443",
                         style = MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Text(
-                        text = "开启后丢弃所有发往 UDP 443 的流量，HTTP/3 回退到 TCP；部分站点在 QUIC 下会被 Cloudflare 挑战。关闭时放行。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
                 Switch(
@@ -276,34 +203,8 @@ fun GlobalSettingsScreen(navController: NavController, viewModel: ConfigViewMode
 
             Spacer(modifier = Modifier.height(8.dp))
 
-            OutlinedTextField(
-                value = dnsUpstreamsText,
-                onValueChange = { dnsUpstreamsText = it },
-                label = { Text("DNS 上游节点（每行 type|addr|bootstrap_ip）") },
-                modifier = Modifier.fillMaxWidth(),
-                minLines = 3,
-                supportingText = {
-                    Text("每行 type|addr|bootstrap_ip；第三项可空，DoH 可固定引导 IPv6 地址，例如 https|https://dns.google/dns-query|2001:4860:4860::8888。运行时并发询问节点，首个有效答复返回。")
-                }
-            )
-
-            Spacer(modifier = Modifier.height(24.dp))
-
-            OutlinedTextField(
-                value = nat64NodesText,
-                onValueChange = { nat64NodesText = it },
-                label = { Text("NAT64 节点池（每行一个，name|prefix）") },
-                modifier = Modifier.fillMaxWidth(),
-                minLines = 2,
-                supportingText = {
-                    Text("分流规则勾选 NAT64 时按行顺序经这些节点拨号，失败自动转移。名称可省，只写前缀也可以。前缀支持裸 /96 前缀或 CIDR，如 level66|2001:67c:2960:6464::")
-                }
-            )
-
-            Spacer(modifier = Modifier.height(24.dp))
-
             SectionHeader(
-                text = "日志级别",
+                text = "日志",
                 modifier = Modifier.padding(bottom = 4.dp)
             )
 
@@ -323,13 +224,8 @@ fun GlobalSettingsScreen(navController: NavController, viewModel: ConfigViewMode
             Spacer(modifier = Modifier.height(16.dp))
 
             SectionHeader(
-                text = "默认策略模式",
+                text = "默认策略",
                 modifier = Modifier.padding(bottom = 4.dp)
-            )
-            Text(
-                text = "未匹配任何规则时的处理方式（引擎 default_policy.mode）",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             Column(verticalArrangement = Arrangement.spacedBy(0.dp)) {
                 val modes = listOf("tls-rf", "direct", "raw", "ttl-d", "block")
@@ -351,14 +247,14 @@ fun GlobalSettingsScreen(navController: NavController, viewModel: ConfigViewMode
                 modifier = Modifier.padding(bottom = 4.dp)
             )
             val netLine1 = when (networkStatus.ipv6Available) {
-                true -> "IPv6：可用"
-                false -> "IPv6：不可用（仅 IPv4）"
-                null -> "IPv6：未知"
+                true -> "IPv6 可用"
+                false -> "IPv6 不可用"
+                null -> "IPv6 未知"
             }
             val netLine2 = networkStatus.nat64Prefix
                 ?.takeIf { it.isNotBlank() }
                 ?.let { "NAT64 前缀：$it" }
-                ?: "NAT64：未检测到运营商前缀（可在上方节点池手动添加）"
+                ?: "NAT64 —"
             val netLine3 = networkStatus.lastEvent
                 ?.let { "最近事件：$it" }
                 ?: "最近事件：-"
@@ -375,39 +271,18 @@ fun GlobalSettingsScreen(navController: NavController, viewModel: ConfigViewMode
             }
 
             Spacer(modifier = Modifier.height(16.dp))
-            SectionHeader(
-                text = "会话统计 / 日志文件",
-                modifier = Modifier.padding(bottom = 4.dp)
-            )
-            Text(
-                text = statsLine.ifBlank { "会话统计：引擎未运行" },
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(
-                text = logFilesLine,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-
             Spacer(modifier = Modifier.height(24.dp))
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             Spacer(modifier = Modifier.height(16.dp))
 
             val pools = config.ipPools ?: emptyMap()
             SectionHeader(
-                text = "IP 池 (ip_pools)",
+                text = "IP 池",
                 modifier = Modifier.padding(bottom = 4.dp)
-            )
-            Text(
-                text = "带 \$ 前缀引用（如 ip_policies 的 map_to: \$cloudflare）。修改在下次启动连接时生效。",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             if (pools.isEmpty()) {
                 Text(
-                    text = "未配置 IP 池",
+                    text = "暂无",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -420,10 +295,21 @@ fun GlobalSettingsScreen(navController: NavController, viewModel: ConfigViewMode
                         verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "\$$tag · ${pool.ips?.size ?: 0} IP · :${pool.port ?: 443}",
+                            text = "\$$tag",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            text = "${pool.ips?.size ?: 0} IP",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Text(
+                            text = ":${pool.port ?: 443}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         TextButton(onClick = {
                             val next = pools - tag
@@ -438,7 +324,7 @@ fun GlobalSettingsScreen(navController: NavController, viewModel: ConfigViewMode
             }
             Spacer(modifier = Modifier.height(4.dp))
             OutlinedButton(onClick = { showAddPool = true }) {
-                Text("添加 / 覆盖 IP 池")
+                Text("添加")
             }
 
             Spacer(modifier = Modifier.height(24.dp))
@@ -446,14 +332,14 @@ fun GlobalSettingsScreen(navController: NavController, viewModel: ConfigViewMode
             Spacer(modifier = Modifier.height(16.dp))
 
             SectionHeader(
-                text = "配置导入 / 导出",
+                text = "配置",
                 modifier = Modifier.padding(bottom = 4.dp)
             )
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 OutlinedButton(onClick = {
                     importLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
                 }) {
-                    Text("导入配置")
+                    Text("导入")
                 }
                 OutlinedButton(onClick = {
                     scope.launch {
@@ -466,19 +352,19 @@ fun GlobalSettingsScreen(navController: NavController, viewModel: ConfigViewMode
                                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                             }
                             context.startActivity(
-                                Intent.createChooser(shareIntent, "导出配置")
+                                Intent.createChooser(shareIntent, "导出")
                             )
                         } catch (e: Exception) {
                             notice = "导出失败：${e.message}"
                         }
                     }
                 }) {
-                    Text("导出配置")
+                    Text("导出")
                 }
             }
             Spacer(modifier = Modifier.height(8.dp))
             Text(
-                text = "导入会以新的独立配置保存并自动切换；导出为完整配置 JSON（含引擎全部字段）。",
+                text = logFilesLine,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

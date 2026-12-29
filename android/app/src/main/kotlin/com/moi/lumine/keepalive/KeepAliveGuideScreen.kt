@@ -1,8 +1,10 @@
 package com.moi.lumine.keepalive
 
+import android.Manifest
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
@@ -37,7 +39,14 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.core.content.ContextCompat
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -60,15 +69,12 @@ fun KeepAliveGuideScreen(
 ) {
     val context = LocalContext.current
     val manufacturer = Build.MANUFACTURER.lowercase()
+    var notifGranted by remember { mutableStateOf(isNotificationGranted(context)) }
+    val notifLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted -> notifGranted = granted }
 
     val items = listOf(
-        PermissionItem(
-            title = "开启无障碍服务（可选）",
-            description = "手机设置 → 无障碍/辅助功能 → Lumine → 开启。\n服务被系统终止后可尝试辅助恢复；能否恢复及所需时间取决于系统限制。",
-            isGranted = isAccessibilityServiceEnabled(context),
-            actionLabel = "去设置",
-            onClick = { openAccessibilitySettings(context) }
-        ),
         PermissionItem(
             title = "允许自启动",
             description = getAutoStartDescription(manufacturer),
@@ -78,7 +84,7 @@ fun KeepAliveGuideScreen(
         ),
         PermissionItem(
             title = "关闭电池优化",
-            description = "允许应用在后台不受电池优化限制，持续运行",
+            description = "后台运行",
             isGranted = isBatteryOptimizationDisabled(context),
             actionLabel = "去设置",
             onClick = { openBatteryOptimizationSettings(context) }
@@ -98,11 +104,15 @@ fun KeepAliveGuideScreen(
             onClick = {}
         ),
         PermissionItem(
-            title = "通知权限",
-            description = "确保通知权限已开启，服务通知是保活的关键",
-            isGranted = false,
-            actionLabel = "去设置",
-            onClick = { openNotificationSettings(context) }
+            title = "通知",
+            description = "服务通知",
+            isGranted = notifGranted,
+            actionLabel = "开启",
+            onClick = {
+                if (Build.VERSION.SDK_INT >= 33) {
+                    notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                }
+            }
         )
     )
 
@@ -152,16 +162,9 @@ fun KeepAliveGuideScreen(
                     Spacer(modifier = Modifier.width(12.dp))
                     Column {
                         Text(
-                            text = "为什么需要这些设置？",
+                            text = "划掉应用会杀进程",
                             style = MaterialTheme.typography.titleMedium,
                             color = MaterialTheme.colorScheme.onErrorContainer
-                        )
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Text(
-                            text = "ColorOS、MIUI等国产系统会在用户划掉应用时强制杀死进程，导致代理中断。\n\n" +
-                                    "开启以下权限后，应用才能在后台持续运行，保持代理连接和通知显示。",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.9f)
                         )
                     }
                 }
@@ -402,47 +405,9 @@ private fun openAppInfoSettings(context: Context) {
     } catch (_: Exception) {}
 }
 
-private fun openNotificationSettings(context: Context) {
-    try {
-        val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
-            putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
-        }
-        context.startActivity(intent)
-    } catch (_: Exception) {
-        val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
-        intent.data = Uri.parse("package:${context.packageName}")
-        context.startActivity(intent)
-    }
-}
-
-private fun isAccessibilityServiceEnabled(context: Context): Boolean {
-    val serviceName = "${context.packageName}/com.moi.lumine.keepalive.KeepAliveAccessibilityService"
-    val enabledServices = Settings.Secure.getString(
-        context.contentResolver,
-        Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
-    ) ?: return false
-    return enabledServices.split(":").any { it.equals(serviceName, ignoreCase = true) }
-}
-
-private fun openAccessibilitySettings(context: Context) {
-    try {
-        val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
-        context.startActivity(intent)
-    } catch (_: Exception) {
-        try {
-            val intent = Intent().apply {
-                component = ComponentName(
-                    "com.coloros.safecenter",
-                    "com.coloros.safecenter无障碍.AccessibilityListActivity"
-                )
-            }
-            context.startActivity(intent)
-        } catch (_: Exception) {
-            try {
-                val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
-                intent.data = Uri.parse("package:${context.packageName}")
-                context.startActivity(intent)
-            } catch (_: Exception) {}
-        }
-    }
+private fun isNotificationGranted(context: Context): Boolean {
+    if (Build.VERSION.SDK_INT < 33) return true
+    return ContextCompat.checkSelfPermission(
+        context, Manifest.permission.POST_NOTIFICATIONS
+    ) == PackageManager.PERMISSION_GRANTED
 }

@@ -227,14 +227,12 @@ fun MainContainer(requestVpnPermission: Boolean = false) {
             }
             composable(Screen.Settings.route) { GlobalSettingsScreen(navController, viewModel) }
             composable(Screen.Logs.route) { LogScreen(navController, viewModel) }
-            composable(Screen.Proxies.route) { ProxiesScreen(navController, viewModel) }
-            composable(Screen.Routing.route) { RoutingScreen(navController, viewModel) }
+            composable(Screen.Nat64.route) { ProxiesScreen(navController, viewModel) }
             composable(Screen.AppRouting.route) { AppRoutingScreen(navController, viewModel) }
             composable(Screen.Dns.route) { DnsScreen(navController, viewModel) }
             composable(Screen.KeepAlive.route) {
                 com.moi.lumine.keepalive.KeepAliveGuideScreen(navController)
             }
-            composable(Screen.About.route) { AboutScreen(navController) }
         }
     }
 }

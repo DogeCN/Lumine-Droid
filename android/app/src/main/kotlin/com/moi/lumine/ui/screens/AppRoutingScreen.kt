@@ -178,12 +178,6 @@ fun AppRoutingScreen(navController: NavController, viewModel: ConfigViewModel) {
                 .padding(innerPadding)
                 .padding(horizontal = 16.dp)
         ) {
-            Text(
-                text = "逐应用出口：直连 = 不经隧道（修改需重启代理）；WARP = 强制经 WARP 出口且不受分流规则限制（会话内生效，需 Android 10+）；默认 = 跟随全局路由策略。",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 10.dp)
-            )
             Spacer(modifier = Modifier.height(8.dp))
             OutlinedTextField(
                 value = query,
