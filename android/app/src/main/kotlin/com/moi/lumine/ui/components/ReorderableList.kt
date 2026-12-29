@@ -1,9 +1,11 @@
 package com.moi.lumine.ui.components
 
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.runtime.Composable
@@ -15,6 +17,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import kotlin.math.roundToInt
 
@@ -35,10 +38,7 @@ fun <T> ReorderableLazyColumn(
     onDragEnd: () -> Unit,
     modifier: Modifier = Modifier,
     contentPadding: PaddingValues = PaddingValues(0.dp),
-    verticalArrangement: androidx.compose.foundation.layout.Arrangement.Vertical =
-        androidx.compose.foundation.layout.Arrangement.spacedBy(
-            androidx.compose.ui.unit.Dp(8f)
-        ),
+    verticalArrangement: Arrangement.Vertical = Arrangement.spacedBy(8.dp),
     itemContent: @Composable (item: T, index: Int, dragHandleModifier: Modifier) -> Unit
 ) {
     var draggingIndex by androidx.compose.runtime.remember { mutableStateOf<Int?>(null) }
