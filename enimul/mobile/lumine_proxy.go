@@ -102,9 +102,6 @@ func (p *LumineProxy) DialContext(ctx context.Context, m *metadata.Metadata) (re
 		if len(targets) == 0 {
 			targets = []string{target}
 		}
-		if lumine.NAT64LoadBalanced() && len(targets) > 1 {
-			conn, err = raceDialCandidates(ctx, dialer, targets, plan.NAT64Prefixes, logger)
-		} else {
 		for i, candidate := range targets {
 			conn, err = dialer.DialContext(ctx, "tcp", candidate)
 			if err == nil {
@@ -117,7 +114,6 @@ func (p *LumineProxy) DialContext(ctx context.Context, m *metadata.Metadata) (re
 				lumine.ReportNAT64DialResult(plan.NAT64Prefixes[i], false)
 				logger.Info("NAT64 node failed, trying next: ", plan.NAT64Prefixes[i], ": ", err)
 			}
-		}
 		}
 	}
 	if err != nil {
@@ -558,53 +554,3 @@ func joinAnswerParts(parts []string) string {
 	return result
 }
 
-// raceDialCandidates is the load-balanced NAT64 dial path: every
-// candidate is dialed concurrently and the first success wins. The
-// race context is cancelled for the losers; any connection that
-// slipped through after the win is closed by a drain goroutine.
-// Candidates that genuinely failed are reported to pool health.
-func raceDialCandidates(ctx context.Context, dialer *net.Dialer, targets, prefixes []string, logger log.Logger) (net.Conn, error) {
-	type outcome struct {
-		idx  int
-		conn net.Conn
-		err  error
-	}
-	raceCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	results := make(chan outcome, len(targets))
-	for i, candidate := range targets {
-		go func(idx int, addr string) {
-			c, err := dialer.DialContext(raceCtx, "tcp", addr)
-			results <- outcome{idx: idx, conn: c, err: err}
-		}(i, candidate)
-	}
-	var lastErr error
-	received := 0
-	for range targets {
-		r := <-results
-		received++
-		if r.err == nil {
-			if r.idx < len(prefixes) {
-				lumine.ReportNAT64DialResult(prefixes[r.idx], true)
-			}
-			remaining := len(targets) - received
-			go func() {
-				for ; remaining > 0; remaining-- {
-					extra := <-results
-					if extra.conn != nil {
-						extra.conn.Close()
-					}
-				}
-			}()
-			return r.conn, nil
-		}
-		lastErr = r.err
-		if r.idx < len(prefixes) {
-			lumine.ReportNAT64DialResult(prefixes[r.idx], false)
-			if logger != nil {
-				logger.Info("NAT64 node dial failed: ", prefixes[r.idx], ": ", r.err)
-			}
-		}
-	}
-	return nil, lastErr
-}

@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material3.AlertDialog
@@ -27,7 +28,8 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -93,12 +95,15 @@ fun ProxiesScreen(navController: NavController, viewModel: ConfigViewModel) {
         notice = "已保存"
     }
 
-    fun setMode(failover: Boolean) {
-        viewModel.updateConfig(config.copy(dns = config.dns.copy(nat64Enabled = failover)))
+    fun setFailover(on: Boolean) {
+        viewModel.updateConfig(config.copy(dns = config.dns.copy(nat64Enabled = on)))
         viewModel.saveConfig()
     }
 
-    val failoverOn = config.dns.nat64Enabled != false
+    fun setLoadBalance(on: Boolean) {
+        viewModel.updateConfig(config.copy(dns = config.dns.copy(nat64LoadBalance = on)))
+        viewModel.saveConfig()
+    }
 
     Scaffold(
         topBar = {
@@ -157,20 +162,40 @@ fun ProxiesScreen(navController: NavController, viewModel: ConfigViewModel) {
                 ),
                 elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
             ) {
-                Row(
-                    modifier = Modifier.padding(16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                Column(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
                 ) {
-                    FilterChip(
-                        selected = failoverOn,
-                        onClick = { setMode(true) },
-                        label = { Text("故障转移") }
-                    )
-                    FilterChip(
-                        selected = !failoverOn,
-                        onClick = { setMode(false) },
-                        label = { Text("负载均衡") }
-                    )
+                    Row(
+                        modifier = Modifier.padding(vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "故障转移",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Switch(
+                            checked = config.dns.nat64Enabled != false,
+                            onCheckedChange = { setFailover(it) }
+                        )
+                    }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    Row(
+                        modifier = Modifier.padding(vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "负载均衡",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Switch(
+                            checked = config.dns.nat64LoadBalance == true,
+                            onCheckedChange = { setLoadBalance(it) }
+                        )
+                    }
                 }
             }
 

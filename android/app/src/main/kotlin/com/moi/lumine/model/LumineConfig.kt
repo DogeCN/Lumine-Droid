@@ -110,6 +110,7 @@ data class DnsConfig(
     @Json(name = "doh_socks5_addr") val dohSocks5Addr: String = "",
     /** When false, NAT64 dials try only the first pool node (no failover). Null/true = failover on. */
     @Json(name = "nat64_enabled") val nat64Enabled: Boolean? = null
+    @Json(name = "nat64_load_balance") val nat64LoadBalance: Boolean? = null,
 ) {
     /** New structured nodes take precedence; legacy configs inherit the old global type. */
     fun effectiveUpstreams(): List<DnsUpstream> = upstreams?.takeIf { it.isNotEmpty() }

@@ -82,10 +82,14 @@ type DNSConfig struct {
 
 	DoHSocks5Addr string `json:"doh_socks5_addr"`
 
-	// NAT64Enabled selects the NAT64 pool dial mode: nil/true = serial
-	// failover (try nodes in order); false = load balancing (race all
-	// pool nodes concurrently, first success wins).
+	// NAT64Enabled is the failover switch: nil/true = try every pool
+	// candidate in order; false = first candidate only.
 	NAT64Enabled *bool `json:"nat64_enabled,omitempty"`
+	// Nat64LoadBalance is the load-balancing switch (independent):
+	// it shuffles the candidate order before dialing. Combined with
+	// failover it yields randomized-order failover; without failover
+	// it picks one random candidate instead of the first.
+	Nat64LoadBalance *bool `json:"nat64_load_balance,omitempty"`
 }
 
 func exchangeUpstream(req *dns.Msg) (*dns.Msg, error) {
