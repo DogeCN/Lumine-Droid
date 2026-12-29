@@ -60,10 +60,6 @@ class ConfigRepository(private val context: Context) {
         return migrated
     }
 
-    // The Cloudflare Gateway bootstrap pin is DNS infrastructure, not a
-    // traffic rule: resolving the DoH endpoint itself depends on it.
-    private const val GATEWAY_BOOTSTRAP_DOMAIN = "xwfpeb16ii.cloudflare-gateway.com"
-
     private fun appLayerPolicy(p: Policy): Policy? = when {
         p.mode == "block" -> Policy(mode = "block")
         p.mode == "warp" -> Policy(mode = "warp")
@@ -461,6 +457,10 @@ class ConfigRepository(private val context: Context) {
     }
 
     companion object {
+        // The Cloudflare Gateway bootstrap pin is DNS infrastructure, not a
+        // traffic rule: resolving the DoH endpoint itself depends on it.
+        private const val GATEWAY_BOOTSTRAP_DOMAIN = "xwfpeb16ii.cloudflare-gateway.com"
+
         // Shared across repository instances in this process. This does not make
         // preferences and configuration files a single crash-safe transaction.
         private val configLock = Any()
