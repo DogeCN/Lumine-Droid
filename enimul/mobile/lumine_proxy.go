@@ -2,11 +2,14 @@ package mobile
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
+	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	lumine "github.com/lzpls/enimul/internal/core"
@@ -16,6 +19,72 @@ import (
 	"github.com/xjasonlyu/tun2socks/v2/metadata"
 	"github.com/xjasonlyu/tun2socks/v2/proxy/proto"
 )
+
+// warpAffinity remembers destinations whose direct path failed at
+// dial time (refused/timeout: IP-level blocking) or mid-transfer
+// (injected reset), so the next flows to them go straight via the
+// WARP tunnel instead of paying the failure first. Entries expire
+// after warpAffinityTTL; this is a learned shortcut, never a
+// config change — blocked rules still apply before it.
+var warpAffinityState = struct {
+	sync.Mutex
+	expiry map[string]time.Time
+}{expiry: make(map[string]time.Time)}
+
+const warpAffinityTTL = 10 * time.Minute
+
+func affinityKeyOf(plan lumine.DialPlan) string {
+	if plan.RecoveredDomain != "" {
+		return plan.RecoveredDomain
+	}
+	if plan.TargetHost != "" {
+		return plan.TargetHost
+	}
+	return plan.OriginHost
+}
+
+func warpAffinityHit(key string) bool {
+	if key == "" {
+		return false
+	}
+	warpAffinityState.Lock()
+	defer warpAffinityState.Unlock()
+	exp, ok := warpAffinityState.expiry[key]
+	if !ok {
+		return false
+	}
+	if time.Now().After(exp) {
+		delete(warpAffinityState.expiry, key)
+		return false
+	}
+	return true
+}
+
+func learnWarpAffinity(key string) {
+	if key == "" {
+		return
+	}
+	warpAffinityState.Lock()
+	defer warpAffinityState.Unlock()
+	if len(warpAffinityState.expiry) > 512 {
+		warpAffinityState.expiry = make(map[string]time.Time)
+	}
+	warpAffinityState.expiry[key] = time.Now().Add(warpAffinityTTL)
+}
+
+// isDialBlockError classifies stage-1 (dial-time) blocking evidence:
+// the peer/socket refused or never answered, as opposed to local
+// errors (bad address, canceled context) that retrying elsewhere
+// cannot fix.
+func isDialBlockError(err error) bool {
+	if errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.ETIMEDOUT) ||
+		errors.Is(err, syscall.EHOSTUNREACH) || errors.Is(err, syscall.ENETUNREACH) {
+		return true
+	}
+	s := err.Error()
+	return strings.Contains(s, "connection refused") || strings.Contains(s, "i/o timeout") ||
+		strings.Contains(s, "network is unreachable") || strings.Contains(s, "no route to host")
+}
 
 type LumineProxy struct{}
 
@@ -86,11 +155,15 @@ func (p *LumineProxy) DialContext(ctx context.Context, m *metadata.Metadata) (re
 		return nil, fmt.Errorf("blocked by policy: %s", originHost)
 	}
 
-	// Policy-selected WARP egress: rules stay in charge (blocking
-	// above already applied), but the connection itself leaves via
-	// the WARP tunnel instead of a direct/NAT64 dial, with no
-	// desync wrapping. Fake-IP targets go back to pure resolutions.
-	if plan.Policy.Mode == lumine.ModeWarp {
+	affinityKey := affinityKeyOf(plan)
+	viaAffinity := plan.Policy.Mode != lumine.ModeWarp && warpAffinityHit(affinityKey)
+
+	// Policy-selected (or learned-affinity) WARP egress: rules stay
+	// in charge (blocking above already applied), but the
+	// connection itself leaves via the WARP tunnel instead of a
+	// direct/NAT64 dial, with no desync wrapping. Fake-IP targets
+	// go back to pure resolutions.
+	if plan.Policy.Mode == lumine.ModeWarp || viaAffinity {
 		warpTarget := plan.TargetAddress()
 		if lumine.IsFakeIP(originHost) {
 			if pure, ok := lumine.PureResolveForWarp(originHost); ok {
@@ -99,7 +172,11 @@ func (p *LumineProxy) DialContext(ctx context.Context, m *metadata.Metadata) (re
 				logger.Error("Policy WARP route: fake-ip destination has no pure resolution: ", originHost)
 			}
 		}
-		logger.Info("Policy route: WARP ->", warpTarget)
+		if viaAffinity {
+			logger.Info("Affinity route: WARP (learned) ->", warpTarget)
+		} else {
+			logger.Info("Policy route: WARP ->", warpTarget)
+		}
 		wconn, werr := dialWarpTCP(ctx, warpTarget)
 		if werr != nil {
 			logger.Error("Connection failed:", werr)
@@ -141,12 +218,42 @@ func (p *LumineProxy) DialContext(ctx context.Context, m *metadata.Metadata) (re
 			}
 		}
 	}
+	if err != nil && route == 0 && isDialBlockError(err) {
+		// Stage-1 blocking (SYN refused/timed out): remember this
+		// destination prefers the WARP egress and retry once over
+		// the tunnel right away, instead of failing the flow.
+		learnWarpAffinity(affinityKey)
+		logger.Error("Connection failed:", err, " (dial-blocked; learned WARP affinity for ", affinityKey, ", retrying via WARP)")
+		warpTarget := plan.TargetAddress()
+		if len(plan.NAT64Prefixes) > 0 || lumine.IsFakeIP(plan.TargetHost) {
+			host := originHost
+			if lumine.IsFakeIP(originHost) {
+				if pure, ok := lumine.PureResolveForWarp(originHost); ok {
+					host = pure
+				}
+			}
+			warpTarget = net.JoinHostPort(host, fmt.Sprintf("%d", m.DstPort))
+		}
+		if wconn, werr := dialWarpTCP(ctx, warpTarget); werr == nil {
+			lumine.IncTCPConn()
+			logDialPlan(logger, "TCP", plan, warpTarget)
+			return lumine.NewSessionConnLogged(wconn, logger, warpTarget), nil
+		} else {
+			logger.Error("WARP fallback failed:", werr)
+		}
+		return nil, err
+	}
 	if err != nil {
 		logger.Error("Connection failed:", err)
 		return nil, err
 	}
 	lumine.IncTCPConn()
-	conn = lumine.NewSessionConnLogged(conn, logger, target)
+	conn = lumine.NewSessionConnLoggedOnErr(conn, logger, target, func(terr error) {
+		if strings.Contains(terr.Error(), "reset by peer") {
+			learnWarpAffinity(affinityKey)
+			logger.Info("WARP affinity learned for ", affinityKey, ": mid-transfer reset")
+		}
+	})
 
 	logDialPlan(logger, "TCP", plan, target)
 	switch plan.Policy.Mode {
@@ -194,7 +301,7 @@ func (p *LumineProxy) DialUDP(m *metadata.Metadata) (retPC net.PacketConn, retEr
 				Source: lumine.RequestSourceMobile,
 				Host:   m.DstIP.String(),
 				Port:   int(m.DstPort),
-			}, logger); perr == nil && !plan.Blocked && plan.Policy.Mode == lumine.ModeWarp {
+			}, logger); perr == nil && !plan.Blocked && (plan.Policy.Mode == lumine.ModeWarp || warpAffinityHit(affinityKeyOf(plan))) {
 				logger.Info("Policy route: WARP UDP ->", m.DestinationAddress())
 				route = 1
 				packetConn, err = newWarpPacketConn()

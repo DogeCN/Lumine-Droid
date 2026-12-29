@@ -113,6 +113,7 @@ type sessionConn struct {
 	errLog    log.Logger
 	target    string
 	errLogged atomic.Bool
+	onErr     func(error)
 }
 
 func (c *sessionConn) noteErr(op string, err error) {
@@ -124,6 +125,9 @@ func (c *sessionConn) noteErr(op string, err error) {
 	}
 	if c.errLogged.CompareAndSwap(false, true) {
 		c.errLog.Error("Connection lost during transfer: ", c.target, " ", op, ": ", err)
+		if c.onErr != nil {
+			c.onErr(err)
+		}
 	}
 }
 
@@ -149,6 +153,13 @@ func NewSessionConn(conn net.Conn) net.Conn {
 // error logging under the given session logger.
 func NewSessionConnLogged(conn net.Conn, logger log.Logger, target string) net.Conn {
 	return &sessionConn{Conn: conn, errLog: logger, target: target}
+}
+
+// NewSessionConnLoggedOnErr additionally invokes onErr with the first
+// mid-transfer transport error (after it has been logged), letting
+// the caller learn from it (e.g. record a route affinity).
+func NewSessionConnLoggedOnErr(conn net.Conn, logger log.Logger, target string, onErr func(error)) net.Conn {
+	return &sessionConn{Conn: conn, errLog: logger, target: target, onErr: onErr}
 }
 
 type sessionPacketConn struct {
