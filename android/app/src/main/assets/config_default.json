@@ -50,6 +50,16 @@
     },
     "xwfpeb16ii.cloudflare-gateway.com": {
       "host": "cdn.rpnet.cc"
+    },
+    "*.admin.microsoft.com;*.bingapis.com;*.login.live.com;*.login.microsoftonline.com;*.m365.cloud.microsoft;*.strate.office.com;admin.microsoft.com;bingapis.com;login.live.com;login.microsoftonline.com;m365.cloud.microsoft;strate.office.com": {
+      "mode": "direct",
+      "nat64": true
+    },
+    "*.arena.ai;*.character.ai;*.chatgpt.com;*.claude.ai;*.grok.com;*.openai.com;*.poe.com;*.x.ai;arena.ai;character.ai;chatgpt.com;claude.ai;grok.com;openai.com;poe.com;x.ai": {
+      "nat64": true
+    },
+    "*.facebook.com;*.facebook.net;*.fb.com;*.fbcdn.net;*.fbsbx.com;*.meta.ai;*.meta.com;facebook.com;facebook.net;fb.com;fbcdn.net;fbsbx.com;meta.ai;meta.com": {
+      "nat64": true
     }
   },
   "nat64_nodes": [

@@ -53,17 +53,24 @@ class ConfigRepository(private val context: Context) {
         and NAT64-on (the app-layer refusal mark). Exit/mode selection
         below the rules is learned at runtime now. */
     private fun migrateIfNeeded(name: String, parsed: LumineConfig): LumineConfig {
-        if (prefs.getBoolean(KEY_LEARN_REBUILD, false)) return parsed
-        val migrated = rebuildAppLayerRules(parsed)
-        if (migrated != parsed) saveConfigLocked(name, migrated)
-        prefs.edit().putBoolean(KEY_LEARN_REBUILD, true).apply()
-        return migrated
+        var result = parsed
+        if (!prefs.getBoolean(KEY_LEARN_REBUILD, false)) {
+            result = rebuildAppLayerRules(result)
+            prefs.edit().putBoolean(KEY_LEARN_REBUILD, true).apply()
+        }
+        if (!prefs.getBoolean(KEY_NAT64_RESTORE, false)) {
+            result = restoreAppLayerNat64(result)
+            prefs.edit().putBoolean(KEY_NAT64_RESTORE, true).apply()
+        }
+        if (result != parsed) saveConfigLocked(name, result)
+        return result
     }
 
     private fun appLayerPolicy(p: Policy): Policy? = when {
         p.mode == "block" -> Policy(mode = "block")
         p.mode == "warp" -> Policy(mode = "warp")
-        p.mode == "direct" || p.mode == "transparent" -> Policy(mode = "direct")
+        p.mode == "direct" || p.mode == "transparent" ->
+            if (p.nat64 == true) Policy(mode = "direct", nat64 = true) else Policy(mode = "direct")
         p.nat64 == true -> Policy(nat64 = true)
         else -> null
     }
@@ -95,6 +102,28 @@ class ConfigRepository(private val context: Context) {
             ipPolicies = remap(config.ipPolicies),
             disabledRules = disabled
         )
+    }
+
+    /** App-layer refusal marks: targets that reject mainland IPs over
+        HTTP (AI services, Meta, Microsoft login) — the TCP connection
+        succeeds and the refusal is an HTTP 403, so L4 learning can
+        never observe it. These nat64 marks are shipped policy; this
+        one-time top-up restores them for installs whose first rebuild
+        dropped the mark (direct-branch precedence) or started from
+        the emptied seed. User-disabled groups are left alone. */
+    private fun restoreAppLayerNat64(config: LumineConfig): LumineConfig {
+        var domains = config.domainPolicies
+        for ((key, mark) in NAT64_REFUSAL_GROUPS) {
+            if (key in config.disabledRules) continue
+            val cur = domains[key]
+            domains = when {
+                cur == null -> domains + (key to mark)
+                cur.nat64 == true -> domains
+                else -> domains + (key to cur.copy(nat64 = true))
+            }
+        }
+        return if (domains == config.domainPolicies) config
+            else config.copy(domainPolicies = domains)
     }
 
     /** bootstrap_ip is removed: legacy values parse for tolerance but
@@ -471,6 +500,19 @@ class ConfigRepository(private val context: Context) {
         private const val KEY_CRASH_COUNTER = "crash_restart_counter"
         private const val KEY_CRASH_WINDOW_START = "crash_restart_window_start"
         private const val KEY_LEARN_REBUILD = "learn_rebuild_v1"
+        private const val KEY_NAT64_RESTORE = "nat64_refusal_restore_v1"
+
+        // Groups carrying the app-layer refusal nat64 mark in the seed
+        // config (see restoreAppLayerNat64). Keys must match the seed
+        // grouping verbatim.
+        private val NAT64_REFUSAL_GROUPS = listOf(
+            "*.admin.microsoft.com;*.bingapis.com;*.login.live.com;*.login.microsoftonline.com;*.m365.cloud.microsoft;*.strate.office.com;admin.microsoft.com;bingapis.com;login.live.com;login.microsoftonline.com;m365.cloud.microsoft;strate.office.com" to
+                Policy(mode = "direct", nat64 = true),
+            "*.arena.ai;*.character.ai;*.chatgpt.com;*.claude.ai;*.grok.com;*.openai.com;*.poe.com;*.x.ai;arena.ai;character.ai;chatgpt.com;claude.ai;grok.com;openai.com;poe.com;x.ai" to
+                Policy(nat64 = true),
+            "*.facebook.com;*.facebook.net;*.fb.com;*.fbcdn.net;*.fbsbx.com;*.meta.ai;*.meta.com;facebook.com;facebook.net;fb.com;fbcdn.net;fbsbx.com;meta.ai;meta.com" to
+                Policy(nat64 = true)
+        )
         private const val CRASH_WINDOW_MS = 60_000L
     }
 }

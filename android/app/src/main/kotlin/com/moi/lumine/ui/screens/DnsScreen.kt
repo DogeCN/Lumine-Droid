@@ -302,7 +302,6 @@ private fun DnsNodeCard(
                 modifier = Modifier
                     .width(26.dp)
                     .fillMaxHeight()
-                    .background(scheme.surfaceContainerHigh)
                     .then(dragHandleModifier),
                 contentAlignment = Alignment.Center
             ) {
@@ -311,7 +310,7 @@ private fun DnsNodeCard(
                         .width(4.dp)
                         .height(36.dp)
                         .background(
-                            scheme.onSurfaceVariant.copy(alpha = 0.45f),
+                            scheme.onSurfaceVariant.copy(alpha = 0.6f),
                             CircleShape
                         )
                 )
