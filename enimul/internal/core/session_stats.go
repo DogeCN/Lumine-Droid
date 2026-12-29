@@ -114,6 +114,8 @@ type sessionConn struct {
 	target    string
 	errLogged atomic.Bool
 	onErr     func(error)
+	onWin     func()
+	winLogged atomic.Bool
 }
 
 func (c *sessionConn) noteErr(op string, err error) {
@@ -134,6 +136,11 @@ func (c *sessionConn) noteErr(op string, err error) {
 func (c *sessionConn) Read(p []byte) (int, error) {
 	n, err := c.Conn.Read(p)
 	AddRxBytes(n)
+	if n > 0 && c.onWin != nil && c.winLogged.CompareAndSwap(false, true) {
+		// First response bytes: the full path (dial, handshake,
+		// first record) works at the level this conn used.
+		c.onWin()
+	}
 	c.noteErr("read", err)
 	return n, err
 }
@@ -160,6 +167,12 @@ func NewSessionConnLogged(conn net.Conn, logger log.Logger, target string) net.C
 // the caller learn from it (e.g. record a route affinity).
 func NewSessionConnLoggedOnErr(conn net.Conn, logger log.Logger, target string, onErr func(error)) net.Conn {
 	return &sessionConn{Conn: conn, errLog: logger, target: target, onErr: onErr}
+}
+
+// NewSessionConnFull is NewSessionConnLoggedOnErr plus onWin, invoked
+// once with no arguments when the first response bytes arrive.
+func NewSessionConnFull(conn net.Conn, logger log.Logger, target string, onErr func(error), onWin func()) net.Conn {
+	return &sessionConn{Conn: conn, errLog: logger, target: target, onErr: onErr, onWin: onWin}
 }
 
 type sessionPacketConn struct {
