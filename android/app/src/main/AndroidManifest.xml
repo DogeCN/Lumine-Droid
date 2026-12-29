@@ -19,6 +19,7 @@
     </queries>
 
     <application
+        android:enableOnBackInvokedCallback="true"
         android:name=".LumineApp"
         android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"

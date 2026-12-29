@@ -3,6 +3,11 @@ package com.moi.lumine.ui.screens
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -30,11 +35,10 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Assignment
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.PowerSettingsNew
-import androidx.compose.material.icons.filled.ArrowDownward
-import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.ArrowDropUp
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.PhoneAndroid
@@ -43,9 +47,7 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -60,8 +62,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -113,59 +116,39 @@ fun HomeScreen(
         }
 
         item {
-            MenuGroup {
-                MenuRow(Icons.Default.Language, "NAT64 设置") { navController.navigate(Screen.Nat64.route) }
-                MenuDivider()
-                MenuRow(Icons.Default.Tune, "分流规则") { navController.navigate(Screen.Rules.route) }
-                MenuDivider()
-                MenuRow(Icons.Default.PhoneAndroid, "分应用路由") { navController.navigate(Screen.AppRouting.route) }
-                MenuDivider()
-                MenuRow(Icons.Default.Dns, "DNS 设置") { navController.navigate(Screen.Dns.route) }
-                MenuDivider()
-                MenuRow(Icons.AutoMirrored.Filled.Assignment, "实时日志") { navController.navigate(Screen.Logs.route) }
-                MenuDivider()
-                MenuRow(Icons.Default.Settings, "系统设置") { navController.navigate(Screen.Settings.route) }
-                MenuDivider()
-                MenuRow(Icons.Default.Security, "保活设置") { navController.navigate(Screen.KeepAlive.route) }
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    MenuCard(Icons.Default.Language, "NAT64 设置", Modifier.weight(1f)) {
+                        navController.navigate(Screen.Nat64.route)
+                    }
+                    MenuCard(Icons.Default.Tune, "分流规则", Modifier.weight(1f)) {
+                        navController.navigate(Screen.Rules.route)
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    MenuCard(Icons.Default.PhoneAndroid, "分应用路由", Modifier.weight(1f)) {
+                        navController.navigate(Screen.AppRouting.route)
+                    }
+                    MenuCard(Icons.Default.Dns, "DNS 设置", Modifier.weight(1f)) {
+                        navController.navigate(Screen.Dns.route)
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    MenuCard(Icons.AutoMirrored.Filled.Assignment, "实时日志", Modifier.weight(1f)) {
+                        navController.navigate(Screen.Logs.route)
+                    }
+                    MenuCard(Icons.Default.Settings, "系统设置", Modifier.weight(1f)) {
+                        navController.navigate(Screen.Settings.route)
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    MenuCard(Icons.Default.Security, "保活设置", Modifier.weight(1f)) {
+                        navController.navigate(Screen.KeepAlive.route)
+                    }
+                    Spacer(modifier = Modifier.weight(1f))
+                }
             }
         }
-
-        item {
-            val context = LocalContext.current
-            val versionName = remember {
-                runCatching {
-                    context.packageManager.getPackageInfo(context.packageName, 0)
-                }.getOrNull()?.versionName ?: "unknown"
-            }
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 6.dp),
-                horizontalArrangement = Arrangement.Center,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                FooterChip("v$versionName")
-                Spacer(modifier = Modifier.width(8.dp))
-                FooterChip("enimul")
-                Spacer(modifier = Modifier.width(8.dp))
-                FooterChip("AGPL-3.0")
-            }
-        }
-    }
-}
-
-@Composable
-private fun FooterChip(text: String) {
-    Surface(
-        shape = CircleShape,
-        color = MaterialTheme.colorScheme.surfaceContainerLow
-    ) {
-        Text(
-            text = text,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-        )
     }
 }
 
@@ -201,8 +184,8 @@ private fun SessionBadges(active: Boolean) {
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        StatBadge(icon = Icons.Default.ArrowDownward, value = down)
-        StatBadge(icon = Icons.Default.ArrowUpward, value = up)
+        StatBadge(icon = Icons.Default.ArrowDropDown, value = down)
+        StatBadge(icon = Icons.Default.ArrowDropUp, value = up)
         StatBadge(label = "TCP", value = tcp)
         StatBadge(label = "UDP", value = udp)
         WarpBadge(warpState)
@@ -218,7 +201,15 @@ private fun WarpBadge(state: String) {
         "failed" -> Color(0xFF7F1D1D) to Color(0xFFFCA5A5)
         else -> scheme.surfaceContainerLow to scheme.onSurfaceVariant
     }
-    Surface(shape = CircleShape, color = container) {
+    Surface(
+        shape = CircleShape,
+        color = container,
+        modifier = if (state == "failed") {
+            Modifier.clickable { runCatching { mobile.Mobile.retryWarpRoute() } }
+        } else {
+            Modifier
+        }
+    ) {
         Row(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -312,10 +303,37 @@ fun StatusCard(isConnected: Boolean, statusMessage: String, isBusy: Boolean, onC
     }
     val summary = statusMessage
 
+    val infiniteTransition = rememberInfiniteTransition(label = "card_shimmer")
+    val shimmerProgress by infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1400, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "card_shimmer_progress"
+    )
+    val shimmerColor = contentColor.copy(alpha = 0.14f)
+
     Card(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick),
+            .clickable(onClick = onClick)
+            .drawWithContent {
+                drawContent()
+                if (isBusy) {
+                    val bandWidth = size.width * 0.4f
+                    val startX = -bandWidth + shimmerProgress * (size.width + bandWidth)
+                    drawRect(
+                        brush = Brush.horizontalGradient(
+                            colors = listOf(Color.Transparent, shimmerColor, Color.Transparent),
+                            startX = startX,
+                            endX = startX + bandWidth
+                        ),
+                        size = size
+                    )
+                }
+            },
         shape = MaterialTheme.shapes.extraLarge,
         colors = CardDefaults.cardColors(
             containerColor = containerColor,
@@ -386,22 +404,19 @@ fun StatusCard(isConnected: Boolean, statusMessage: String, isBusy: Boolean, onC
                     )
                 )
             }
-            if (isBusy) {
-                LinearProgressIndicator(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(4.dp),
-                    color = scheme.primary
-                )
-            }
         }
     }
 }
 
 @Composable
-private fun MenuGroup(content: @Composable () -> Unit) {
+private fun MenuCard(
+    icon: ImageVector,
+    title: String,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
     Card(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier.clickable { onClick() },
         shape = MaterialTheme.shapes.extraLarge,
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -409,55 +424,32 @@ private fun MenuGroup(content: @Composable () -> Unit) {
         ),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
     ) {
-        Column {
-            content()
-        }
-    }
-}
-
-@Composable
-private fun MenuDivider() {
-    HorizontalDivider(
-        modifier = Modifier.padding(start = 72.dp),
-        color = MaterialTheme.colorScheme.outlineVariant
-    )
-}
-
-@Composable
-private fun MenuRow(icon: ImageVector, title: String, onClick: () -> Unit) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable { onClick() }
-            .padding(horizontal = 16.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Surface(
-            modifier = Modifier.size(40.dp),
-            shape = CircleShape,
-            color = MaterialTheme.colorScheme.secondaryContainer
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    modifier = Modifier.size(20.dp),
-                    tint = MaterialTheme.colorScheme.onSecondaryContainer
-                )
+            Surface(
+                modifier = Modifier.size(40.dp),
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.secondaryContainer
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp),
+                        tint = MaterialTheme.colorScheme.onSecondaryContainer
+                    )
+                }
             }
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
-        Spacer(modifier = Modifier.width(16.dp))
-        Text(
-            text = title,
-            style = MaterialTheme.typography.bodyLarge,
-            modifier = Modifier.weight(1f),
-            color = MaterialTheme.colorScheme.onSurface
-        )
-        Icon(
-            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant
-        )
     }
 }
 

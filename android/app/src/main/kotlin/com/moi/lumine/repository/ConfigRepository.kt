@@ -224,7 +224,7 @@ class ConfigRepository(private val context: Context) {
             ?: getSelectedConfigName()
     }
 
-    fun recordCrashRestart(): Boolean {
+    fun recordCrashRestart(): Int {
         val now = SystemClock.elapsedRealtime()
         val windowStart = prefs.getLong(KEY_CRASH_WINDOW_START, 0L)
         val counter = if (windowStart > 0L && now - windowStart <= CRASH_WINDOW_MS) {
@@ -237,7 +237,7 @@ class ConfigRepository(private val context: Context) {
             .putLong(KEY_CRASH_WINDOW_START, now)
             .putInt(KEY_CRASH_COUNTER, next)
             .apply()
-        return next >= MAX_CRASH_RESTARTS
+        return next
     }
 
     fun resetCrashCounter() {
@@ -414,7 +414,6 @@ class ConfigRepository(private val context: Context) {
         private const val KEY_CRASH_COUNTER = "crash_restart_counter"
         private const val KEY_CRASH_WINDOW_START = "crash_restart_window_start"
         private const val CRASH_WINDOW_MS = 60_000L
-        private const val MAX_CRASH_RESTARTS = 3
     }
 }
 

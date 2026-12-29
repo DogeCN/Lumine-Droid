@@ -59,9 +59,6 @@ class LumineVpnService : VpnService() {
     @Volatile private var coreOwnsTunFd = false
     @Volatile private var pendingStopRequested = false
     @Volatile private var coreStopIssued = false
-    @Volatile private var suppressAutoRestart = false
-    @Volatile private var lastWatchdogRecoveryAt = 0L
-    private var watchdogRecoveryAttempts = 0 // 仅 watchdog 协程内读写
 
     override fun onCreate() {
         super.onCreate()
@@ -82,11 +79,11 @@ class LumineVpnService : VpnService() {
                 }
             }
         }
-        if (repository.recordCrashRestart()) {
-            suppressAutoRestart = true
-            Log.w("LumineVpn", "Too many rapid restarts, suppressing auto-recovery")
+        val crashRestarts = repository.recordCrashRestart()
+        if (crashRestarts >= 2) {
+            Log.w("LumineVpn", "Service (re)created after abnormal exit; crash-restart count within window: $crashRestarts")
             serviceScope.launch {
-                FdDiag.dump(filesDir, "restart", "auto-recovery suppressed")
+                FdDiag.dump(filesDir, "restart", "abnormal restart count=$crashRestarts")
             }
         }
     }
@@ -96,7 +93,6 @@ class LumineVpnService : VpnService() {
         if (action == ACTION_STOP) {
             startForeground(NOTIFICATION_ID, buildNotification("正在停止代理"))
             repository.resetCrashCounter()
-            suppressAutoRestart = false
             repository.setVpnShouldRun(false)
             VpnRuntimeState.setStatus("stopping", "正在停止代理")
             stopVpn()
@@ -109,17 +105,6 @@ class LumineVpnService : VpnService() {
 
         if (requestedConfig != null) {
             repository.resetCrashCounter()
-            suppressAutoRestart = false
-        }
-
-        if (shouldRecover && suppressAutoRestart) {
-            Log.w("LumineVpn", "Suppressing auto-recovery after repeated crashes")
-            startForeground(NOTIFICATION_ID, buildNotification("已停止自动恢复"))
-            repository.setVpnShouldRun(false)
-            VpnRuntimeState.setActive(false)
-            VpnRuntimeState.setStatus("idle", "多次异常退出，已停止自动恢复代理")
-            stopSelf()
-            return START_NOT_STICKY
         }
 
         if (shouldRecover && VpnService.prepare(this) != null) {
@@ -511,19 +496,12 @@ class LumineVpnService : VpnService() {
                     continue
                 }
 
-                val now = SystemClock.elapsedRealtime()
-                if (now - lastWatchdogRecoveryAt > WATCHDOG_STABLE_RESET_MS) {
-                    watchdogRecoveryAttempts = 0
-                }
-                if (now - lastWatchdogRecoveryAt < WATCHDOG_RECOVERY_COOLDOWN_MS) {
-                    continue
-                }
-                lastWatchdogRecoveryAt = now
-
-                Log.w("LumineVpn", "Watchdog detected core/service desync, restarting VPN")
+                Log.e("LumineVpn", "核心已退出但服务仍认为代理在运行；不再自动恢复，等待用户手动重启")
                 VpnRuntimeState.setActive(false)
-                VpnRuntimeState.setStatus("starting", "检测到核心退出，正在恢复")
-                recoverVpnFromWatchdog()
+                VpnRuntimeState.setStatus("error", "核心已退出，请手动重启代理")
+                repository.setVpnShouldRun(false)
+                stopServiceShell()
+                break
             }
         }
     }
@@ -566,77 +544,6 @@ class LumineVpnService : VpnService() {
         runCatching { pfd?.close() }
     }
 
-
-    private suspend fun recoverVpnFromWatchdog() {
-        val attempts = ++watchdogRecoveryAttempts
-
-        if (repository.recordCrashRestart()) {
-            giveUpWatchdogRecovery("多次快速恢复，已停止自动恢复代理")
-            return
-        }
-        if (attempts > WATCHDOG_MAX_RECOVERY_ATTEMPTS) {
-            giveUpWatchdogRecovery("自动恢复次数达到上限，已停止恢复")
-            return
-        }
-
-        val claimed = synchronized(transitionLock) {
-            if (isStarting || isStopping || pendingStopRequested) {
-                false
-            } else {
-                isStopping = true
-                true
-            }
-        }
-        if (!claimed) {
-            return
-        }
-
-        try {
-            stopLogPump()
-            performCoreShutdownIfNeeded()
-
-            val tun = synchronized(transitionLock) {
-                val t = vpnInterface
-                vpnInterface = null
-                t
-            }
-            runCatching { tun?.close() }
-
-            closePendingTunFd()
-            coreStarted = false
-            coreOwnsTunFd = false
-            pendingStopRequested = false
-        } finally {
-            isStarting = false
-            isStopping = false
-        }
-
-        if (!repository.shouldVpnBeRunning()) {
-            stopServiceShell()
-            return
-        }
-
-        val backoffMs = minOf(
-            WATCHDOG_BACKOFF_BASE_MS shl (attempts - 1),
-            WATCHDOG_BACKOFF_MAX_MS
-        )
-        delay(backoffMs)
-
-        if (!repository.shouldVpnBeRunning()) {
-            stopServiceShell()
-            return
-        }
-        startVpn()
-    }
-
-    private suspend fun giveUpWatchdogRecovery(reason: String) {
-        Log.w("LumineVpn", "Watchdog recovery giving up: $reason")
-        suppressAutoRestart = true
-        repository.setVpnShouldRun(false)
-        VpnRuntimeState.setActive(false)
-        VpnRuntimeState.setStatus("error", reason)
-        stopServiceShell()
-    }
 
     private fun performCoreShutdownIfNeeded() {
         val shouldStopCore = synchronized(transitionLock) {
@@ -724,11 +631,6 @@ class LumineVpnService : VpnService() {
         private const val NOTIFICATION_CHANNEL_ID = "lumine_vpn"
         private const val NOTIFICATION_ID = 1001
         private const val WATCHDOG_INTERVAL_MS = 5_000L
-        private const val WATCHDOG_RECOVERY_COOLDOWN_MS = 15_000L
-        private const val WATCHDOG_BACKOFF_BASE_MS = 5_000L
-        private const val WATCHDOG_BACKOFF_MAX_MS = 5 * 60_000L
-        private const val WATCHDOG_MAX_RECOVERY_ATTEMPTS = 6
-        private const val WATCHDOG_STABLE_RESET_MS = 5 * 60_000L
 
         @Volatile
         var isServiceRunning = false

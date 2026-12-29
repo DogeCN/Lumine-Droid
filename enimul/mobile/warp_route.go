@@ -97,8 +97,11 @@ func StopWarpRoute() {
 }
 
 // WarpRouteStatus reports the selected-app WARP route state for UI:
-// "off" (not enabled), "starting", "on" (egress probe succeeded),
-// or "failed" (initialization failed, or probes never succeeded).
+// "off" (not enabled), "starting" (tunnel up, first probe pending),
+// "on" (egress probe succeeded), or "failed" (initialization
+// failed, or probes kept failing after the tunnel had been up).
+// Startup probe failures stay "starting": the first handshake takes
+// several seconds and must not flash red before it had a chance.
 func WarpRouteStatus() string {
 	warpRouteMu.RLock()
 	enabled := warpRouteEnabled
@@ -113,10 +116,33 @@ func WarpRouteStatus() string {
 	if warpRouteFailed.Load() {
 		return "failed"
 	}
-	if state != nil && !state.everReady.Load() && state.probeFailures.Load() >= 3 {
+	if state != nil && state.everReady.Load() && state.probeFailures.Load() >= 3 {
 		return "failed"
 	}
 	return "starting"
+}
+
+// RetryWarpRoute is the explicit, user-triggered recovery path: the
+// UI shows the route as failed (red badge) and the user taps to
+// retry. Endpoint scanning used to run automatically on probe
+// failures; it now only runs from here (or a fresh start when
+// tunnel initialization itself failed and no state exists).
+func RetryWarpRoute() {
+	warpRouteMu.RLock()
+	enabled := warpRouteEnabled
+	state := warpRoute
+	warpRouteMu.RUnlock()
+	if !enabled {
+		return
+	}
+	if state != nil {
+		if state.recovering.CompareAndSwap(false, true) {
+			mainLogger.Info("WARP route retry requested by user")
+			go recoverWarpEndpoint(context.Background(), state)
+		}
+		return
+	}
+	startWarpRoute(getWorkingDir())
 }
 
 func appRoute(protocol int32, srcIP netip.Addr, srcPort uint16, dstIP netip.Addr, dstPort uint16) int32 {
@@ -205,11 +231,9 @@ func startWarpRoute(dataDir string) {
 				// route — every new WARP-routed dial hard-fails while
 				// ready=false. Only repeated failures pause it.
 				failures := state.probeFailures.Add(1)
+				mainLogger.Error("WARP egress probe failed #", failures, ": ", probeErr)
 				if failures >= 3 && state.ready.Swap(false) {
-					mainLogger.Error("WARP egress probe failed repeatedly; selected-app WARP traffic is paused: ", probeErr)
-				}
-				if state.everReady.Load() && failures >= 2 && state.recovering.CompareAndSwap(false, true) {
-					go recoverWarpEndpoint(ctx, state)
+					mainLogger.Error("WARP egress probe failed repeatedly; selected-app WARP traffic is paused")
 				}
 			}
 		}
@@ -240,7 +264,7 @@ func recoverWarpEndpoint(ctx context.Context, state *warpRouteState) {
 	}
 
 	currentEndpoint := client.Stats().Endpoint
-	mainLogger.Error("WARP egress probe failed repeatedly; scanning for a new endpoint")
+	mainLogger.Error("WARP route retry: scanning for a new endpoint")
 	scanCtx, scanCancel := context.WithTimeout(ctx, 25*time.Second)
 	endpoints, err := client.Endpoints(scanCtx)
 	scanCancel()

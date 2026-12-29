@@ -19,9 +19,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.BugReport
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -29,6 +31,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
@@ -79,12 +82,19 @@ fun LogScreen(navController: NavController, viewModel: ConfigViewModel) {
     val listState = rememberLazyListState()
     var isAutoScrollEnabled by remember { mutableStateOf(true) }
     var selectedLevel by remember { mutableStateOf(LogLevelFilter.All) }
+    var query by remember { mutableStateOf("") }
     val allLogs = logSnapshot.entries
-    val filteredLogs = remember(allLogs, selectedLevel) {
-        if (selectedLevel == LogLevelFilter.All) {
+    val filteredLogs = remember(allLogs, selectedLevel, query) {
+        val levelFiltered = if (selectedLevel == LogLevelFilter.All) {
             allLogs
         } else {
             allLogs.filter { selectedLevel.matches(it.level) }
+        }
+        val q = query.trim()
+        if (q.isEmpty()) {
+            levelFiltered
+        } else {
+            levelFiltered.filter { it.raw.contains(q, ignoreCase = true) }
         }
     }
     val shouldFollowTail by remember(listState, filteredLogs, isAutoScrollEnabled) {
@@ -172,6 +182,22 @@ fun LogScreen(navController: NavController, viewModel: ConfigViewModel) {
                 .padding(innerPadding)
                 .padding(horizontal = 16.dp)
         ) {
+            Spacer(modifier = Modifier.height(12.dp))
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                placeholder = { Text("搜索") },
+                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                trailingIcon = {
+                    if (query.isNotEmpty()) {
+                        IconButton(onClick = { query = "" }) {
+                            Icon(Icons.Default.Close, contentDescription = "清除")
+                        }
+                    }
+                }
+            )
             Spacer(modifier = Modifier.height(12.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 LogLevelFilter.entries.forEach { filter ->

@@ -8,17 +8,9 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
 import mobile.Mobile
 
 class LumineApp : Application() {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-
     override fun onCreate() {
         super.onCreate()
         installCrashLogHandler()
@@ -34,8 +26,6 @@ class LumineApp : Application() {
         }
 
         NetworkMonitor.start(this)
-
-        startWatchdog()
     }
 
     private fun enableFdsanWarnIfFlagged() {
@@ -77,16 +67,4 @@ class LumineApp : Application() {
         }
     }
 
-    private fun startWatchdog() {
-        scope.launch {
-            while (isActive) {
-                delay(10_000L)
-                if (!KeepAlive.shouldRun(this@LumineApp)) continue
-                if (!LumineVpnService.isServiceRunning) {
-                    Log.w("LumineApp", "进程存活但服务已死，拉起代理服务")
-                    KeepAlive.tryRestart(this@LumineApp)
-                }
-            }
-        }
-    }
 }

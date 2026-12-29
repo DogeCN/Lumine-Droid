@@ -5,6 +5,11 @@ import android.net.VpnService
 import android.os.Bundle
 import android.os.SystemClock
 import androidx.activity.ComponentActivity
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -206,7 +211,22 @@ fun MainContainer(requestVpnPermission: Boolean = false) {
         NavHost(
             navController = navController,
             startDestination = Screen.Home.route,
-            modifier = Modifier.padding(innerPadding)
+            modifier = Modifier.padding(innerPadding),
+            enterTransition = {
+                slideInHorizontally(tween(300)) { it } + fadeIn(tween(300))
+            },
+            exitTransition = {
+                slideOutHorizontally(tween(300)) { -it / 3 } + fadeOut(tween(300))
+            },
+            popEnterTransition = {
+                slideInHorizontally(tween(300)) { -it / 3 } + fadeIn(tween(300))
+            },
+            popExitTransition = {
+                slideOutHorizontally(tween(300)) { it } + fadeOut(tween(300))
+            },
+            predictiveBackTransition = {
+                slideOutHorizontally(tween(300)) { it } + fadeOut(tween(300))
+            }
         ) {
             composable(Screen.Home.route) {
                 HomeScreen(
