@@ -9,6 +9,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
+import androidx.core.content.ContextCompat
 import com.moi.lumine.repository.ConfigRepository
 
 class LumineQuickSettingsTileService : TileService() {
@@ -56,8 +57,8 @@ class LumineQuickSettingsTileService : TileService() {
             return
         }
 
-        val status = VpnController.state.value
-        val running = VpnController.state.value.tunnelActive
+        val status = VpnRuntimeState.status.value
+        val running = VpnRuntimeState.isVpnActive.value
         val busy = status.phase == "starting" ||
             status.phase == "stopping" ||
             status.phase == "authorizing"
@@ -69,7 +70,10 @@ class LumineQuickSettingsTileService : TileService() {
         val repository = ConfigRepository(context)
 
         if (running) {
-            VpnController.requestStop(context)
+            val stop = Intent(context, LumineVpnService::class.java).apply {
+                action = LumineVpnService.ACTION_STOP
+            }
+            runCatching { context.startService(stop) }
             return
         }
 
@@ -85,14 +89,30 @@ class LumineQuickSettingsTileService : TileService() {
             return
         }
 
-        VpnController.requestStart(context, repository.getSelectedConfigName())
+        val start = Intent(context, LumineVpnService::class.java).apply {
+            putExtra(LumineVpnService.EXTRA_CONFIG_NAME, repository.getSelectedConfigName())
+        }
+        val started = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                ContextCompat.startForegroundService(context, start)
+            } else {
+                context.startService(start)
+            }
+        }
+        if (started.isFailure) {
+            startActivityAndCollapseCompat(
+                Intent(context, MainActivity::class.java).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            )
+        }
         renderState()
     }
 
     private fun renderState() {
         val tile = qsTile ?: return
-        val status = VpnController.state.value
-        val running = VpnController.state.value.tunnelActive
+        val status = VpnRuntimeState.status.value
+        val running = VpnRuntimeState.isVpnActive.value
         val target = when {
             running || status.phase == "starting" -> Tile.STATE_ACTIVE
             status.phase == "authorizing" -> Tile.STATE_UNAVAILABLE

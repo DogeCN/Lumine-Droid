@@ -12,5 +12,6 @@ func ResetRuntimeState() error {
 	if err := setTTLProbing(ttlConf); err != nil {
 		return E.WithStr("reset ttl probing runtime state", err)
 	}
+	resetNAT64Health()
 	return nil
 }

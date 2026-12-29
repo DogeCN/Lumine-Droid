@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/lzpls/enimul/internal/addrtrie"
@@ -19,11 +20,31 @@ import (
 
 var (
 	defaultPolicy Policy
-	domainMatcher *addrtrie.DomainMatcher[*Policy]
-	ipMatcher     *addrtrie.IPv4Trie[*Policy]
-	ipv6Matcher   *addrtrie.IPv6Trie[*Policy]
-	hostsMatcher  *addrtrie.DomainMatcher[string]
+
+	// Matchers are immutable after publication: builders construct
+	// them locally and Store() once fully built (see LoadConfig);
+	// readers only Load(). Publishing half-built tries raced
+	// concurrent DNS lookups into a fatal concurrent map
+	// read/write crash during hot reload (captured 2026-12-29).
+	domainMatcher atomic.Pointer[addrtrie.DomainMatcher[*Policy]]
+	ipMatcher     atomic.Pointer[addrtrie.IPv4Trie[*Policy]]
+	ipv6Matcher   atomic.Pointer[addrtrie.IPv6Trie[*Policy]]
+	hostsMatcher  atomic.Pointer[addrtrie.DomainMatcher[string]]
 )
+
+func findDomainPolicy(domain string) (*Policy, bool) {
+	if m := domainMatcher.Load(); m != nil {
+		return m.Find(domain)
+	}
+	return nil, false
+}
+
+func findHostsEntry(host string) (string, bool) {
+	if m := hostsMatcher.Load(); m != nil {
+		return m.Find(host)
+	}
+	return "", false
+}
 
 const (
 	unsetInt    = -1
@@ -180,7 +201,7 @@ type Policy struct {
 	ConnectTimeout    time.Duration
 	Host              string
 	MapTo             string
-	Nat64Prefix       string
+	NAT64             TriBool
 	Port              int
 	HttpStatus        int
 	TLS13Only         TriBool
@@ -209,7 +230,7 @@ func (p *Policy) UnmarshalJSON(data []byte) error {
 		ConnectTimeout    *string           `json:"connect_timeout"`
 		Host              *string           `json:"host"`
 		MapTo             *string           `json:"map_to"`
-		Nat64Prefix       *string           `json:"nat64_prefix"`
+		NAT64             TriBool           `json:"nat64"`
 		Port              *uint16           `json:"port"`
 		DNSMode           DNSMode           `json:"dns_mode"`
 		DNSCacheTTL       *string           `json:"dns_cache_ttl"`
@@ -236,6 +257,7 @@ func (p *Policy) UnmarshalJSON(data []byte) error {
 
 	p.SniffOverrideMode = tmp.SniffOverrideMode
 	p.ReplyFirst = tmp.ReplyFirst
+	p.NAT64 = tmp.NAT64
 	p.TLS13Only = tmp.TLS13Only
 	p.Mode = tmp.Mode
 	p.DNSMode = tmp.DNSMode
@@ -258,24 +280,6 @@ func (p *Policy) UnmarshalJSON(data []byte) error {
 		return E.New("map_to cannot be `\\x00`")
 	} else {
 		p.MapTo = *tmp.MapTo
-	}
-
-	if tmp.Nat64Prefix == nil {
-		p.Nat64Prefix = ""
-	} else {
-		prefix := strings.TrimSpace(*tmp.Nat64Prefix)
-		switch {
-		case prefix == "\x00" || prefix == "":
-			p.Nat64Prefix = ""
-		case strings.EqualFold(prefix, "off"), strings.EqualFold(prefix, "none"):
-			// Preserve an explicit rule-level opt-out through policy merging.
-			p.Nat64Prefix = "off"
-		default:
-			if _, err := parseNAT64Prefix(prefix); err != nil {
-				return err
-			}
-			p.Nat64Prefix = prefix
-		}
 	}
 
 	if tmp.Port == nil {
@@ -404,8 +408,10 @@ func (p *Policy) UnmarshalJSON(data []byte) error {
 
 func (p Policy) String() string {
 	fields := make([]string, 0, 16)
-	if p.Nat64Prefix != "" {
-		fields = append(fields, "nat64="+p.Nat64Prefix)
+	if p.NAT64.IsTrue() {
+		fields = append(fields, "nat64=pool")
+	} else if p.NAT64 == BoolFalse {
+		fields = append(fields, "nat64=off")
 	}
 	if p.ConnectTimeout != 0 {
 		fields = append(fields, "timeout="+p.ConnectTimeout.String())
@@ -492,6 +498,9 @@ func mergePolicies(policies ...*Policy) *Policy {
 		if merged.ReplyFirst.IsUnset() && !p.ReplyFirst.IsUnset() {
 			merged.ReplyFirst = p.ReplyFirst
 		}
+		if merged.NAT64.IsUnset() && !p.NAT64.IsUnset() {
+			merged.NAT64 = p.NAT64
+		}
 		if merged.ConnectTimeout == unsetInt && p.ConnectTimeout != unsetInt {
 			merged.ConnectTimeout = p.ConnectTimeout
 		}
@@ -500,9 +509,6 @@ func mergePolicies(policies ...*Policy) *Policy {
 		}
 		if merged.MapTo == unsetString && p.MapTo != unsetString {
 			merged.MapTo = p.MapTo
-		}
-		if merged.Nat64Prefix == "" && p.Nat64Prefix != "" {
-			merged.Nat64Prefix = p.Nat64Prefix
 		}
 		if merged.Port == unsetInt && p.Port != unsetInt {
 			merged.Port = p.Port
@@ -582,14 +588,16 @@ func isIPv6(ip string) bool {
 }
 
 func getIPPolicy(ip string) (*Policy, bool) {
-	return getIPPolicyFrom(CurrentRoutingSnapshot(), ip)
-}
-
-func getIPPolicyFrom(snapshot *RoutingSnapshot, ip string) (*Policy, bool) {
 	if isIPv6(ip) {
-		return snapshot.IPv6Matcher.Find(ip)
+		if m := ipv6Matcher.Load(); m != nil {
+			return m.Find(ip)
+		}
+		return nil, false
 	}
-	return snapshot.IPMatcher.Find(ip)
+	if m := ipMatcher.Load(); m != nil {
+		return m.Find(ip)
+	}
+	return nil, false
 }
 
 type policyConn struct {
@@ -649,10 +657,6 @@ func (c *policyConn) Write(b []byte) (n int, err error) {
 }
 
 func genDoHDialFuncFor(dohURL string) (func(ctx context.Context, network, address string) (net.Conn, error), error) {
-	return genDoHDialFuncForRouting(dohURL, CurrentRoutingSnapshot())
-}
-
-func genDoHDialFuncForRouting(dohURL string, snapshot *RoutingSnapshot) (func(ctx context.Context, network, address string) (net.Conn, error), error) {
 	parsedURL, err := url.Parse(dohURL)
 	if err != nil {
 		return nil, E.WithStr("invalid DoH URL", err)
@@ -661,21 +665,21 @@ func genDoHDialFuncForRouting(dohURL string, snapshot *RoutingSnapshot) (func(ct
 	pol := new(Policy)
 	if net.ParseIP(host) != nil {
 		var ipPolicy *Policy
-		host, ipPolicy, err = ipRedirectFrom(snapshot, nil, host)
+		host, ipPolicy, err = ipRedirect(nil, host)
 		if ipPolicy == nil {
-			pol = &snapshot.DefaultPolicy
+			pol = &defaultPolicy
 		} else {
-			pol = mergePolicies(ipPolicy, &snapshot.DefaultPolicy)
+			pol = mergePolicies(ipPolicy, &defaultPolicy)
 		}
 		if err != nil {
 			return nil, E.WithStr("ip redirect", err)
 		}
 	} else {
-		domainPolicy, foundDomainPolicy := snapshot.DomainMatcher.Find(host)
+		domainPolicy, foundDomainPolicy := findDomainPolicy(host)
 		if foundDomainPolicy {
-			pol = mergePolicies(domainPolicy, &snapshot.DefaultPolicy)
+			pol = mergePolicies(domainPolicy, &defaultPolicy)
 		} else {
-			pol = &snapshot.DefaultPolicy
+			pol = &defaultPolicy
 		}
 		policyHost := pol.Host
 		if strings.HasPrefix(policyHost, noRedirectPrefix) {
@@ -684,7 +688,7 @@ func genDoHDialFuncForRouting(dohURL string, snapshot *RoutingSnapshot) (func(ct
 		var selectedHost string
 		if policyHost == "" || policyHost == unsetString {
 			var foundInHosts bool
-			selectedHost, foundInHosts = snapshot.HostsMatcher.Find(host)
+			selectedHost, foundInHosts = findHostsEntry(host)
 			if foundInHosts && strings.HasPrefix(selectedHost, noRedirectPrefix) {
 				selectedHost = selectedHost[1:]
 			}
@@ -729,24 +733,20 @@ func genDoHDialFuncForRouting(dohURL string, snapshot *RoutingSnapshot) (func(ct
 }
 
 func genPolicy(logger log.Logger, originHost string, isIP, returnWhenDomainNotFound bool) (dstHost string, p *Policy, failed, blocked, domainNotFound bool) {
-	return genPolicyFrom(CurrentRoutingSnapshot(), logger, originHost, isIP, returnWhenDomainNotFound)
-}
-
-func genPolicyFrom(snapshot *RoutingSnapshot, logger log.Logger, originHost string, isIP, returnWhenDomainNotFound bool) (dstHost string, p *Policy, failed, blocked, domainNotFound bool) {
 	var err error
 
 	isIP = isIP || net.ParseIP(originHost) != nil
 	if isIP {
 		var ipPolicy *Policy
-		dstHost, ipPolicy, err = ipRedirectFrom(snapshot, logger, originHost)
+		dstHost, ipPolicy, err = ipRedirect(logger, originHost)
 		if err != nil {
 			logger.Error("IP redirect: ", err)
 			return "", nil, true, false, false
 		}
 		if ipPolicy == nil {
-			p = &snapshot.DefaultPolicy
+			p = &defaultPolicy
 		} else {
-			p = mergePolicies(ipPolicy, &snapshot.DefaultPolicy)
+			p = mergePolicies(ipPolicy, &defaultPolicy)
 		}
 		if p.Mode == ModeBlock {
 			return "", nil, false, true, false
@@ -754,14 +754,14 @@ func genPolicyFrom(snapshot *RoutingSnapshot, logger log.Logger, originHost stri
 		return
 	}
 
-	domainPolicy, foundDomainPolicy := snapshot.DomainMatcher.Find(originHost)
+	domainPolicy, foundDomainPolicy := findDomainPolicy(originHost)
 	if foundDomainPolicy {
 		if domainPolicy.Mode == ModeBlock {
 			return "", nil, false, true, false
 		}
-		p = mergePolicies(domainPolicy, &snapshot.DefaultPolicy)
+		p = mergePolicies(domainPolicy, &defaultPolicy)
 	} else {
-		p = &snapshot.DefaultPolicy
+		p = &defaultPolicy
 	}
 
 	noRedirect := strings.HasPrefix(p.Host, noRedirectPrefix)
@@ -772,7 +772,7 @@ func genPolicyFrom(snapshot *RoutingSnapshot, logger log.Logger, originHost stri
 	var selectedHost string
 	var foundInHosts bool
 	if policyHost == "" || policyHost == unsetString {
-		selectedHost, foundInHosts = snapshot.HostsMatcher.Find(originHost)
+		selectedHost, foundInHosts = findHostsEntry(originHost)
 		noRedirect = strings.HasPrefix(selectedHost, noRedirectPrefix)
 		if noRedirect {
 			selectedHost = selectedHost[1:]
@@ -840,16 +840,16 @@ func genPolicyFrom(snapshot *RoutingSnapshot, logger log.Logger, originHost stri
 
 	if !noRedirect {
 		var ipPolicy *Policy
-		dstHost, ipPolicy, err = ipRedirectFrom(snapshot, logger, dstHost)
+		dstHost, ipPolicy, err = ipRedirect(logger, dstHost)
 		if err != nil {
 			logger.Info("IP redirect: ", err)
 			return "", nil, true, false, false
 		}
 		if ipPolicy != nil {
 			if foundDomainPolicy {
-				p = mergePolicies(domainPolicy, ipPolicy, &snapshot.DefaultPolicy)
+				p = mergePolicies(domainPolicy, ipPolicy, &defaultPolicy)
 			} else {
-				p = mergePolicies(ipPolicy, &snapshot.DefaultPolicy)
+				p = mergePolicies(ipPolicy, &defaultPolicy)
 			}
 			if p.Mode == ModeBlock {
 				return "", nil, false, true, false
@@ -861,11 +861,7 @@ func genPolicyFrom(snapshot *RoutingSnapshot, logger log.Logger, originHost stri
 }
 
 func ipRedirect(logger log.Logger, ip string) (string, *Policy, error) {
-	return ipRedirectFrom(CurrentRoutingSnapshot(), logger, ip)
-}
-
-func ipRedirectFrom(snapshot *RoutingSnapshot, logger log.Logger, ip string) (string, *Policy, error) {
-	policy, exists := getIPPolicyFrom(snapshot, ip)
+	policy, exists := getIPPolicy(ip)
 	if !exists {
 		return ip, nil, nil
 	}

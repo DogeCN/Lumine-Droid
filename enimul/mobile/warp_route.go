@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/netip"
 	"path/filepath"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -77,6 +78,20 @@ func SetWarpRoutingEnabled(enabled bool) {
 	warpRouteMu.Unlock()
 }
 
+// EnsureWarpRoute (re)starts the WARP tunnel mid-session after the
+// app-routing selection changes while the VPN is running. It is a
+// no-op while routing is disabled (startWarpRoute checks the flag).
+func EnsureWarpRoute() {
+	startWarpRoute(getWorkingDir())
+}
+
+// StopWarpRoute tears the WARP tunnel down mid-session once no WARP
+// apps are selected anymore. In-flight WARP flows break; new flows
+// take the normal route.
+func StopWarpRoute() {
+	stopWarpRoute()
+}
+
 func appRoute(protocol int32, srcIP netip.Addr, srcPort uint16, dstIP netip.Addr, dstPort uint16) int32 {
 	warpRouteMu.RLock()
 	resolver := appRouteResolver
@@ -94,8 +109,15 @@ func appRoute(protocol int32, srcIP netip.Addr, srcPort uint16, dstIP netip.Addr
 func startWarpRoute(dataDir string) {
 	warpRouteMu.RLock()
 	enabled := warpRouteEnabled
+	existing := warpRoute
 	warpRouteMu.RUnlock()
 	if !enabled {
+		return
+	}
+	if existing != nil {
+		// A tunnel is already up (e.g. mid-session ensure after a
+		// selection change while running): keep it instead of
+		// churning a fresh client on every settings tweak.
 		return
 	}
 
@@ -118,14 +140,13 @@ func startWarpRoute(dataDir string) {
 	if old != nil {
 		old.cancel()
 		oldClient, _ := old.snapshot()
-		if oldClient != nil {
-			_ = oldClient.Stop()
-		}
+		stopWarpClientQuietly(oldClient)
 	}
 
 	mainLogger.Info("WARP selected-app route starting (WireGuard UDP; first connection may take several seconds)")
 	go runWarpClient(ctx, state, client, dataDir, addr)
 	go func() {
+		defer recoverPanicLog("warp route probe loop")
 		ticker := time.NewTicker(1500 * time.Millisecond)
 		defer ticker.Stop()
 		for {
@@ -148,10 +169,15 @@ func startWarpRoute(dataDir string) {
 					}
 					continue
 				}
-				if state.ready.Swap(false) {
-					mainLogger.Error("WARP egress probe failed; selected-app WARP traffic is paused: ", probeErr)
+				// Debounce: a single failed egress probe (the HTTPS echo
+				// check is fragile on lossy paths) must not pause the
+				// route — every new WARP-routed dial hard-fails while
+				// ready=false. Only repeated failures pause it.
+				failures := state.probeFailures.Add(1)
+				if failures >= 3 && state.ready.Swap(false) {
+					mainLogger.Error("WARP egress probe failed repeatedly; selected-app WARP traffic is paused: ", probeErr)
 				}
-				if state.everReady.Load() && state.probeFailures.Add(1) >= 2 && state.recovering.CompareAndSwap(false, true) {
+				if state.everReady.Load() && failures >= 2 && state.recovering.CompareAndSwap(false, true) {
 					go recoverWarpEndpoint(ctx, state)
 				}
 			}
@@ -174,6 +200,7 @@ func newWarpClient(dataDir string, socks netip.AddrPort, id *warp.Identity, endp
 }
 
 func recoverWarpEndpoint(ctx context.Context, state *warpRouteState) {
+	defer recoverPanicLog("warp endpoint recovery")
 	defer state.recovering.Store(false)
 	state.probeFailures.Store(0)
 	client, _ := state.snapshot()
@@ -211,6 +238,7 @@ func recoverWarpEndpoint(ctx context.Context, state *warpRouteState) {
 }
 
 func runWarpClient(ctx context.Context, state *warpRouteState, client *warp.Client, dataDir string, socks netip.AddrPort) {
+	defer recoverPanicLog("warp client runner")
 	fallbackAttempted := false
 	for {
 		err := client.Start(ctx)
@@ -279,6 +307,35 @@ func runWarpClient(ctx context.Context, state *warpRouteState, client *warp.Clie
 	}
 }
 
+// recoverPanicLog converts a panic in a background WARP goroutine
+// into a log line. An unrecovered panic in any goroutine kills the
+// whole app process (observed: tapping Stop made the app vanish to
+// the launcher with no trace in lumine.log and no crash_ file in
+// exports — the panic stack goes to stderr/logcat only, and only
+// the pid change across fd snapshots betrayed the process death).
+// Background cleanup/probe work must never be fatal.
+func recoverPanicLog(where string) {
+	if r := recover(); r != nil {
+		msg := fmt.Sprintf("recovered panic in %s: %v\n%s", where, r, debug.Stack())
+		mainLogger.Error(msg)
+		// StopLumine detaches the session writer before background
+		// cleanup finishes; append directly so the line reaches
+		// lumine.log even when the panic lands after the close.
+		writeSessionLog([]byte(msg + "\n"))
+	}
+}
+
+// stopWarpClientQuietly stops a WARP client, swallowing (and
+// logging) any panic from SDK teardown. Safe for fire-and-forget
+// stops and nil clients.
+func stopWarpClientQuietly(client *warp.Client) {
+	defer recoverPanicLog("warp client stop")
+	if client == nil {
+		return
+	}
+	_ = client.Stop()
+}
+
 func stopWarpRoute() {
 	warpRouteMu.Lock()
 	state := warpRoute
@@ -294,7 +351,7 @@ func stopWarpRoute() {
 		// warp-sdk drains active SOCKS connections for up to ten seconds in
 		// Stop. Do not make VPN shutdown wait for that grace period; the
 		// canceled route is already detached and can finish cleanup safely.
-		go func() { _ = client.Stop() }()
+		go stopWarpClientQuietly(client)
 	}
 	mainLogger.Info("WARP selected-app route stopped; tunnel cleanup continues in background")
 }
@@ -309,8 +366,49 @@ func currentWarpRoute() (*warpRouteState, error) {
 	return state, nil
 }
 
+// warpReadyWait bounds how long a dial waits for the route to become
+// ready instead of failing instantly during a transient probe gap.
+const warpReadyWait = 2 * time.Second
+
+func currentWarpRouteWait(ctx context.Context) (*warpRouteState, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	deadline := time.Now().Add(warpReadyWait)
+	for {
+		state, err := currentWarpRoute()
+		if err == nil {
+			return state, nil
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if time.Now().After(deadline) {
+			return nil, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+}
+
+// mobileWarpDialer adapts the WARP route to core.WarpDialer so DNS
+// upstreams marked via_warp can egress through the tunnel. Both
+// helpers already wait briefly for route readiness.
+type mobileWarpDialer struct{}
+
+func (mobileWarpDialer) DialTCP(ctx context.Context, target string) (net.Conn, error) {
+	return dialWarpTCP(ctx, target)
+}
+
+func (mobileWarpDialer) DialPacketConn() (net.PacketConn, error) {
+	return newWarpPacketConn()
+}
+
 func dialWarpTCP(ctx context.Context, target string) (net.Conn, error) {
-	state, err := currentWarpRoute()
+	state, err := currentWarpRouteWait(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -322,7 +420,7 @@ func dialWarpTCP(ctx context.Context, target string) (net.Conn, error) {
 }
 
 func newWarpPacketConn() (net.PacketConn, error) {
-	state, err := currentWarpRoute()
+	state, err := currentWarpRouteWait(context.Background())
 	if err != nil {
 		return nil, err
 	}
@@ -419,9 +517,11 @@ func openSocksUDP(proxyAddr string) (net.PacketConn, error) {
 }
 
 type socksUDPConn struct {
-	control net.Conn
-	udp     *net.UDPConn
-	relay   netip.AddrPort
+	control   net.Conn
+	udp       *net.UDPConn
+	relay     netip.AddrPort
+	closeOnce sync.Once
+	closeErr  error
 }
 
 func (c *socksUDPConn) WriteTo(payload []byte, target net.Addr) (int, error) {
@@ -466,12 +566,18 @@ func (c *socksUDPConn) ReadFrom(b []byte) (int, net.Addr, error) {
 }
 
 func (c *socksUDPConn) Close() error {
-	udpErr := c.udp.Close()
-	controlErr := c.control.Close()
-	if udpErr != nil {
-		return udpErr
-	}
-	return controlErr
+	// Engine stop can race per-session cleanup; close underlying
+	// sockets exactly once and share the result.
+	c.closeOnce.Do(func() {
+		udpErr := c.udp.Close()
+		controlErr := c.control.Close()
+		if udpErr != nil {
+			c.closeErr = udpErr
+		} else {
+			c.closeErr = controlErr
+		}
+	})
+	return c.closeErr
 }
 func (c *socksUDPConn) LocalAddr() net.Addr                { return c.udp.LocalAddr() }
 func (c *socksUDPConn) SetDeadline(t time.Time) error      { return c.udp.SetDeadline(t) }

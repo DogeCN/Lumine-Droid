@@ -24,9 +24,23 @@ data class LumineConfig(
     @Json(name = "default_policy") val defaultPolicy: Policy = Policy(),
     @Json(name = "ip_policies") val ipPolicies: Map<String, Policy> = emptyMap(),
     @Json(name = "domain_policies") val domainPolicies: Map<String, Policy> = emptyMap(),
-    // Android-only preference. The Go core ignores this field; default_policy.nat64_prefix
-    // always carries the effective prefix (or null) sent to the engine.
-    @Json(name = "nat64_mode") val nat64Mode: String? = null
+    @Json(name = "nat64_nodes") val nat64Nodes: List<Nat64Node> = emptyList(),
+    /** Global switch: silently drop all UDP/443 packets so apps fall back to TCP. Null = omit (core default off). */
+    @Json(name = "block_udp_443") val blockUdp443: Boolean? = null,
+    /** Packages bypassing the tunnel at VPN layer (disallowed applications). */
+    @Json(name = "app_routing_packages") val appRoutingPackages: List<String> = emptyList(),
+    /** Packages whose connections exit via WARP (per-connection owner routing). */
+    @Json(name = "warp_routing_packages") val warpRoutingPackages: List<String> = emptyList(),
+    /** Disabled rules kept out of the engine's policy maps; merged back
+        into the maps on load for editing. See ConfigRepository. */
+    @Json(name = "disabled_rules") val disabledRules: Map<String, DisabledRule> = emptyMap()
+)
+
+/** A disabled rule: "t" is "d" (domain) or "i" (ip); "p" is its full policy. */
+@JsonClass(generateAdapter = true)
+data class DisabledRule(
+    @Json(name = "t") val type: String,
+    @Json(name = "p") val policy: Policy
 )
 
 @JsonClass(generateAdapter = true)
@@ -63,7 +77,15 @@ data class IPPool(
 data class DnsUpstream(
     @Json(name = "type") val type: String,
     @Json(name = "addr") val addr: String,
-    @Json(name = "bootstrap_ip") val bootstrapIp: String? = null
+    @Json(name = "bootstrap_ip") val bootstrapIp: String? = null,
+    /** Route this node's connection through the WARP tunnel. Opt-in; unset = direct/policy. */
+    @Json(name = "via_warp") val viaWarp: Boolean? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class Nat64Node(
+    @Json(name = "name") val name: String = "",
+    @Json(name = "prefix") val prefix: String
 )
 
 @JsonClass(generateAdapter = true)
@@ -82,7 +104,9 @@ data class DnsConfig(
     @Json(name = "disable_cache") val disableCache: Boolean = false,
     @Json(name = "cache_capacity") val cacheCapacity: Int = 4096,
     @Json(name = "edns0_subnet") val edns0Subnet: String = "",
-    @Json(name = "doh_socks5_addr") val dohSocks5Addr: String = ""
+    @Json(name = "doh_socks5_addr") val dohSocks5Addr: String = "",
+    /** When false, NAT64 dials try only the first pool node (no failover). Null/true = failover on. */
+    @Json(name = "nat64_enabled") val nat64Enabled: Boolean? = null
 ) {
     /** New structured nodes take precedence; legacy configs inherit the old global type. */
     fun effectiveUpstreams(): List<DnsUpstream> = upstreams?.takeIf { it.isNotEmpty() }
@@ -137,6 +161,6 @@ data class Policy(
     @Json(name = "host") val host: String? = null,
     @Json(name = "map_to") val mapTo: String? = null,
     @Json(name = "port") val port: Int? = null,
-    /** Optional NAT64 translation prefix; serialized unchanged, including a possible CIDR suffix. */
-    @Json(name = "nat64_prefix") val nat64Prefix: String? = null
+    /** true = ride the global NAT64 node pool, false = never NAT64, null = follow default_policy. */
+    @Json(name = "nat64") val nat64: Boolean? = null
 )

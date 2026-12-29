@@ -3,20 +3,17 @@ package core
 import (
 	"encoding/json"
 	"net"
-	"sync"
 	"sync/atomic"
 	"time"
 )
 
 type sessionStatsState struct {
-	down           atomic.Uint64
-	up             atomic.Uint64
-	blocked        atomic.Uint64
-	tcpConns       atomic.Uint64
-	udpConns       atomic.Uint64
-	activeTCPConns atomic.Int64
-	activeUDPConns atomic.Int64
-	started        atomic.Int64
+	down     atomic.Uint64
+	up       atomic.Uint64
+	blocked  atomic.Uint64
+	tcpConns atomic.Uint64
+	udpConns atomic.Uint64
+	started  atomic.Int64
 }
 
 var sessionStats sessionStatsState
@@ -27,8 +24,6 @@ type StatsSnapshot struct {
 	Blocked               uint64 `json:"blocked"`
 	TCPConns              uint64 `json:"tcp_conns"`
 	UDPConns              uint64 `json:"udp_conns"`
-	ActiveTCPConns        int64  `json:"active_tcp_conns"`
-	ActiveUDPConns        int64  `json:"active_udp_conns"`
 	UptimeMs              int64  `json:"uptime_ms"`
 	DNSCacheHits          uint64 `json:"dns_cache_hits"`
 	DNSCacheStale         uint64 `json:"dns_cache_stale_hits"`
@@ -85,8 +80,6 @@ func SnapshotStats() StatsSnapshot {
 		Blocked:               sessionStats.blocked.Load(),
 		TCPConns:              sessionStats.tcpConns.Load(),
 		UDPConns:              sessionStats.udpConns.Load(),
-		ActiveTCPConns:        sessionStats.activeTCPConns.Load(),
-		ActiveUDPConns:        sessionStats.activeUDPConns.Load(),
 		UptimeMs:              uptime,
 		DNSCacheHits:          dnsCache.Hits,
 		DNSCacheStale:         dnsCache.StaleHits,
@@ -107,13 +100,6 @@ func (s StatsSnapshot) JSON() string {
 
 type sessionConn struct {
 	net.Conn
-	closeOnce sync.Once
-}
-
-func (c *sessionConn) Close() error {
-	err := c.Conn.Close()
-	c.closeOnce.Do(func() { sessionStats.activeTCPConns.Add(-1) })
-	return err
 }
 
 func (c *sessionConn) Read(p []byte) (int, error) {
@@ -129,19 +115,11 @@ func (c *sessionConn) Write(p []byte) (int, error) {
 }
 
 func NewSessionConn(conn net.Conn) net.Conn {
-	sessionStats.activeTCPConns.Add(1)
 	return &sessionConn{Conn: conn}
 }
 
 type sessionPacketConn struct {
 	net.PacketConn
-	closeOnce sync.Once
-}
-
-func (c *sessionPacketConn) Close() error {
-	err := c.PacketConn.Close()
-	c.closeOnce.Do(func() { sessionStats.activeUDPConns.Add(-1) })
-	return err
 }
 
 func (c *sessionPacketConn) ReadFrom(p []byte) (int, net.Addr, error) {
@@ -157,6 +135,5 @@ func (c *sessionPacketConn) WriteTo(p []byte, addr net.Addr) (int, error) {
 }
 
 func NewSessionPacketConn(pc net.PacketConn) net.PacketConn {
-	sessionStats.activeUDPConns.Add(1)
 	return &sessionPacketConn{PacketConn: pc}
 }

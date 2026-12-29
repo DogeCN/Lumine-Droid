@@ -5,7 +5,10 @@ package iobased
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
+	"os"
+	"runtime/debug"
 	"sync"
 
 	"gvisor.dev/gvisor/pkg/buffer"
@@ -71,14 +74,27 @@ func (e *Endpoint) Attach(dispatcher stack.NetworkDispatcher) {
 		ctx, cancel := context.WithCancel(context.Background())
 		e.wg.Add(2)
 		go func() {
+			defer e.wg.Done()
+			defer recoverEndpointPanic("outboundLoop")
 			e.outboundLoop(ctx)
-			e.wg.Done()
 		}()
 		go func() {
+			defer e.wg.Done()
+			defer recoverEndpointPanic("dispatchLoop")
 			e.dispatchLoop(cancel)
-			e.wg.Done()
 		}()
 	})
+}
+
+// recoverEndpointPanic keeps a panic in the packet pump
+// goroutines from killing the host process during teardown
+// races (the pumps exit when the device closes beneath them).
+// The stack goes to stderr, which the host app redirects into
+// its diagnostic log file.
+func recoverEndpointPanic(where string) {
+	if r := recover(); r != nil {
+		fmt.Fprintf(os.Stderr, "tun2socks: recovered panic in %s: %v\n%s\n", where, r, debug.Stack())
+	}
 }
 
 func (e *Endpoint) Wait() {

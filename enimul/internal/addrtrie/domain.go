@@ -74,6 +74,9 @@ func (m *DomainMatcher[T]) Add(pattern string, value T) error {
 }
 
 func (m *DomainMatcher[T]) Find(domain string) (matched T, exists bool) {
+	if m == nil {
+		return
+	}
 	node := m.root
 	var candidate T
 	hasCandidate := false

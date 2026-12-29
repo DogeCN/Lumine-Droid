@@ -40,7 +40,8 @@
     "single_timeout": "500ms",
     "minor_ver": 4,
     "dns_cache_ttl": "3600s",
-    "ttl_cache_ttl": "86400s"
+    "ttl_cache_ttl": "86400s",
+    "sniff_override": "policy_exists"
   },
   "ip_policies": {
     "10.0.0.0/8;172.16.0.0/12;192.168.0.0/16;fc00::/7": {
@@ -78,7 +79,7 @@
     },
     "*.admin.microsoft.com;*.bingapis.com;*.login.live.com;*.login.microsoftonline.com;*.m365.cloud.microsoft;*.strate.office.com;admin.microsoft.com;bingapis.com;login.live.com;login.microsoftonline.com;m365.cloud.microsoft;strate.office.com": {
       "mode": "direct",
-      "nat64_prefix": "2001:67c:2960:6464::"
+      "nat64": true
     },
     "*.ads.nicovideo.jp;ads.nicovideo.jp;browser.events.data.msn.cn;collector.github.com;imp.pixiv.net;nav-edge.smartscreen.microsoft.com": {
       "mode": "block"
@@ -118,7 +119,7 @@
     },
     "*.arena.ai;*.character.ai;*.chatgpt.com;*.claude.ai;*.grok.com;*.openai.com;*.poe.com;*.x.ai;arena.ai;character.ai;chatgpt.com;claude.ai;grok.com;openai.com;poe.com;x.ai": {
       "mode": "tls-rf",
-      "nat64_prefix": "2001:67c:2960:6464::"
+      "nat64": true
     },
     "*.arxiv.org;arxiv.org": {
       "host": "151.101.131.42",
@@ -184,7 +185,7 @@
     },
     "*.facebook.com;*.facebook.net;*.fb.com;*.fbcdn.net;*.fbsbx.com;*.meta.ai;*.meta.com;facebook.com;facebook.net;fb.com;fbcdn.net;fbsbx.com;meta.ai;meta.com": {
       "mode": "tls-rf",
-      "nat64_prefix": "2001:67c:2960:6464::"
+      "nat64": true
     },
     "*.files.mastodon.social;files.mastodon.social": {
       "host": "151.101.129.91",
@@ -198,7 +199,7 @@
       "host": "146.75.48.133"
     },
     "*.googlevideo.com": {
-      "dns_mode": "prefer_ipv6"
+      "dns_mode": "prefer_ipv4"
     },
     "*.indiatimes.com;*.instagram.com;*.istockphoto.com;*.jtvnw.net;*.lemonde.fr;*.libgen.li;*.linkedin.com;*.m.me;*.matrix.org;*.messenger.com;*.nadeko.net;*.nerdvpn.de;*.netflix.com;*.nicovideo.jp;*.npmjs.com;*.nyaa.si;*.oculus.com;*.openstreetmap.org;*.osm.org;*.playboyplus.com;*.playstation.com;*.private-user-images.githubusercontent.com;*.prod-publishers-content.s3.us-east-1.amazonaws.com": {
       "mode": "tls-rf"
@@ -421,5 +422,20 @@
     "zws5-1.web.telegram.org;zws5.web.telegram.org": {
       "host": "149.154.170.200"
     }
-  }
+  },
+  "nat64_nodes": [
+    {
+      "name": "level66",
+      "prefix": "2001:67c:2960:6464::"
+    },
+    {
+      "name": "nat64.net",
+      "prefix": "2a01:4f9:c010:3f02:64::"
+    },
+    {
+      "name": "ZTVI",
+      "prefix": "2602:fc59:11:64::"
+    }
+  ],
+  "block_udp_443": true
 }

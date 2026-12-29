@@ -21,21 +21,25 @@ func TestDefaultDNSUpstreamsAndMicroGDomainPolicy(t *testing.T) {
 	if err != nil {
 		t.Fatalf("normalize default DNS upstreams: %v", err)
 	}
-	want := []string{
-		"https://xwfpeb16ii.cloudflare-gateway.com/dns-query",
+	// The shipped default stays the author-maintained Cloudflare
+	// Gateway endpoint: it is the known-reachable encrypted upstream
+	// in the target networks. Other nodes (including via_warp ones)
+	// are user-configured; see TestDNSViaWarp* for the opt-in path.
+	want := []struct{ addr, typ, bootstrap string }{
+		{"https://xwfpeb16ii.cloudflare-gateway.com/dns-query", "https", ""},
 	}
 	if len(upstreams) != len(want) {
 		t.Fatalf("default upstream count = %d, want %d", len(upstreams), len(want))
 	}
 	for i, upstream := range upstreams {
-		if upstream.Type != "https" {
-			t.Errorf("upstream %q type = %q, want https", upstream.Addr, upstream.Type)
+		if upstream.Type != want[i].typ {
+			t.Errorf("upstream %q type = %q, want %q", upstream.Addr, upstream.Type, want[i].typ)
 		}
-		if i >= len(want) || upstream.Addr != want[i] {
-			t.Errorf("upstream[%d] = %q, want %q", i, upstream.Addr, want[i])
+		if i >= len(want) || upstream.Addr != want[i].addr {
+			t.Errorf("upstream[%d] = %q, want %q", i, upstream.Addr, want[i].addr)
 		}
-		if upstream.BootstrapIP != "" {
-			t.Errorf("upstream %q unexpectedly pins bootstrap IP %q", upstream.Addr, upstream.BootstrapIP)
+		if upstream.BootstrapIP != want[i].bootstrap {
+			t.Errorf("upstream %q bootstrap IP = %q, want %q", upstream.Addr, upstream.BootstrapIP, want[i].bootstrap)
 		}
 		_, _, client, buildErr := buildDNSUpstreamExchange(upstream, conf.DNS, time.Second)
 		if buildErr != nil {

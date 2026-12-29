@@ -81,6 +81,9 @@ func (t *IPv4Trie[T]) Insert(prefix string, value T) error {
 }
 
 func (t *IPv4Trie[T]) Find(ipStr string) (matched T, exists bool) {
+	if t == nil {
+		return
+	}
 	addr, err := netip.ParseAddr(ipStr)
 	if err != nil {
 		return
