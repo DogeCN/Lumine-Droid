@@ -13,7 +13,7 @@ import (
 //   - block marks (ad/tracker domains),
 //   - nat64 marks for app-layer refusals — targets that reject
 //     mainland IPs at the HTTP layer (AI services, Meta, Microsoft
-//     login) cannot be fixed by L4 learning, because the TCP
+//     login, Pixiv) cannot be fixed by L4 learning, because the TCP
 //     connection succeeds and the refusal is an HTTP 403. The
 //     Microsoft group also keeps its direct mode (no ClientHello
 //     fragmentation needed there); the group-level nat64 mark is
@@ -69,6 +69,7 @@ func TestSeedConfigIsAppLayerOnly(t *testing.T) {
 	// targets reject mainland IPs over HTTP, which L4 learning can
 	// never observe.
 	for _, domain := range []string{
+		"pixiv.net", "pximg.net",
 		"chatgpt.com", "claude.ai", "openai.com",
 		"facebook.com", "fbcdn.net",
 		"login.microsoftonline.com", "login.live.com",

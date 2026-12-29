@@ -60,6 +60,9 @@
     },
     "*.facebook.com;*.facebook.net;*.fb.com;*.fbcdn.net;*.fbsbx.com;*.meta.ai;*.meta.com;facebook.com;facebook.net;fb.com;fbcdn.net;fbsbx.com;meta.ai;meta.com": {
       "nat64": true
+    },
+    "*.pixiv.net;pixiv.net;*.pximg.net;pximg.net": {
+      "nat64": true
     }
   },
   "nat64_nodes": [

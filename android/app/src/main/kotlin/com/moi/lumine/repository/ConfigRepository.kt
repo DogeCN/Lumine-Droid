@@ -105,7 +105,7 @@ class ConfigRepository(private val context: Context) {
     }
 
     /** App-layer refusal marks: targets that reject mainland IPs over
-        HTTP (AI services, Meta, Microsoft login) — the TCP connection
+        HTTP (AI services, Meta, Microsoft login, Pixiv) — the TCP connection
         succeeds and the refusal is an HTTP 403, so L4 learning can
         never observe it. These nat64 marks are shipped policy; this
         one-time top-up restores them for installs whose first rebuild
@@ -511,6 +511,8 @@ class ConfigRepository(private val context: Context) {
             "*.arena.ai;*.character.ai;*.chatgpt.com;*.claude.ai;*.grok.com;*.openai.com;*.poe.com;*.x.ai;arena.ai;character.ai;chatgpt.com;claude.ai;grok.com;openai.com;poe.com;x.ai" to
                 Policy(nat64 = true),
             "*.facebook.com;*.facebook.net;*.fb.com;*.fbcdn.net;*.fbsbx.com;*.meta.ai;*.meta.com;facebook.com;facebook.net;fb.com;fbcdn.net;fbsbx.com;meta.ai;meta.com" to
+                Policy(nat64 = true),
+            "*.pixiv.net;pixiv.net;*.pximg.net;pximg.net" to
                 Policy(nat64 = true)
         )
         private const val CRASH_WINDOW_MS = 60_000L
