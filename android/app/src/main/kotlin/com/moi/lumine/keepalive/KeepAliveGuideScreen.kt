@@ -25,19 +25,15 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
@@ -51,7 +47,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import androidx.navigation.NavController
 
 data class PermissionItem(
     val title: String,
@@ -61,11 +56,8 @@ data class PermissionItem(
     val onClick: () -> Unit
 )
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun KeepAliveGuideScreen(
-    navController: NavController
-) {
+fun KeepAliveSection() {
     val context = LocalContext.current
     val manufacturer = Build.MANUFACTURER.lowercase()
     var notifGranted by remember { mutableStateOf(isNotificationGranted(context)) }
@@ -96,13 +88,6 @@ fun KeepAliveGuideScreen(
             onClick = { openAppInfoSettings(context) }
         ),
         PermissionItem(
-            title = "锁定最近任务",
-            description = "在多任务界面长按应用卡片，点击锁定图标，防止被清理",
-            isGranted = false,
-            actionLabel = "知道了",
-            onClick = {}
-        ),
-        PermissionItem(
             title = "通知",
             description = "服务通知",
             isGranted = notifGranted,
@@ -115,41 +100,97 @@ fun KeepAliveGuideScreen(
         )
     )
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text("保活设置") },
-                navigationIcon = {
-                    IconButton(onClick = { navController.popBackStack() }) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Back"
-                        )
-                    }
-                }
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        items.forEachIndexed { index, item ->
+            PermissionCardWithStep(
+                stepNumber = index + 1,
+                item = item
             )
         }
-    ) { innerPadding ->
-        Column(
+    }
+}
+
+@Composable
+private fun PermissionCardWithStep(
+    stepNumber: Int,
+    item: PermissionItem
+) {
+    val scheme = MaterialTheme.colorScheme
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(
+            containerColor = scheme.surfaceContainerLow,
+            contentColor = scheme.onSurface
+        ),
+        shape = MaterialTheme.shapes.extraLarge
+    ) {
+        Row(
             modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp)
+            .fillMaxWidth()
+            .padding(16.dp),
+            verticalAlignment = Alignment.Top
         ) {
-            Spacer(modifier = Modifier.height(20.dp))
-
-            items.forEachIndexed { index, item ->
-                PermissionCardWithStep(
-                    stepNumber = index + 1,
-                    item = item
+            // Step indicator
+            Box(
+            modifier = Modifier
+                .size(32.dp)
+                .clip(CircleShape)
+                .background(
+                    if (item.isGranted) scheme.primary
+                    else scheme.secondaryContainer
+                ),
+            contentAlignment = Alignment.Center
+            ) {
+            if (item.isGranted) {
+                Icon(
+                    imageVector = Icons.Filled.Check,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                    tint = scheme.onPrimary
                 )
-                if (index < items.lastIndex) {
-                    Spacer(modifier = Modifier.height(12.dp))
-                }
-            }
+        } else {
+                Text(
+                    text = stepNumber.toString(),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = scheme.onSecondaryContainer
+                )
+        }
+        }
 
-            Spacer(modifier = Modifier.height(24.dp))
+            Spacer(modifier = Modifier.width(12.dp))
+
+            Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = item.title,
+                style = MaterialTheme.typography.titleSmall,
+                color = scheme.onSurface
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = item.description,
+                style = MaterialTheme.typography.bodySmall,
+                color = scheme.onSurfaceVariant
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            OutlinedButton(
+                onClick = item.onClick,
+                shape = MaterialTheme.shapes.small
+            ) {
+                Text(
+                    text = item.actionLabel,
+                    style = MaterialTheme.typography.labelLarge
+                )
+        }
+        }
+
+            // Status icon
+            if (item.isGranted) {
+            Icon(
+                imageVector = Icons.Filled.CheckCircle,
+                contentDescription = "已设置",
+                tint = scheme.primary,
+                modifier = Modifier.size(20.dp)
+            )
         }
     }
 }

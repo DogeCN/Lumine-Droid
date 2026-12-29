@@ -3,16 +3,18 @@ package com.moi.lumine.ui.screens
 import android.content.Context
 import android.content.Intent
 import android.graphics.drawable.BitmapDrawable
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.border
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -20,37 +22,42 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.drawable.toBitmap
 import androidx.navigation.NavController
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import com.moi.lumine.ui.ConfigViewModel
-import com.moi.lumine.ui.components.RadioOptionRow
-import com.moi.lumine.ui.components.SectionHeader
+import com.moi.lumine.ui.components.SelectionBar
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 private data class RoutingAppInfo(val label: String, val packageName: String)
 
@@ -86,6 +93,12 @@ private fun applyExitState(
     return nextListed to nextWarp
 }
 
+private fun nextState(state: AppExitState): AppExitState = when (state) {
+    AppExitState.FOLLOW -> AppExitState.DIRECT
+    AppExitState.DIRECT -> AppExitState.WARP
+    AppExitState.WARP -> AppExitState.FOLLOW
+}
+
 private fun loadLaunchableApps(context: Context): List<RoutingAppInfo> {
     val pm = context.packageManager
     val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
@@ -102,8 +115,7 @@ private fun loadLaunchableApps(context: Context): List<RoutingAppInfo> {
             .sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.label })
     }.getOrDefault(emptyList())
 }
-
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun AppRoutingScreen(navController: NavController, viewModel: ConfigViewModel) {
     val context = LocalContext.current
@@ -116,9 +128,16 @@ fun AppRoutingScreen(navController: NavController, viewModel: ConfigViewModel) {
         warpSet = config.warpRoutingPackages.toSet()
     }
     var query by remember { mutableStateOf("") }
-    var manualInput by remember { mutableStateOf("") }
+    var showAddDialog by remember { mutableStateOf(false) }
+    var selected by remember { mutableStateOf<Set<String>?>(null) }
 
-    val appList = remember(context) { loadLaunchableApps(context) }
+    var appList by remember { mutableStateOf<List<RoutingAppInfo>>(emptyList()) }
+    var loading by remember { mutableStateOf(true) }
+    LaunchedEffect(context) {
+        val loaded = withContext(Dispatchers.IO) { loadLaunchableApps(context) }
+        appList = loaded
+        loading = false
+    }
     val keyword = query.trim()
     val filtered = remember(appList, keyword) {
         if (keyword.isEmpty()) {
@@ -138,8 +157,7 @@ fun AppRoutingScreen(navController: NavController, viewModel: ConfigViewModel) {
             .sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.packageName })
     }
 
-    fun setExitState(pkg: String, state: AppExitState) {
-        val (nextListed, nextWarp) = applyExitState(pkg, state, listed, warpSet)
+    fun commit(nextListed: Set<String>, nextWarp: Set<String>) {
         listed = nextListed
         warpSet = nextWarp
         viewModel.updateConfig(
@@ -151,13 +169,29 @@ fun AppRoutingScreen(navController: NavController, viewModel: ConfigViewModel) {
         viewModel.saveConfig()
     }
 
-    fun addManualPackages() {
-        val pkgs = manualInput.split(Regex("[\\s,;，；]+"))
+    fun setExitStates(pkgs: Collection<String>, state: AppExitState) {
+        var l = listed
+        var w = warpSet
+        pkgs.forEach { pkg ->
+            val (nl, nw) = applyExitState(pkg, state, l, w)
+            l = nl
+            w = nw
+        }
+        commit(l, w)
+    }
+
+    fun addManualPackages(input: String) {
+        val pkgs = input.split(Regex("[\\s,;，；]+"))
             .map { it.trim() }
             .filter { it.isNotBlank() }
         if (pkgs.isEmpty()) return
-        pkgs.forEach { setExitState(it, AppExitState.FOLLOW) }
-        manualInput = ""
+        // Registering a package only makes it visible in the manual
+        // section; the exit state stays FOLLOW (default behavior).
+        pkgs.forEach { pkg ->
+            if (pkg !in listed && pkg !in warpSet && appList.none { it.packageName == pkg }) {
+                setExitStates(listOf(pkg), AppExitState.FOLLOW)
+            }
+        }
     }
 
     Scaffold(
@@ -167,6 +201,11 @@ fun AppRoutingScreen(navController: NavController, viewModel: ConfigViewModel) {
                 navigationIcon = {
                     IconButton(onClick = { navController.popBackStack() }) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                    }
+                },
+                actions = {
+                    IconButton(onClick = { showAddDialog = true }) {
+                        Icon(Icons.Default.Add, contentDescription = "手动添加包名")
                     }
                 }
             )
@@ -178,7 +217,7 @@ fun AppRoutingScreen(navController: NavController, viewModel: ConfigViewModel) {
                 .padding(innerPadding)
                 .padding(horizontal = 16.dp)
         ) {
-            Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.size(8.dp))
             OutlinedTextField(
                 value = query,
                 onValueChange = { query = it },
@@ -186,131 +225,249 @@ fun AppRoutingScreen(navController: NavController, viewModel: ConfigViewModel) {
                 label = { Text("搜索应用") },
                 singleLine = true
             )
-            Spacer(modifier = Modifier.height(4.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                OutlinedTextField(
-                    value = manualInput,
-                    onValueChange = { manualInput = it },
-                    modifier = Modifier.weight(1f),
-                    label = { Text("手动添加包名") },
-                    placeholder = { Text("com.example.app，支持空格/逗号批量") },
-                    singleLine = true
+
+            val sel = selected
+            if (sel != null) {
+                Spacer(modifier = Modifier.size(10.dp))
+                SelectionBar(
+                    count = sel.size,
+                    onExit = { selected = null },
+                    onDelete = {
+                        setExitStates(sel, AppExitState.FOLLOW)
+                        selected = null
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    extraActions = {
+                        listOf(
+                            AppExitState.DIRECT to "直连",
+                            AppExitState.FOLLOW to "默认",
+                            AppExitState.WARP to "WARP"
+                        ).forEach { (state, label) ->
+                            TextButton(onClick = {
+                                setExitStates(sel, state)
+                                selected = null
+                            }) { Text(label) }
+                        }
+                    }
                 )
-                Spacer(modifier = Modifier.width(8.dp))
-                TextButton(
-                    onClick = { addManualPackages() },
-                    enabled = manualInput.isNotBlank()
-                ) { Text("添加") }
             }
 
-            HorizontalDivider(
-                modifier = Modifier.padding(vertical = 8.dp),
-                color = MaterialTheme.colorScheme.outlineVariant
-            )
-            LazyColumn(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                if (manualApps.isNotEmpty()) {
-                    item(key = "manual_header") {
-                        Text(
-                            text = "手动添加",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                        )
+            if (loading) {
+                Box(
+                    modifier = Modifier.fillMaxWidth().weight(1f),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.weight(1f).padding(top = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    contentPadding = PaddingValues(bottom = 16.dp)
+                ) {
+                    if (manualApps.isNotEmpty()) {
+                        item(key = "manual_header") {
+                            Text(
+                                text = "手动添加",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                        items(items = manualApps, key = { "manual:" + it.packageName }) { app ->
+                            RoutingAppRow(
+                                app = app,
+                                state = exitStateOf(app.packageName, listed, warpSet),
+                                selected = sel?.contains(app.packageName) == true,
+                                onCycle = {
+                                    setExitStates(
+                                        listOf(app.packageName),
+                                        nextState(exitStateOf(app.packageName, listed, warpSet))
+                                    )
+                                },
+                                onClick = {
+                                    val cur = selected
+                                    if (cur != null) {
+                                        val next = if (app.packageName in cur) cur - app.packageName else cur + app.packageName
+                                        selected = next.takeIf { it.isNotEmpty() }
+                                    } else {
+                                        setExitStates(
+                                            listOf(app.packageName),
+                                            nextState(exitStateOf(app.packageName, listed, warpSet))
+                                        )
+                                    }
+                                },
+                                onLongClick = { selected = setOf(app.packageName) }
+                            )
+                        }
                     }
-                    items(items = manualApps, key = { "manual:" + it.packageName }) { app ->
+                    items(items = filtered, key = { it.packageName }) { app ->
                         RoutingAppRow(
                             app = app,
                             state = exitStateOf(app.packageName, listed, warpSet),
-                            onSelect = { setExitState(app.packageName, it) }
+                            selected = sel?.contains(app.packageName) == true,
+                            onCycle = {
+                                setExitStates(
+                                    listOf(app.packageName),
+                                    nextState(exitStateOf(app.packageName, listed, warpSet))
+                                )
+                            },
+                            onClick = {
+                                val cur = selected
+                                if (cur != null) {
+                                    val next = if (app.packageName in cur) cur - app.packageName else cur + app.packageName
+                                    selected = next.takeIf { it.isNotEmpty() }
+                                } else {
+                                    setExitStates(
+                                        listOf(app.packageName),
+                                        nextState(exitStateOf(app.packageName, listed, warpSet))
+                                    )
+                                }
+                            },
+                            onLongClick = { selected = setOf(app.packageName) }
                         )
                     }
                 }
-                items(items = filtered, key = { it.packageName }) { app ->
-                    RoutingAppRow(
-                        app = app,
-                        state = exitStateOf(app.packageName, listed, warpSet),
-                        onSelect = { setExitState(app.packageName, it) }
-                    )
-                }
             }
         }
     }
-}
 
-@Composable
-private fun RoutingAppRow(
-    app: RoutingAppInfo,
-    state: AppExitState,
-    onSelect: (AppExitState) -> Unit
-) {
-    val context = LocalContext.current
-    val pm = context.packageManager
-    val icon = remember(app.packageName) {
-        runCatching {
-            val drawable = pm.getApplicationIcon(app.packageName)
-            if (drawable is BitmapDrawable) drawable.bitmap.asImageBitmap() else drawable.toBitmap().asImageBitmap()
-        }.getOrNull()
-    }
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 8.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Box(
-            modifier = Modifier.size(36.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            if (icon != null) {
-                Image(
-                    bitmap = icon,
-                    contentDescription = null,
-                    modifier = Modifier.size(32.dp)
+    if (showAddDialog) {
+        var manualInput by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showAddDialog = false },
+            title = { Text("手动添加包名") },
+            text = {
+                OutlinedTextField(
+                    value = manualInput,
+                    onValueChange = { manualInput = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    placeholder = { Text("com.example.app，空格/逗号批量") },
+                    singleLine = false,
+                    minLines = 2
                 )
-            }
-        }
-        Spacer(modifier = Modifier.width(12.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = app.label,
-                style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(
-                text = app.packageName,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-        ExitChip("直连", state == AppExitState.DIRECT) { onSelect(AppExitState.DIRECT) }
-        ExitChip("默认", state == AppExitState.FOLLOW) { onSelect(AppExitState.FOLLOW) }
-        ExitChip("WARP", state == AppExitState.WARP) { onSelect(AppExitState.WARP) }
-    }
-}
-
-@Composable
-private fun ExitChip(label: String, selected: Boolean, onClick: () -> Unit) {
-    TextButton(
-        onClick = onClick,
-        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelLarge.copy(
-                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
-            ),
-            color = if (selected) {
-                MaterialTheme.colorScheme.primary
-            } else {
-                MaterialTheme.colorScheme.onSurfaceVariant
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        addManualPackages(manualInput)
+                        showAddDialog = false
+                    },
+                    enabled = manualInput.isNotBlank()
+                ) { Text("添加") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAddDialog = false }) { Text("取消") }
             }
         )
     }
 }
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun RoutingAppRow(
+    app: RoutingAppInfo,
+    state: AppExitState,
+    selected: Boolean,
+    onCycle: () -> Unit,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit
+) {
+    val context = LocalContext.current
+    val pm = context.packageManager
+    val iconState = produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, app.packageName) {
+        value = withContext(Dispatchers.IO) {
+            runCatching {
+                val drawable = pm.getApplicationIcon(app.packageName)
+                if (drawable is BitmapDrawable) drawable.bitmap.asImageBitmap() else drawable.toBitmap().asImageBitmap()
+            }.getOrNull()
+        }
+    }
+    val scheme = MaterialTheme.colorScheme
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(
+                if (selected) {
+                    Modifier.border(2.dp, scheme.primary, MaterialTheme.shapes.extraLarge)
+                } else {
+                    Modifier
+                }
+            )
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick),
+        shape = MaterialTheme.shapes.extraLarge,
+        colors = CardDefaults.cardColors(
+            containerColor = if (selected) scheme.primaryContainer else scheme.surfaceContainerLow
+        ),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier.size(36.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                val icon = iconState.value
+                if (icon != null) {
+                    Image(
+                        bitmap = icon,
+                        contentDescription = null,
+                        modifier = Modifier.size(32.dp)
+                    )
+                } else {
+                    Surface(
+                        modifier = Modifier.size(32.dp),
+                        shape = MaterialTheme.shapes.small,
+                        color = scheme.surfaceContainerHigh
+                    ) {}
+                }
+            }
+            Spacer(modifier = Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = app.label,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = scheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = app.packageName,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = scheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            ExitCapsule(state = state, onClick = onCycle)
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun ExitCapsule(state: AppExitState, onClick: () -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    val (label, container, content) = when (state) {
+        AppExitState.DIRECT -> Triple("直连", scheme.primaryContainer, scheme.onPrimaryContainer)
+        AppExitState.WARP -> Triple("WARP", scheme.tertiaryContainer, scheme.onTertiaryContainer)
+        AppExitState.FOLLOW -> Triple("默认", scheme.surfaceContainerHigh, scheme.onSurfaceVariant)
+    }
+    Surface(
+        shape = MaterialTheme.shapes.extraLarge,
+        color = container,
+        modifier = Modifier.padding(start = 8.dp)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelLarge,
+            color = content,
+            modifier = Modifier
+                .combinedClickable(onClick = onClick)
+                .padding(horizontal = 14.dp, vertical = 8.dp)
+        )
+    }
+}
+

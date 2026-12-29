@@ -1,8 +1,11 @@
 package com.moi.lumine.ui.screens
 
 import android.content.Context
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.border
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -13,26 +16,21 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.DragHandle
 import androidx.compose.material.icons.filled.Language
-import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -49,11 +47,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
 import com.moi.lumine.network.NetworkMonitor
 import com.moi.lumine.ui.ConfigViewModel
-import com.moi.lumine.ui.components.SectionHeader
+import com.moi.lumine.ui.components.ReorderableLazyColumn
+import com.moi.lumine.ui.components.SelectionBar
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
@@ -70,20 +71,22 @@ private const val KEY_NAT64 = "nat64_profiles"
 
 private data class Nat64Profile(val id: String, val name: String, val prefix: String)
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun ProxiesScreen(navController: NavController, viewModel: ConfigViewModel) {
     val context = LocalContext.current
+    val config by viewModel.currentConfig.collectAsState()
     val netStatus by NetworkMonitor.status.collectAsState()
     val ipv6Ok = netStatus.ipv6Available == true
 
     var profiles by remember { mutableStateOf(loadProfiles(context)) }
     var editing by remember { mutableStateOf<Nat64Profile?>(null) }
     var showAdd by remember { mutableStateOf(false) }
-    var deleting by remember { mutableStateOf<Nat64Profile?>(null) }
+    var showDeleteSelected by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf<String?>(null) }
     var testResults by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var testingIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var selected by remember { mutableStateOf<Set<String>?>(null) }
     val scope = rememberCoroutineScope()
 
     fun save(list: List<Nat64Profile>) {
@@ -91,6 +94,13 @@ fun ProxiesScreen(navController: NavController, viewModel: ConfigViewModel) {
         storeProfiles(context, list)
         notice = "已保存"
     }
+
+    fun setMode(failover: Boolean) {
+        viewModel.updateConfig(config.copy(dns = config.dns.copy(nat64Enabled = failover)))
+        viewModel.saveConfig()
+    }
+
+    val failoverOn = config.dns.nat64Enabled != false
 
     Scaffold(
         topBar = {
@@ -100,167 +110,143 @@ fun ProxiesScreen(navController: NavController, viewModel: ConfigViewModel) {
                     IconButton(onClick = { navController.popBackStack() }) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
                     }
+                },
+                actions = {
+                    if (testingIds.isNotEmpty()) {
+                        Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                        }
+                    } else {
+                        IconButton(
+                            onClick = {
+                                testingIds = profiles.map { it.id }.toSet()
+                                scope.launch {
+                                    val out = coroutineScope {
+                                        profiles.map { p ->
+                                            async {
+                                                p.id to (nat64Rtt(p.prefix)?.let { "${it}ms" } ?: "连接失败")
+                                            }
+                                        }.awaitAll().toMap()
+                                    }
+                                    testResults = testResults + out
+                                    testingIds = emptySet()
+                                }
+                            },
+                            enabled = profiles.isNotEmpty() && ipv6Ok
+                        ) {
+                            Icon(Icons.Default.Speed, contentDescription = "全部测试")
+                        }
+                    }
+                    IconButton(onClick = { showAdd = true }, enabled = ipv6Ok) {
+                        Icon(Icons.Default.Add, contentDescription = "添加")
+                    }
                 }
             )
         }
     ) { inner ->
-        LazyColumn(
-            modifier = Modifier.fillMaxSize().padding(inner),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(inner)
+                .padding(horizontal = 16.dp)
         ) {
-            if (!ipv6Ok) {
-                item {
-                    Surface(
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.surfaceContainerLow
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Lock,
-                                contentDescription = null,
-                                modifier = Modifier.size(14.dp),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                "IPv4",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                }
-            }
-
-            item { SectionHeader(text = "配置") }
-
-            if (profiles.isEmpty()) {
-                item {
-                    Card(
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
-                    ) {
-                        Text(
-                            text = "暂无",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(16.dp)
-                        )
-                    }
-                }
-            }
-            items(profiles.size) { i ->
-                val p = profiles[i]
+            Spacer(modifier = Modifier.height(12.dp))
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = MaterialTheme.shapes.extraLarge,
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                ),
+                elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+            ) {
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable(enabled = ipv6Ok) { editing = p },
-                    verticalAlignment = Alignment.CenterVertically
+                    modifier = Modifier.padding(16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Surface(
-                        modifier = Modifier.size(40.dp),
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.secondaryContainer
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Language,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                            modifier = Modifier.padding(8.dp)
-                        )
-                    }
-                    Spacer(modifier = Modifier.width(14.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(p.name, style = MaterialTheme.typography.bodyLarge,
-                            color = MaterialTheme.colorScheme.onSurface)
-                        Text(p.prefix, style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
-                        testResults[p.id]?.let { label ->
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Surface(
-                                shape = CircleShape,
-                                color = MaterialTheme.colorScheme.surfaceContainerLow
-                            ) {
-                                Text(
-                                    label,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = if (label == "连接失败") MaterialTheme.colorScheme.error
-                                        else MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                                )
-                            }
-                        }
-                        if (p.id in testingIds) {
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                "测试中",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                    IconButton(onClick = { editing = p }, enabled = ipv6Ok) {
-                        Icon(Icons.Default.Edit, contentDescription = "编辑", tint = MaterialTheme.colorScheme.primary)
-                    }
-                    IconButton(onClick = { deleting = p }) {
-                        Icon(Icons.Default.Delete, contentDescription = "删除",
-                            tint = MaterialTheme.colorScheme.error)
-                    }
-                }
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            }
-
-            item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    OutlinedButton(
-                        onClick = { showAdd = true },
-                        enabled = ipv6Ok,
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(Icons.Default.Add, contentDescription = null)
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("添加")
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            testingIds = profiles.map { it.id }.toSet()
-                            scope.launch {
-                                val out = coroutineScope {
-                                    profiles.map { p ->
-                                        async {
-                                            p.id to (nat64Rtt(p.prefix)?.let { "${it}ms" } ?: "连接失败")
-                                        }
-                                    }.awaitAll().toMap()
-                                }
-                                testResults = testResults + out
-                                testingIds = emptySet()
-                            }
-                        },
-                        enabled = profiles.isNotEmpty() && testingIds.isEmpty() && ipv6Ok,
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text(if (testingIds.isNotEmpty()) "测试中" else "全部测试")
-                    }
+                    FilterChip(
+                        selected = failoverOn,
+                        onClick = { setMode(true) },
+                        label = { Text("故障转移") }
+                    )
+                    FilterChip(
+                        selected = !failoverOn,
+                        onClick = { setMode(false) },
+                        label = { Text("负载均衡") }
+                    )
                 }
             }
 
-            item {
-                Text(
-                    text = notice ?: "",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.primary
+            val sel = selected
+            if (sel != null) {
+                SelectionBar(
+                    count = sel.size,
+                    onExit = { selected = null },
+                    onDelete = { showDeleteSelected = true },
+                    modifier = Modifier.fillMaxWidth().padding(top = 12.dp)
                 )
             }
-
-
+            if (profiles.isEmpty()) {
+                Card(
+                    modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
+                    shape = MaterialTheme.shapes.extraLarge,
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                    ),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+                ) {
+                    Text(
+                        text = "暂无",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(16.dp)
+                    )
+                }
+            } else {
+                ReorderableLazyColumn(
+                    items = profiles,
+                    key = { it.id },
+                    onMove = { from, to ->
+                        val list = profiles.toMutableList()
+                        val v = list.removeAt(from)
+                        list.add(to, v)
+                        profiles = list
+                    },
+                    onDragEnd = { save(profiles) },
+                    modifier = Modifier.weight(1f).padding(top = 12.dp),
+                    contentPadding = PaddingValues(bottom = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) { profile, _, handleModifier ->
+                    val isSel = sel?.contains(profile.id) == true
+                    Nat64ProfileCard(
+                        profile = profile,
+                        resultLabel = testResults[profile.id],
+                        testing = profile.id in testingIds,
+                        selected = isSel,
+                        selectionActive = sel != null,
+                        dragHandleModifier = handleModifier,
+                        enabled = ipv6Ok,
+                        onClick = {
+                            val cur = selected
+                            if (cur != null) {
+                                val next = if (profile.id in cur) cur - profile.id else cur + profile.id
+                                selected = next.takeIf { it.isNotEmpty() }
+                            } else if (ipv6Ok) {
+                                editing = profile
+                            }
+                        },
+                        onLongClick = { selected = setOf(profile.id) }
+                    )
+                }
+            }
+            if (notice != null) {
+                Text(
+                    notice ?: "",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(vertical = 8.dp)
+                )
+            }
+            Spacer(modifier = Modifier.height(4.dp))
         }
     }
 
@@ -284,21 +270,126 @@ fun ProxiesScreen(navController: NavController, viewModel: ConfigViewModel) {
             }
         )
     }
-    deleting?.let { p ->
+    if (showDeleteSelected) {
+        val sel = selected ?: emptySet()
         AlertDialog(
-            onDismissRequest = { deleting = null },
+            onDismissRequest = { showDeleteSelected = false },
             title = { Text("删除") },
-            text = { Text("删除该配置？") },
+            text = { Text("删除选中的 ${sel.size} 个配置？") },
             confirmButton = {
                 TextButton(onClick = {
-                    save(profiles.filter { it.id != p.id })
-                    deleting = null
+                    save(profiles.filter { it.id !in sel })
+                    selected = null
+                    showDeleteSelected = false
                 }) { Text("确定") }
             },
-            dismissButton = {
-                TextButton(onClick = { deleting = null }) { Text("取消") }
-            }
+            dismissButton = { TextButton(onClick = { showDeleteSelected = false }) { Text("取消") } }
         )
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun Nat64ProfileCard(
+    profile: Nat64Profile,
+    resultLabel: String?,
+    testing: Boolean,
+    selected: Boolean,
+    selectionActive: Boolean,
+    dragHandleModifier: Modifier,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit
+) {
+    val scheme = MaterialTheme.colorScheme
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(
+                if (selected) {
+                    Modifier.border(2.dp, scheme.primary, MaterialTheme.shapes.extraLarge)
+                } else {
+                    Modifier
+                }
+            )
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick
+            ),
+        shape = MaterialTheme.shapes.extraLarge,
+        colors = CardDefaults.cardColors(
+            containerColor = if (selected) scheme.primaryContainer else scheme.surfaceContainerLow
+        ),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Surface(
+                modifier = Modifier.size(40.dp),
+                shape = MaterialTheme.shapes.large,
+                color = scheme.secondaryContainer
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Language,
+                    contentDescription = null,
+                    tint = scheme.onSecondaryContainer,
+                    modifier = Modifier.padding(8.dp)
+                )
+            }
+            Spacer(modifier = Modifier.width(14.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    profile.name,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = scheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    profile.prefix,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = scheme.onSurfaceVariant,
+                    fontFamily = FontFamily.Monospace,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (testing) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        "测试中",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = scheme.onSurfaceVariant
+                    )
+                } else if (resultLabel != null) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Surface(
+                        shape = MaterialTheme.shapes.small,
+                        color = scheme.surfaceContainerHigh
+                    ) {
+                        Text(
+                            resultLabel,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (resultLabel == "连接失败") scheme.error else scheme.primary,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+            }
+            if (!selectionActive) {
+                Box(
+                    modifier = Modifier.size(40.dp).then(dragHandleModifier),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        Icons.Default.DragHandle,
+                        contentDescription = "拖动排序",
+                        tint = scheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -309,7 +400,7 @@ private fun ProfileDialog(
     onConfirm: (name: String, prefix: String) -> Unit
 ) {
     var name by remember { mutableStateOf(initial?.name ?: "") }
-    var prefix by remember { mutableStateOf(initial?.prefix ?: "2001:67c:2960:6464::") }
+    var prefix by remember { mutableStateOf(initial?.prefix ?: "") }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(if (initial == null) "添加" else "编辑") },

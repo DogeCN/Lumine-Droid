@@ -1,6 +1,8 @@
 package com.moi.lumine.ui.screens
 
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.border
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,30 +14,25 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Dns
-import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.DragHandle
+import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -49,11 +46,14 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
 import com.moi.lumine.model.DnsUpstream
 import com.moi.lumine.ui.ConfigViewModel
-import com.moi.lumine.ui.components.SectionHeader
+import com.moi.lumine.ui.components.ReorderableLazyColumn
+import com.moi.lumine.ui.components.SelectionBar
 import mobile.Mobile
 import org.json.JSONObject
 import kotlinx.coroutines.Dispatchers
@@ -62,31 +62,44 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 
-@OptIn(ExperimentalMaterial3Api::class)
+private val DNS_TYPE_OPTIONS = listOf(
+    "https" to "DoH",
+    "quic" to "DoQ",
+    "tls" to "DoT",
+    "tcp" to "TCP",
+    "udp" to "UDP"
+)
+
+private data class NodeEntry(val id: Int, val upstream: DnsUpstream)
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun DnsScreen(navController: NavController, viewModel: ConfigViewModel) {
     val config by viewModel.currentConfig.collectAsState()
 
-    val typeOptions = listOf(
-        "https" to "DoH (HTTPS)",
-        "quic" to "DoQ (QUIC)",
-        "tls" to "DoT (TLS)",
-        "tcp" to "TCP",
-        "udp" to "UDP"
-    )
-    var nodes by remember { mutableStateOf(config.dns.effectiveUpstreams()) }
+    var entries by remember {
+        mutableStateOf(
+            config.dns.effectiveUpstreams().mapIndexed { i, u -> NodeEntry(i, u) }
+        )
+    }
+    var nextId by remember { mutableStateOf(entries.size) }
     var editingIdx by remember { mutableStateOf<Int?>(null) }
     var showAdd by remember { mutableStateOf(false) }
-    var deletingIdx by remember { mutableStateOf<Int?>(null) }
+    var showDeleteSelected by remember { mutableStateOf(false) }
     var testing by remember { mutableStateOf(false) }
     var results by remember { mutableStateOf<Map<Int, String>>(emptyMap()) }
     var notice by remember { mutableStateOf<String?>(null) }
+    var selected by remember { mutableStateOf<Set<Int>?>(null) }
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(config.dns) {
-        nodes = config.dns.effectiveUpstreams()
+        entries = config.dns.effectiveUpstreams().mapIndexed { i, u -> NodeEntry(i, u) }
+        nextId = entries.size
         results = emptyMap()
+        selected = null
     }
+
+    val nodes = entries.map { it.upstream }
 
     fun persist(list: List<DnsUpstream>) {
         if (list.isEmpty()) return
@@ -129,7 +142,7 @@ fun DnsScreen(navController: NavController, viewModel: ConfigViewModel) {
                     }
                 }.awaitAll().toMap()
             }
-            if (nodes == list) results = out
+            if (entries.map { it.upstream } == list) results = out
             testing = false
         }
     }
@@ -142,125 +155,92 @@ fun DnsScreen(navController: NavController, viewModel: ConfigViewModel) {
                     IconButton(onClick = { navController.popBackStack() }) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
                     }
+                },
+                actions = {
+                    if (testing) {
+                        Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                        }
+                    } else {
+                        IconButton(onClick = { testAll(nodes) }, enabled = nodes.isNotEmpty()) {
+                            Icon(Icons.Default.Speed, contentDescription = "全部测试")
+                        }
+                    }
+                    IconButton(onClick = { showAdd = true }) {
+                        Icon(Icons.Default.Add, contentDescription = "添加节点")
+                    }
                 }
             )
         }
     ) { inner ->
-        LazyColumn(
-            modifier = Modifier.fillMaxSize().padding(inner),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(inner)
+                .padding(horizontal = 16.dp)
         ) {
-            item { SectionHeader(text = "节点") }
-            if (nodes.isEmpty()) {
-                item {
-                    Text("暂无", style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(vertical = 8.dp))
-                }
+            val sel = selected
+            if (sel != null) {
+                SelectionBar(
+                    count = sel.size,
+                    onExit = { selected = null },
+                    onDelete = { showDeleteSelected = true },
+                    modifier = Modifier.fillMaxWidth().padding(top = 12.dp)
+                )
             }
-            items(nodes.size) { i ->
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { editingIdx = i },
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Surface(
-                        modifier = Modifier.size(40.dp),
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.secondaryContainer
-                    ) {
-                        Icon(Icons.Default.Dns, contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                            modifier = Modifier.padding(8.dp))
-                    }
-                    Spacer(modifier = Modifier.width(14.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                if (i == 0) "主节点" else "备用 $i",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Surface(
-                                shape = CircleShape,
-                                color = MaterialTheme.colorScheme.surfaceContainerLow
-                            ) {
-                                Text(
-                                    typeOptions.firstOrNull { it.first == nodes[i].type }?.second ?: nodes[i].type,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                )
+            if (entries.isEmpty()) {
+                Text(
+                    "暂无",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 12.dp, vertical = 8.dp)
+                )
+            } else {
+                ReorderableLazyColumn(
+                    items = entries,
+                    key = { it.id },
+                    onMove = { from, to ->
+                        val list = entries.toMutableList()
+                        val v = list.removeAt(from)
+                        list.add(to, v)
+                        entries = list
+                        results = emptyMap()
+                    },
+                    onDragEnd = { persist(entries.map { it.upstream }) },
+                    modifier = Modifier.weight(1f).padding(top = 12.dp),
+                    contentPadding = PaddingValues(bottom = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) { entry, index, handleModifier ->
+                    val upstream = entry.upstream
+                    val isSel = sel?.contains(index) == true
+                    DnsNodeCard(
+                        index = index,
+                        upstream = upstream,
+                        typeLabel = DNS_TYPE_OPTIONS.firstOrNull { it.first == upstream.type }?.second ?: upstream.type,
+                        result = results[index],
+                        selected = isSel,
+                        selectionActive = sel != null,
+                        dragHandleModifier = handleModifier,
+                        onClick = {
+                            val cur = selected
+                            if (cur != null) {
+                                val next = if (index in cur) cur - index else cur + index
+                                selected = next.takeIf { it.isNotEmpty() }
+                            } else {
+                                editingIdx = index
                             }
-                        }
-                        Text(
-                            nodes[i].addr,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1
-                        )
-                        if (nodes[i].viaWarp == true) {
-                            Text("经 WARP 出口", style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.primary, maxLines = 1)
-                        }
-                        val st = results[i]
-                        if (st != null) {
-                            Text(st, style = MaterialTheme.typography.bodySmall,
-                                color = if (st.startsWith("失败")) MaterialTheme.colorScheme.error
-                                else MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                    }
-                    if (i > 0) {
-                        IconButton(onClick = {
-                            val list = nodes.toMutableList()
-                            val v = list.removeAt(i)
-                            list.add(i - 1, v)
-                            nodes = list
-                            persist(list)
-                        }) {
-                            Icon(Icons.Default.KeyboardArrowUp, contentDescription = "上移")
-                        }
-                    }
-                    if (i < nodes.lastIndex) {
-                        IconButton(onClick = {
-                            val list = nodes.toMutableList()
-                            val v = list.removeAt(i)
-                            list.add(i + 1, v)
-                            nodes = list
-                            persist(list)
-                        }) {
-                            Icon(Icons.Default.KeyboardArrowDown, contentDescription = "下移")
-                        }
-                    }
-                    IconButton(onClick = { editingIdx = i }) {
-                        Icon(Icons.Default.Edit, contentDescription = "编辑", tint = MaterialTheme.colorScheme.primary)
-                    }
-                    IconButton(onClick = { deletingIdx = i }) {
-                        Icon(Icons.Default.Delete, contentDescription = "删除", tint = MaterialTheme.colorScheme.error)
-                    }
-                }
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            }
-            item {
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedButton(onClick = { showAdd = true }, modifier = Modifier.weight(1f)) {
-                        Icon(Icons.Default.Add, contentDescription = null)
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("添加节点")
-                    }
-                    OutlinedButton(
-                        onClick = { testAll(nodes) },
-                        enabled = nodes.isNotEmpty() && !testing,
-                        modifier = Modifier.weight(1f)
-                    ) { Text(if (testing) "测试中..." else "全部测试") }
+                        },
+                        onLongClick = { selected = setOf(index) }
+                    )
                 }
             }
-            item {
-                Text(notice ?: "", style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.primary)
+            if (notice != null) {
+                Text(
+                    notice ?: "",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(vertical = 8.dp)
+                )
             }
         }
     }
@@ -272,9 +252,11 @@ fun DnsScreen(navController: NavController, viewModel: ConfigViewModel) {
             presets = DNS_PRESETS,
             onDismiss = { showAdd = false },
             onConfirm = { v ->
-                val list = nodes + v
-                nodes = list
-                persist(list)
+                val entry = NodeEntry(nextId, v)
+                nextId++
+                val list = entries + entry
+                entries = list
+                persist(list.map { it.upstream })
                 showAdd = false
             }
         )
@@ -282,40 +264,136 @@ fun DnsScreen(navController: NavController, viewModel: ConfigViewModel) {
     editingIdx?.let { idx ->
         NodeDialog(
             title = "编辑 DNS 节点",
-            initial = nodes.getOrElse(idx) { DnsUpstream("https", "") },
+            initial = entries.getOrElse(idx) { NodeEntry(-1, DnsUpstream("https", "")) }.upstream,
             presets = DNS_PRESETS,
             onDismiss = { editingIdx = null },
             onConfirm = { v ->
-                val list = nodes.toMutableList()
-                if (idx < list.size) list[idx] = v
-                nodes = list
-                persist(list)
+                val list = entries.toMutableList()
+                if (idx < list.size) list[idx] = list[idx].copy(upstream = v)
+                entries = list
+                persist(list.map { it.upstream })
                 editingIdx = null
             }
         )
     }
-    deletingIdx?.let { idx ->
+    if (showDeleteSelected) {
+        val sel = selected ?: emptySet()
         AlertDialog(
-            onDismissRequest = { deletingIdx = null },
+            onDismissRequest = { showDeleteSelected = false },
             title = { Text("删除 DNS 节点") },
-            text = { Text("删除该节点？") },
+            text = { Text("删除选中的 ${sel.size} 个节点？") },
             confirmButton = {
                 TextButton(onClick = {
-                    val list = nodes.toMutableList()
-                    if (idx < list.size) {
-                        list.removeAt(idx)
-                        if (list.isNotEmpty()) {
-                            nodes = list
-                            persist(list)
-                        } else {
-                            notice = "至少需要保留一个 DNS 节点"
-                        }
+                    val list = entries.filterIndexed { i, _ -> i !in sel }
+                    if (list.isEmpty()) {
+                        notice = "至少需要保留一个 DNS 节点"
+                    } else {
+                        entries = list
+                        persist(list.map { it.upstream })
+                        selected = null
                     }
-                    deletingIdx = null
+                    showDeleteSelected = false
                 }) { Text("确定") }
             },
-            dismissButton = { TextButton(onClick = { deletingIdx = null }) { Text("取消") } }
+            dismissButton = { TextButton(onClick = { showDeleteSelected = false }) { Text("取消") } }
         )
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun DnsNodeCard(
+    index: Int,
+    upstream: DnsUpstream,
+    typeLabel: String,
+    result: String?,
+    selected: Boolean,
+    selectionActive: Boolean,
+    dragHandleModifier: Modifier,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit
+) {
+    val scheme = MaterialTheme.colorScheme
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(
+                if (selected) {
+                    Modifier.border(2.dp, scheme.primary, MaterialTheme.shapes.extraLarge)
+                } else {
+                    Modifier
+                }
+            )
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick),
+        shape = MaterialTheme.shapes.extraLarge,
+        colors = CardDefaults.cardColors(
+            containerColor = if (selected) scheme.primaryContainer else scheme.surfaceContainerLow
+        ),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        if (index == 0) "主节点" else "备用 $index",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = scheme.primary
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Surface(
+                        shape = MaterialTheme.shapes.small,
+                        color = scheme.surfaceContainerHigh
+                    ) {
+                        Text(
+                            typeLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = scheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                    if (upstream.viaWarp == true) {
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            "WARP",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = scheme.primary
+                        )
+                    }
+                }
+                Text(
+                    upstream.addr,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = scheme.onSurface,
+                    fontFamily = FontFamily.Monospace,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (result != null) {
+                    Spacer(modifier = Modifier.padding(top = 6.dp))
+                    Text(
+                        result,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (result.startsWith("失败")) scheme.error else scheme.onSurfaceVariant,
+                        maxLines = 2
+                    )
+                }
+            }
+            if (!selectionActive) {
+                Box(
+                    modifier = Modifier.size(40.dp).then(dragHandleModifier),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        Icons.Default.DragHandle,
+                        contentDescription = "拖动排序",
+                        tint = scheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
     }
 }
 

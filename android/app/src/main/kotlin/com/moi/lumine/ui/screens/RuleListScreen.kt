@@ -1,34 +1,35 @@
 package com.moi.lumine.ui.screens
 
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.border
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Dns
-import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.ListItem
-import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
@@ -41,40 +42,34 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
 import com.moi.lumine.model.Policy
 import com.moi.lumine.ui.ConfigViewModel
 import com.moi.lumine.ui.Screen
-import com.moi.lumine.ui.components.RadioOptionRow
-import com.moi.lumine.ui.components.SectionHeader
+import com.moi.lumine.ui.components.SelectionBar
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun RuleListScreen(navController: NavController, viewModel: ConfigViewModel) {
     val config by viewModel.currentConfig.collectAsState()
-    val selectedConfig by viewModel.selectedConfigDisplayName.collectAsState()
     val disabledRules by viewModel.disabledRuleKeys.collectAsState()
     val ruleList by viewModel.ruleListState.collectAsState()
     val searchText by viewModel.ruleSearchQuery.collectAsState()
     var showCreateDialog by remember { mutableStateOf(false) }
+    var showDeleteSelected by remember { mutableStateOf(false) }
+    var tab by remember { mutableStateOf("domain") }
+    var selected by remember { mutableStateOf<Set<String>?>(null) }
 
     val domainRules = ruleList.domainRules
     val ipRules = ruleList.ipRules
+    val currentRules = if (tab == "domain") domainRules else ipRules
 
     Scaffold(
         topBar = {
             TopAppBar(
-                title = {
-                    Column {
-                        Text("网站规则")
-                        Text(
-                            text = selectedConfig,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                },
+                title = { Text("分流规则") },
                 navigationIcon = {
                     IconButton(onClick = { navController.popBackStack() }) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
@@ -82,7 +77,7 @@ fun RuleListScreen(navController: NavController, viewModel: ConfigViewModel) {
                 },
                 actions = {
                     IconButton(onClick = { showCreateDialog = true }) {
-                        Icon(Icons.Default.Add, contentDescription = "New Rule")
+                        Icon(Icons.Default.Add, contentDescription = "新建规则")
                     }
                 }
             )
@@ -105,57 +100,73 @@ fun RuleListScreen(navController: NavController, viewModel: ConfigViewModel) {
                 shape = MaterialTheme.shapes.large
             )
 
-            LazyColumn(modifier = Modifier.weight(1f)) {
-                if (domainRules.isEmpty() && ipRules.isEmpty()) {
-                    item(key = "empty-results") {
-                        Text(
-                            text = "未找到结果",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(16.dp)
+            TabRow(selectedTabIndex = if (tab == "domain") 0 else 1) {
+                Tab(
+                    selected = tab == "domain",
+                    onClick = { tab = "domain" },
+                    text = { Text("域名规则 (${domainRules.size})") }
+                )
+                Tab(
+                    selected = tab == "ip",
+                    onClick = { tab = "ip" },
+                    text = { Text("IP 规则 (${ipRules.size})") }
+                )
+            }
+
+            val sel = selected
+            if (sel != null) {
+                SelectionBar(
+                    count = sel.size,
+                    onExit = { selected = null },
+                    onDelete = { showDeleteSelected = true },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 8.dp)
+                )
+            }
+
+            if (currentRules.isEmpty()) {
+                Text(
+                    text = if (searchText.isNotBlank()) "未找到结果" else "暂无规则",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(16.dp)
+                )
+            } else {
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(2),
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    items(currentRules, key = { "$tab:$it" }) { key ->
+                        val policy = if (tab == "domain") {
+                            config.domainPolicies[key] ?: Policy()
+                        } else {
+                            config.ipPolicies[key] ?: Policy()
+                        }
+                        val composite = "$tab:$key"
+                        val isSel = sel?.contains(composite) == true
+                        RuleCard(
+                            ruleKey = key,
+                            policy = policy,
+                            defaultPolicy = config.defaultPolicy,
+                            enabled = key !in disabledRules,
+                            selected = isSel,
+                            onClick = {
+                                val cur = selected
+                                if (cur != null) {
+                                    val next = if (composite in cur) cur - composite else cur + composite
+                                    selected = next.takeIf { it.isNotEmpty() }
+                                } else {
+                                    viewModel.setEditingRule(key)
+                                    navController.navigate(Screen.RuleDetail.createRoute(tab))
+                                }
+                            },
+                            onLongClick = { selected = setOf(composite) }
                         )
                     }
-                }
-                item(key = "domain-section") {
-                    SectionHeader(
-                        text = "域名规则 (${domainRules.size})",
-                        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 4.dp)
-                    )
-                }
-                items(items = domainRules, key = { "domain:$it" }) { key ->
-                    RuleItem(
-                        key = key,
-                        type = "domain",
-                        policy = config.domainPolicies[key] ?: Policy(),
-                        defaultPolicy = config.defaultPolicy,
-                        enabled = key !in disabledRules,
-                        onToggle = { enabled -> viewModel.setRuleEnabled(key, enabled) },
-                        onClick = {
-                            viewModel.setEditingRule(key)
-                            navController.navigate(Screen.RuleDetail.createRoute("domain"))
-                        }
-                    )
-                }
-
-                item(key = "ip-section") {
-                    SectionHeader(
-                        text = "IP 规则 (${ipRules.size})",
-                        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 4.dp)
-                    )
-                }
-                items(items = ipRules, key = { "ip:$it" }) { key ->
-                    RuleItem(
-                        key = key,
-                        type = "ip",
-                        policy = config.ipPolicies[key] ?: Policy(),
-                        defaultPolicy = config.defaultPolicy,
-                        enabled = key !in disabledRules,
-                        onToggle = { enabled -> viewModel.setRuleEnabled(key, enabled) },
-                        onClick = {
-                            viewModel.setEditingRule(key)
-                            navController.navigate(Screen.RuleDetail.createRoute("ip"))
-                        }
-                    )
                 }
             }
         }
@@ -163,11 +174,33 @@ fun RuleListScreen(navController: NavController, viewModel: ConfigViewModel) {
 
     if (showCreateDialog) {
         CreateRuleDialog(
+            type = tab,
             onDismiss = { showCreateDialog = false },
-            onConfirm = { type, key ->
+            onConfirm = { key ->
                 viewModel.setEditingRule(key)
                 showCreateDialog = false
-                navController.navigate(Screen.RuleDetail.createRoute(type))
+                navController.navigate(Screen.RuleDetail.createRoute(tab))
+            }
+        )
+    }
+
+    if (showDeleteSelected) {
+        val sel = selected ?: emptySet()
+        AlertDialog(
+            onDismissRequest = { showDeleteSelected = false },
+            title = { Text("删除规则") },
+            text = { Text("删除选中的 ${sel.size} 条规则？") },
+            confirmButton = {
+                TextButton(onClick = {
+                    sel.forEach { composite ->
+                        viewModel.deleteRule(composite.substringAfter(':'))
+                    }
+                    selected = null
+                    showDeleteSelected = false
+                }) { Text("删除", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteSelected = false }) { Text("取消") }
             }
         )
     }
@@ -175,44 +208,28 @@ fun RuleListScreen(navController: NavController, viewModel: ConfigViewModel) {
 
 @Composable
 private fun CreateRuleDialog(
+    type: String,
     onDismiss: () -> Unit,
-    onConfirm: (type: String, key: String) -> Unit
+    onConfirm: (key: String) -> Unit
 ) {
-    var selectedType by remember { mutableStateOf("domain") }
     var ruleKey by remember { mutableStateOf("") }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("新建规则") },
         text = {
-            Column {
-                RadioOptionRow(
-                    label = "域名规则",
-                    selected = selectedType == "domain",
-                    onClick = { selectedType = "domain" },
-                    description = "按域名匹配，例如 *.bing.com"
-                )
-                RadioOptionRow(
-                    label = "IP 规则",
-                    selected = selectedType == "ip",
-                    onClick = { selectedType = "ip" },
-                    description = "按 IP/CIDR 匹配，例如 1.2.3.0/24"
-                )
-                TextField(
-                    value = ruleKey,
-                    onValueChange = { ruleKey = it },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 12.dp),
-                    label = { Text(if (selectedType == "domain") "域名匹配" else "IP/CIDR") },
-                    placeholder = { Text(if (selectedType == "domain") "例如 *.bing.com" else "例如 1.2.3.0/24") },
-                    singleLine = true
-                )
-            }
+            TextField(
+                value = ruleKey,
+                onValueChange = { ruleKey = it },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text(if (type == "domain") "域名匹配" else "IP/CIDR") },
+                placeholder = { Text(if (type == "domain") "例如 *.bing.com" else "例如 1.2.3.0/24") },
+                singleLine = true
+            )
         },
         confirmButton = {
             TextButton(
-                onClick = { onConfirm(selectedType, ruleKey.trim()) },
+                onClick = { onConfirm(ruleKey.trim()) },
                 enabled = ruleKey.isNotBlank()
             ) {
                 Text("继续")
@@ -242,80 +259,55 @@ private fun PolicyBadge(label: String) {
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun RuleItem(
-    key: String,
-    type: String,
+private fun RuleCard(
+    ruleKey: String,
     policy: Policy,
     defaultPolicy: Policy,
     enabled: Boolean,
-    onToggle: (Boolean) -> Unit,
-    onClick: () -> Unit
+    selected: Boolean,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit
 ) {
-    val isDomain = type == "domain"
-    ListItem(
-        headlineContent = {
-            Text(
-                text = key,
-                maxLines = 1,
-                style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-        },
-        supportingContent = {
-            Column {
-                Text(
-                    text = if (isDomain) "域名规则" else "IP/CIDR",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1
-                )
-                val effectiveNat64 = policy.nat64 ?: defaultPolicy.nat64 ?: false
-                val effectiveMode = policy.mode ?: defaultPolicy.mode
-                if (effectiveNat64 || effectiveMode == "tls-rf") {
-                    Row(
-                        horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(4.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        if (effectiveNat64) PolicyBadge("NAT64")
-                        if (effectiveMode == "tls-rf") PolicyBadge("TLS-RF")
-                    }
-                }
-            }
-        },
-        leadingContent = {
-            Surface(
-                modifier = Modifier.size(40.dp),
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.secondaryContainer
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxSize(),
-                    horizontalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        imageVector = if (isDomain) Icons.Default.Language else Icons.Default.Dns,
-                        contentDescription = null,
-                        modifier = Modifier.size(20.dp),
-                        tint = MaterialTheme.colorScheme.onSecondaryContainer
-                    )
-                }
-            }
-        },
-        trailingContent = {
-            Switch(
-                checked = enabled,
-                onCheckedChange = onToggle
-            )
-        },
-        colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surface),
+    val scheme = MaterialTheme.colorScheme
+    val effectiveNat64 = policy.nat64 ?: defaultPolicy.nat64 ?: false
+    val effectiveMode = policy.mode ?: defaultPolicy.mode
+    Card(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable { onClick() }
-    )
-    HorizontalDivider(
-        modifier = Modifier.padding(start = 72.dp, end = 16.dp),
-        color = MaterialTheme.colorScheme.outlineVariant
-    )
+            .then(
+                if (selected) {
+                    Modifier.border(2.dp, scheme.primary, MaterialTheme.shapes.extraLarge)
+                } else {
+                    Modifier
+                }
+            )
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick),
+        shape = MaterialTheme.shapes.extraLarge,
+        colors = CardDefaults.cardColors(
+            containerColor = if (enabled) scheme.primaryContainer else scheme.surfaceContainerHigh
+        ),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+    ) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Text(
+                text = ruleKey,
+                style = MaterialTheme.typography.bodyLarge,
+                color = if (enabled) scheme.onPrimaryContainer else scheme.onSurface,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (effectiveNat64 || effectiveMode == "tls-rf") {
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (effectiveNat64) PolicyBadge("NAT64")
+                    if (effectiveMode == "tls-rf") PolicyBadge("TLS-RF")
+                }
+            }
+        }
+    }
 }

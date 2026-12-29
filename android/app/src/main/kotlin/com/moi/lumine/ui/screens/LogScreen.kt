@@ -25,7 +25,7 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
-import androidx.compose.material3.Button
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -78,6 +78,7 @@ fun LogScreen(navController: NavController, viewModel: ConfigViewModel) {
     val exportEvent by viewModel.logExportEvent.collectAsState()
     val exportMessage by viewModel.logExportMessage.collectAsState()
     val isExportingLogs by viewModel.isExportingLogs.collectAsState()
+    val config by viewModel.currentConfig.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
     val listState = rememberLazyListState()
     var isAutoScrollEnabled by remember { mutableStateOf(true) }
@@ -97,23 +98,20 @@ fun LogScreen(navController: NavController, viewModel: ConfigViewModel) {
             levelFiltered.filter { it.raw.contains(q, ignoreCase = true) }
         }
     }
-    val shouldFollowTail by remember(listState, filteredLogs, isAutoScrollEnabled) {
+    val displayLogs = remember(filteredLogs) { filteredLogs.asReversed() }
+    val shouldFollowTop by remember(listState, displayLogs, isAutoScrollEnabled) {
         derivedStateOf {
-            if (!isAutoScrollEnabled || filteredLogs.isEmpty()) {
+            if (!isAutoScrollEnabled || displayLogs.isEmpty()) {
                 false
             } else {
-                val targetIndex = filteredLogs.lastIndex
-                val lastVisibleIndex = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-                listState.layoutInfo.totalItemsCount == 0 ||
-                    targetIndex - lastVisibleIndex <= 3 ||
-                    !listState.canScrollForward
+                listState.firstVisibleItemIndex <= 3 || !listState.canScrollBackward
             }
         }
     }
 
-    LaunchedEffect(filteredLogs.lastOrNull()?.id, selectedLevel, isAutoScrollEnabled) {
-        if (shouldFollowTail && filteredLogs.isNotEmpty()) {
-            listState.scrollToItem(filteredLogs.lastIndex)
+    LaunchedEffect(displayLogs.firstOrNull()?.id, selectedLevel, isAutoScrollEnabled, query) {
+        if (shouldFollowTop && displayLogs.isNotEmpty()) {
+            listState.scrollToItem(0)
         }
     }
 
@@ -171,6 +169,18 @@ fun LogScreen(navController: NavController, viewModel: ConfigViewModel) {
                     IconButton(onClick = { viewModel.clearLogs() }) {
                         Icon(Icons.Default.DeleteSweep, contentDescription = "清空")
                     }
+                    if (isExportingLogs) {
+                        Box(
+                            modifier = Modifier.size(48.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                        }
+                    } else {
+                        IconButton(onClick = { viewModel.exportLogs() }) {
+                            Icon(Icons.Default.Share, contentDescription = "导出")
+                        }
+                    }
                 }
             )
         },
@@ -215,6 +225,34 @@ fun LogScreen(navController: NavController, viewModel: ConfigViewModel) {
                 }
             }
             Spacer(modifier = Modifier.height(12.dp))
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    Icons.Default.Tune,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp)
+                )
+                listOf("DEBUG", "INFO", "WARN", "ERROR").forEach { level ->
+                    FilterChip(
+                        selected = config.logLevel == level,
+                        onClick = {
+                            viewModel.updateConfig(config.copy(logLevel = level))
+                            viewModel.saveConfig()
+                        },
+                        label = {
+                            Text(
+                                level,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 11.sp
+                            )
+                        }
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(12.dp))
             Surface(
                 shape = RoundedCornerShape(16.dp),
                 color = LogCanvasColor,
@@ -228,7 +266,7 @@ fun LogScreen(navController: NavController, viewModel: ConfigViewModel) {
                     contentPadding = androidx.compose.foundation.layout.PaddingValues(14.dp),
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
-                    if (filteredLogs.isEmpty()) {
+                    if (displayLogs.isEmpty()) {
                         item {
                             EmptyLogState(
                                 hasAnyLogs = allLogs.isNotEmpty(),
@@ -236,33 +274,10 @@ fun LogScreen(navController: NavController, viewModel: ConfigViewModel) {
                             )
                         }
                     } else {
-                        items(filteredLogs, key = { it.id }) { log ->
+                        items(displayLogs, key = { it.id }) { log ->
                             LogLine(log)
                         }
                     }
-                }
-            }
-            Spacer(modifier = Modifier.height(12.dp))
-            Button(
-                onClick = { viewModel.exportLogs() },
-                enabled = !isExportingLogs,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(52.dp)
-            ) {
-                if (isExportingLogs) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(18.dp),
-                        strokeWidth = 2.dp
-                    )
-                } else {
-                    Icon(
-                        Icons.Default.Share,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("导出")
                 }
             }
             Spacer(modifier = Modifier.height(16.dp))

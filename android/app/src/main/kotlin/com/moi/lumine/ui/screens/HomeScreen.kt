@@ -14,6 +14,10 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import android.content.Intent
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
@@ -39,10 +43,14 @@ import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.ArrowDropUp
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Cloud
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Help
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.PhoneAndroid
-import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Card
@@ -59,9 +67,11 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -71,8 +81,10 @@ import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
 import com.moi.lumine.ui.ConfigViewModel
 import com.moi.lumine.ui.Screen
+import com.moi.lumine.network.NetworkMonitor
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import org.json.JSONObject
 
 @Composable
@@ -83,6 +95,18 @@ fun HomeScreen(
 ) {
     val isConnected by viewModel.isVpnActive.collectAsState()
     val vpnStatus by viewModel.vpnStatus.collectAsState()
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val importLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val msg = viewModel.importConfigUri(uri) ?: "配置导入成功"
+                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
@@ -92,12 +116,39 @@ fun HomeScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
-            Column(modifier = Modifier.padding(top = 8.dp, bottom = 4.dp)) {
+            Row(
+                modifier = Modifier.padding(top = 8.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 Text(
                     text = "Lumine",
                     style = MaterialTheme.typography.headlineMedium,
-                    color = MaterialTheme.colorScheme.onSurface
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f)
                 )
+                IconButton(onClick = {
+                    importLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                }) {
+                    Icon(Icons.Default.Download, contentDescription = "导入配置")
+                }
+                IconButton(onClick = {
+                    scope.launch {
+                        try {
+                            val exported = viewModel.exportCurrentConfig()
+                            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                type = "application/json"
+                                putExtra(Intent.EXTRA_STREAM, exported.uri)
+                                putExtra(Intent.EXTRA_TEXT, exported.fileName)
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }
+                            context.startActivity(Intent.createChooser(shareIntent, "导出"))
+                        } catch (e: Exception) {
+                            Toast.makeText(context, "导出失败：${e.message}", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }) {
+                    Icon(Icons.Default.Share, contentDescription = "导出配置")
+                }
             }
         }
 
@@ -141,12 +192,6 @@ fun HomeScreen(
                         navController.navigate(Screen.Settings.route)
                     }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    MenuCard(Icons.Default.Security, "保活设置", Modifier.weight(1f)) {
-                        navController.navigate(Screen.KeepAlive.route)
-                    }
-                    Spacer(modifier = Modifier.weight(1f))
-                }
             }
         }
     }
@@ -154,6 +199,7 @@ fun HomeScreen(
 
 @Composable
 private fun SessionBadges(active: Boolean) {
+    val networkStatus by NetworkMonitor.status.collectAsState()
     var down by remember { mutableStateOf("0 B") }
     var up by remember { mutableStateOf("0 B") }
     var tcp by remember { mutableStateOf("0") }
@@ -188,6 +234,7 @@ private fun SessionBadges(active: Boolean) {
         StatBadge(icon = Icons.Default.ArrowDropUp, value = up)
         StatBadge(label = "TCP", value = tcp)
         StatBadge(label = "UDP", value = udp)
+        Ipv6Badge(networkStatus.ipv6Available)
         WarpBadge(warpState)
     }
 }
@@ -251,7 +298,7 @@ private fun StatBadge(
                 Icon(
                     imageVector = icon,
                     contentDescription = null,
-                    modifier = Modifier.size(14.dp),
+                    modifier = Modifier.size(19.dp),
                     tint = if (highlighted) scheme.onTertiaryContainer else scheme.onSurfaceVariant
                 )
             }
@@ -267,6 +314,35 @@ private fun StatBadge(
                 text = value,
                 style = MaterialTheme.typography.labelLarge,
                 color = if (highlighted) scheme.onTertiaryContainer else scheme.onSurface
+            )
+        }
+    }
+}
+
+@Composable
+private fun Ipv6Badge(available: Boolean?) {
+    val scheme = MaterialTheme.colorScheme
+    val (container, fg, iconVec) = when (available) {
+        true -> Triple(Color(0xFF14532D), Color(0xFF86EFAC), Icons.Default.CheckCircle)
+        false -> Triple(Color(0xFF7F1D1D), Color(0xFFFCA5A5), Icons.Default.Warning)
+        null -> Triple(scheme.surfaceContainerLow, scheme.onSurfaceVariant, Icons.Default.Help)
+    }
+    Surface(shape = CircleShape, color = container) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Icon(
+                imageVector = iconVec,
+                contentDescription = null,
+                modifier = Modifier.size(14.dp),
+                tint = fg
+            )
+            Text(
+                text = "IPv6",
+                style = MaterialTheme.typography.labelMedium,
+                color = fg
             )
         }
     }
