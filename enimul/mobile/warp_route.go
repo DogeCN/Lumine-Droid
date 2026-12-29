@@ -59,6 +59,7 @@ var (
 	warpRouteMu      sync.RWMutex
 	warpRoute        *warpRouteState
 	warpRouteEnabled bool
+	warpRouteFailed  atomic.Bool
 	appRouteResolver AppRouteResolver
 )
 
@@ -76,6 +77,9 @@ func SetWarpRoutingEnabled(enabled bool) {
 	warpRouteMu.Lock()
 	warpRouteEnabled = enabled
 	warpRouteMu.Unlock()
+	if !enabled {
+		warpRouteFailed.Store(false)
+	}
 }
 
 // EnsureWarpRoute (re)starts the WARP tunnel mid-session after the
@@ -90,6 +94,29 @@ func EnsureWarpRoute() {
 // take the normal route.
 func StopWarpRoute() {
 	stopWarpRoute()
+}
+
+// WarpRouteStatus reports the selected-app WARP route state for UI:
+// "off" (not enabled), "starting", "on" (egress probe succeeded),
+// or "failed" (initialization failed, or probes never succeeded).
+func WarpRouteStatus() string {
+	warpRouteMu.RLock()
+	enabled := warpRouteEnabled
+	state := warpRoute
+	warpRouteMu.RUnlock()
+	if !enabled {
+		return "off"
+	}
+	if state != nil && state.ready.Load() {
+		return "on"
+	}
+	if warpRouteFailed.Load() {
+		return "failed"
+	}
+	if state != nil && !state.everReady.Load() && state.probeFailures.Load() >= 3 {
+		return "failed"
+	}
+	return "starting"
 }
 
 func appRoute(protocol int32, srcIP netip.Addr, srcPort uint16, dstIP netip.Addr, dstPort uint16) int32 {
@@ -123,10 +150,12 @@ func startWarpRoute(dataDir string) {
 
 	addr, err := netip.ParseAddrPort("127.0.0.1:0")
 	if err != nil {
+		warpRouteFailed.Store(true)
 		return
 	}
 	client, err := newWarpClient(dataDir, addr, nil, nil)
 	if err != nil {
+		warpRouteFailed.Store(true)
 		mainLogger.Error("WARP initialization failed: ", err)
 		return
 	}
@@ -137,6 +166,7 @@ func startWarpRoute(dataDir string) {
 	old := warpRoute
 	warpRoute = state
 	warpRouteMu.Unlock()
+	warpRouteFailed.Store(false)
 	if old != nil {
 		old.cancel()
 		oldClient, _ := old.snapshot()
@@ -163,6 +193,7 @@ func startWarpRoute(dataDir string) {
 				probeCancel()
 				if probeErr == nil {
 					state.everReady.Store(true)
+					warpRouteFailed.Store(false)
 					state.probeFailures.Store(0)
 					if state.ready.CompareAndSwap(false, true) {
 						mainLogger.Info("WARP egress probe succeeded; selected-app route enabled (health checks continue), egress ", ip.String())

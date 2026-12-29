@@ -114,7 +114,7 @@ data class DnsConfig(
 
     /** Keep old clients working with a homogeneous subset while new clients use upstreams. */
     fun withUpstreams(nodes: List<DnsUpstream>): DnsConfig {
-        val cleaned = nodes.filter { it.addr.isNotBlank() }
+        val cleaned = nodes.filter { it.addr.isNotBlank() }.map { it.copy(bootstrapIp = null) }
         if (cleaned.isEmpty()) return copy(upstreams = emptyList(), resolvers = null)
         val primary = cleaned.first()
         return copy(

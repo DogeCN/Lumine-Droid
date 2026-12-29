@@ -108,13 +108,12 @@ fun DnsScreen(navController: NavController, viewModel: ConfigViewModel) {
                                     Mobile.testDNSUpstreamViaWarp(
                                         upstream.type,
                                         upstream.addr,
-                                        upstream.bootstrapIp.orEmpty()
+                                        ""
                                     )
                                 } else {
-                                    Mobile.testDNSUpstreamWithBootstrap(
+                                    Mobile.testDNSUpstream(
                                         upstream.type,
-                                        upstream.addr,
-                                        upstream.bootstrapIp.orEmpty()
+                                        upstream.addr
                                     )
                                 }
                             )
@@ -203,10 +202,6 @@ fun DnsScreen(navController: NavController, viewModel: ConfigViewModel) {
                             color = MaterialTheme.colorScheme.onSurface,
                             maxLines = 1
                         )
-                        nodes[i].bootstrapIp?.takeIf(String::isNotBlank)?.let { ip ->
-                            Text("引导 $ip", style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
-                        }
                         if (nodes[i].viaWarp == true) {
                             Text("经 WARP 出口", style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.primary, maxLines = 1)
@@ -334,7 +329,6 @@ private fun NodeDialog(
 ) {
     var value by remember { mutableStateOf(initial.addr) }
     var type by remember { mutableStateOf(initial.type) }
-    var bootstrapIp by remember { mutableStateOf(initial.bootstrapIp.orEmpty()) }
     var viaWarp by remember { mutableStateOf(initial.viaWarp == true) }
     var typeMenuExpanded by remember { mutableStateOf(false) }
     val typeOptions = listOf(
@@ -384,16 +378,6 @@ private fun NodeDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
-                if (type == "https") {
-                    OutlinedTextField(
-                        value = bootstrapIp,
-                        onValueChange = { bootstrapIp = it },
-                        label = { Text("可选 DoH 引导 IP（IPv4/IPv6）") },
-                        placeholder = { Text("例如 8.8.8.8 或 2001:4860:4860::8888") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         text = if (type == "quic") "经 WARP 出口（QUIC 不支持）" else "经 WARP 出口",
@@ -407,13 +391,7 @@ private fun NodeDialog(
                     )
                 }
                 Text(
-                    text = "HTTPS 填完整 URL；可选引导 IP 仅替换 TCP 连接目标，TLS 主机名仍按 URL 验证；TLS/QUIC 默认端口 853；UDP/TCP 需填 IP:端口。QUIC 节点不支持经 WARP 出口（开关自动禁用）。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 6.dp)
-                )
-                Text(
-                    text = "常用服务商（选择后会自动设置传输类型）",
+                    text = "常用服务商",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.padding(top = 10.dp)
@@ -428,7 +406,6 @@ private fun NodeDialog(
                             .clickable {
                                 type = preset.upstream.type
                                 value = preset.upstream.addr
-                                bootstrapIp = preset.upstream.bootstrapIp.orEmpty()
                                 viaWarp = preset.upstream.viaWarp == true && preset.upstream.type != "quic"
                             }
                             .padding(vertical = 3.dp)
@@ -443,7 +420,7 @@ private fun NodeDialog(
                         DnsUpstream(
                             type,
                             value.trim(),
-                            bootstrapIp.trim().takeIf { type == "https" && it.isNotEmpty() },
+                            null,
                             viaWarp.takeIf { it && type != "quic" }
                         )
                     )
@@ -458,12 +435,9 @@ private fun NodeDialog(
 private data class DnsPreset(val label: String, val upstream: DnsUpstream)
 
 private val DNS_PRESETS = listOf(
-    DnsPreset("原默认 Cloudflare Gateway（保留）", DnsUpstream("https", "https://xwfpeb16ii.cloudflare-gateway.com/dns-query")),
-    DnsPreset("Google DNS64 IPv6", DnsUpstream("https", "https://[2001:4860:4860::64]/dns-query")),
-    DnsPreset("Google DNS64 主机名", DnsUpstream("https", "https://dns64.dns.google/dns-query", "2001:4860:4860::6464")),
-    DnsPreset("Google DoH", DnsUpstream("https", "https://dns.google/dns-query", "2001:4860:4860::8888")),
-    DnsPreset("Cloudflare DoH", DnsUpstream("https", "https://cloudflare-dns.com/dns-query", "2606:4700:4700::1111")),
-    DnsPreset("Quad9 DoH", DnsUpstream("https", "https://dns.quad9.net/dns-query", "2620:fe::fe")),
-    DnsPreset("IIJ (DoH)", DnsUpstream("https", "https://public.dns.iij.jp/dns-query")),
-    DnsPreset("IIJ (DoT)", DnsUpstream("tls", "public.dns.iij.jp:853"))
+    DnsPreset("Cloudflare Gateway", DnsUpstream("https", "https://xwfpeb16ii.cloudflare-gateway.com/dns-query")),
+    DnsPreset("Google DNS 64 IPv6", DnsUpstream("https", "https://[2001:4860:4860::64]/dns-query")),
+    DnsPreset("Cloudflare DoH", DnsUpstream("https", "https://cloudflare-dns.com/dns-query")),
+    DnsPreset("IIJ DoH", DnsUpstream("https", "https://public.dns.iij.jp/dns-query"))
+
 )

@@ -46,6 +46,16 @@ class ConfigRepository(private val context: Context) {
     // (selected config, should-run, crash counters); pre-unification
     // prefs data (app lists, rule snapshots) is abandoned by design.
 
+    /** bootstrap_ip is removed: legacy values parse for tolerance but
+        are stripped on save so files never carry them again. */
+    private fun stripBootstrap(config: LumineConfig): LumineConfig {
+        val nodes = config.dns.upstreams ?: return config
+        if (nodes.all { it.bootstrapIp == null }) return config
+        return config.copy(
+            dns = config.dns.copy(upstreams = nodes.map { it.copy(bootstrapIp = null) })
+        )
+    }
+
     private fun splitDisabled(config: LumineConfig): LumineConfig {
         if (config.disabledRules.isEmpty()) return config
         val rebuilt = LinkedHashMap<String, DisabledRule>()
@@ -161,7 +171,7 @@ class ConfigRepository(private val context: Context) {
             // changed outside this repository since the model was loaded.
             adapter.fromJson(existing) ?: throw java.io.IOException("原配置无法解析，已拒绝覆盖")
         }
-        writeTextAtomic(file, adapter.toJson(splitDisabled(config)))
+        writeTextAtomic(file, adapter.toJson(stripBootstrap(splitDisabled(config))))
     }
 
     private fun writeTextAtomic(file: File, content: String) {

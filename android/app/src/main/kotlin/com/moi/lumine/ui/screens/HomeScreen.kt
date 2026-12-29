@@ -60,6 +60,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextOverflow
@@ -79,7 +80,6 @@ fun HomeScreen(
 ) {
     val isConnected by viewModel.isVpnActive.collectAsState()
     val vpnStatus by viewModel.vpnStatus.collectAsState()
-    val config by viewModel.currentConfig.collectAsState()
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
@@ -109,7 +109,7 @@ fun HomeScreen(
         }
 
         item {
-            SessionBadges(active = isConnected, warpCount = config.warpRoutingPackages.size)
+            SessionBadges(active = isConnected)
         }
 
         item {
@@ -170,24 +170,27 @@ private fun FooterChip(text: String) {
 }
 
 @Composable
-private fun SessionBadges(active: Boolean, warpCount: Int) {
+private fun SessionBadges(active: Boolean) {
     var down by remember { mutableStateOf("0 B") }
     var up by remember { mutableStateOf("0 B") }
     var tcp by remember { mutableStateOf("0") }
     var udp by remember { mutableStateOf("0") }
+    var warpState by remember { mutableStateOf("off") }
     LaunchedEffect(active) {
-        while (active && isActive) {
-            runCatching {
-                val json = JSONObject(mobile.Mobile.getStats())
-                down = formatBytes(json.optLong("down", 0L))
-                up = formatBytes(json.optLong("up", 0L))
-                tcp = json.optLong("tcp_conns", 0L).toString()
-                udp = json.optLong("udp_conns", 0L).toString()
+        while (isActive) {
+            warpState = runCatching { mobile.Mobile.warpRouteStatus() }.getOrDefault("off")
+            if (active) {
+                runCatching {
+                    val json = JSONObject(mobile.Mobile.getStats())
+                    down = formatBytes(json.optLong("down", 0L))
+                    up = formatBytes(json.optLong("up", 0L))
+                    tcp = json.optLong("tcp_conns", 0L).toString()
+                    udp = json.optLong("udp_conns", 0L).toString()
+                }
+            } else {
+                down = "0 B"; up = "0 B"; tcp = "0"; udp = "0"
             }
             delay(2000L)
-        }
-        if (!active) {
-            down = "0 B"; up = "0 B"; tcp = "0"; udp = "0"
         }
     }
     Row(
@@ -202,12 +205,37 @@ private fun SessionBadges(active: Boolean, warpCount: Int) {
         StatBadge(icon = Icons.Default.ArrowUpward, value = up)
         StatBadge(label = "TCP", value = tcp)
         StatBadge(label = "UDP", value = udp)
-        StatBadge(
-            icon = Icons.Default.Cloud,
-            label = "WARP",
-            value = warpCount.toString(),
-            highlighted = warpCount > 0
-        )
+        WarpBadge(warpState)
+    }
+}
+
+@Composable
+private fun WarpBadge(state: String) {
+    val scheme = MaterialTheme.colorScheme
+    val (container, fg) = when (state) {
+        "on" -> Color(0xFF14532D) to Color(0xFF86EFAC)
+        "starting" -> Color(0xFF7C4A03) to Color(0xFFFFC266)
+        "failed" -> Color(0xFF7F1D1D) to Color(0xFFFCA5A5)
+        else -> scheme.surfaceContainerLow to scheme.onSurfaceVariant
+    }
+    Surface(shape = CircleShape, color = container) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Default.Cloud,
+                contentDescription = null,
+                modifier = Modifier.size(14.dp),
+                tint = fg
+            )
+            Text(
+                text = "WARP",
+                style = MaterialTheme.typography.labelMedium,
+                color = fg
+            )
+        }
     }
 }
 
