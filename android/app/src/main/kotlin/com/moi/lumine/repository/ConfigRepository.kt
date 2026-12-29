@@ -295,7 +295,8 @@ class ConfigRepository(private val context: Context) {
                 .take(10) +
                 diagnostics.filter { it.name.startsWith("fds_") }
                     .sortedByDescending { it.lastModified() }
-                    .take(20)
+                    .take(20) +
+                diagnostics.filter { it.name == "process_starts.log" }
             ).distinctBy { it.absolutePath }
             .sortedBy { it.name }
         val persistedLineCount = sessionLogFiles.sumOf { logFile ->

@@ -22,6 +22,11 @@ class LumineApp : Application() {
     override fun onCreate() {
         super.onCreate()
         installCrashLogHandler()
+        runCatching {
+            val dir = File(filesDir, "logs").apply { mkdirs() }
+            val stamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
+            File(dir, "process_starts.log").appendText("$stamp pid=${android.os.Process.myPid()}\n")
+        }
         enableFdsanWarnIfFlagged()
 
         if (KeepAlive.shouldRun(this)) {

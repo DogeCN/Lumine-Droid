@@ -68,13 +68,17 @@ class LumineVpnService : VpnService() {
         isServiceRunning = true
         serviceScope.launch {
             repository.savedConfigFlow.collect { cfg ->
-                liveWarpPackages = cfg.warpRoutingPackages.toSet()
-                liveDirectPackages = cfg.appRoutingPackages
-                if (Mobile.isRunning()) {
-                    val enabled = liveWarpPackages.isNotEmpty()
-                    Mobile.setWarpRoutingEnabled(enabled)
-                    if (enabled) Mobile.ensureWarpRoute() else Mobile.stopWarpRoute()
-                    Log.i("LumineVpn", "WARP app selection changed mid-session: ${liveWarpPackages.size} app(s)")
+                runCatching {
+                    liveWarpPackages = cfg.warpRoutingPackages.toSet()
+                    liveDirectPackages = cfg.appRoutingPackages
+                    if (Mobile.isRunning()) {
+                        val enabled = liveWarpPackages.isNotEmpty()
+                        Mobile.setWarpRoutingEnabled(enabled)
+                        if (enabled) Mobile.ensureWarpRoute() else Mobile.stopWarpRoute()
+                        Log.i("LumineVpn", "WARP app selection changed mid-session: ${liveWarpPackages.size} app(s)")
+                    }
+                }.onFailure {
+                    Log.e("LumineVpn", "saved config handling failed", it)
                 }
             }
         }
