@@ -160,11 +160,7 @@ jobs:
           export ANDROID_KEY_ALIAS=androiddebugkey
           export ANDROID_KEY_PASSWORD=android
           chmod +x gradlew
-          log="$RUNNER_TEMP/gradle-diag.log"
-          if ! ./gradlew -PABI_FILTER=arm64-v8a assembleRelease assembleDebugAndroidTest testDebugUnitTest --console=plain 2>&1 | tee "$log"; then
-            grep -E "^e: |error:" "$log" | head -20 | while IFS= read -r line; do echo "::error::$line"; done
-            exit 1
-          fi
+          ./gradlew -PABI_FILTER=arm64-v8a assembleRelease assembleDebugAndroidTest testDebugUnitTest
 
       - name: Verify and stage custom APK
         id: verify

@@ -224,7 +224,10 @@ fun MainContainer(requestVpnPermission: Boolean = false) {
             popExitTransition = {
                 slideOutHorizontally(tween(300)) { it } + fadeOut(tween(300))
             },
-            predictiveBackTransition = {
+            predictivePopEnterTransition = {
+                slideInHorizontally(tween(300)) { -it / 3 } + fadeIn(tween(300))
+            },
+            predictivePopExitTransition = {
                 slideOutHorizontally(tween(300)) { it } + fadeOut(tween(300))
             }
         ) {
