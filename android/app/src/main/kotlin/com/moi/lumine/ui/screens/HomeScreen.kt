@@ -81,6 +81,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
 import com.moi.lumine.ui.ConfigViewModel
+import com.moi.lumine.ui.theme.StatusBadContent
+import com.moi.lumine.ui.theme.StatusBadFill
+import com.moi.lumine.ui.theme.StatusOkContent
+import com.moi.lumine.ui.theme.StatusOkFill
+import com.moi.lumine.ui.theme.StatusWarnContent
+import com.moi.lumine.ui.theme.StatusWarnFill
 import com.moi.lumine.ui.Screen
 import com.moi.lumine.network.NetworkMonitor
 import kotlinx.coroutines.delay
@@ -244,9 +250,9 @@ private fun SessionBadges(active: Boolean) {
 private fun WarpBadge(state: String) {
     val scheme = MaterialTheme.colorScheme
     val (container, fg) = when (state) {
-        "on" -> Color(0xFF14532D) to Color(0xFF86EFAC)
-        "starting" -> Color(0xFF7C4A03) to Color(0xFFFFC266)
-        "failed" -> Color(0xFF7F1D1D) to Color(0xFFFCA5A5)
+        "on" -> StatusOkFill to StatusOkContent
+        "starting" -> StatusWarnFill to StatusWarnContent
+        "failed" -> StatusBadFill to StatusBadContent
         else -> scheme.surfaceContainerLow to scheme.onSurfaceVariant
     }
     Surface(
@@ -259,9 +265,9 @@ private fun WarpBadge(state: String) {
         }
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Icon(
                 imageVector = Icons.Default.Cloud,
@@ -292,9 +298,9 @@ private fun StatBadge(
         color = if (highlighted) scheme.tertiaryContainer else scheme.surfaceContainerLow
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             if (icon != null) {
                 Icon(
@@ -325,15 +331,15 @@ private fun StatBadge(
 private fun Ipv6Badge(available: Boolean?) {
     val scheme = MaterialTheme.colorScheme
     val (container, fg, iconVec) = when (available) {
-        true -> Triple(Color(0xFF14532D), Color(0xFF86EFAC), Icons.Default.CheckCircle)
-        false -> Triple(Color(0xFF7F1D1D), Color(0xFFFCA5A5), Icons.Default.Warning)
+        true -> Triple(StatusOkFill, StatusOkContent, Icons.Default.CheckCircle)
+        false -> Triple(StatusBadFill, StatusBadContent, Icons.Default.Warning)
         null -> Triple(scheme.surfaceContainerLow, scheme.onSurfaceVariant, Icons.Default.Help)
     }
     Surface(shape = CircleShape, color = container) {
         Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Icon(
                 imageVector = iconVec,

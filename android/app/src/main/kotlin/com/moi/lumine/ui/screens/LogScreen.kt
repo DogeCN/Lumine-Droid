@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.BugReport
@@ -58,7 +57,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.navigation.NavController
 import com.moi.lumine.RuntimeLogEntry
 import com.moi.lumine.RuntimeLogLevel
@@ -237,8 +235,7 @@ fun LogScreen(navController: NavController, viewModel: ConfigViewModel) {
                         label = {
                             Text(
                                 filter.label,
-                                fontFamily = FontFamily.Monospace,
-                                fontSize = 11.sp
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace)
                             )
                         }
                     )
@@ -246,7 +243,7 @@ fun LogScreen(navController: NavController, viewModel: ConfigViewModel) {
             } 
             Spacer(modifier = Modifier.height(12.dp))
             Surface(
-                shape = RoundedCornerShape(16.dp),
+                shape = MaterialTheme.shapes.large,
                 color = LogCanvasColor,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -302,8 +299,7 @@ private fun EmptyLogState(hasAnyLogs: Boolean, isRunning: Boolean) {
         }
         Text(
             text = if (hasAnyLogs) "无匹配" else "暂无日志",
-            fontFamily = FontFamily.Monospace,
-            fontSize = 13.sp,
+            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
             color = LogDebugColor
         )
     }
@@ -324,25 +320,30 @@ private fun LogLine(log: RuntimeLogEntry) {
         log.timestamp?.let { ts ->
             Text(
                 text = ts,
-                fontFamily = FontFamily.Monospace,
-                fontSize = 11.sp,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Normal
+                ),
                 color = LogTimeColor
             )
             Spacer(modifier = Modifier.width(8.dp))
         }
         Text(
             text = abbr,
-            fontFamily = FontFamily.Monospace,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.Bold,
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontFamily = FontFamily.Monospace,
+                fontWeight = FontWeight.Bold
+            ),
             color = color
         )
         Spacer(modifier = Modifier.width(8.dp))
         if (log.tag != null) {
             Text(
                 text = log.tag,
-                fontFamily = FontFamily.Monospace,
-                fontSize = 11.sp,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Normal
+                ),
                 color = LogTimeColor,
                 maxLines = 1
             )
@@ -350,8 +351,10 @@ private fun LogLine(log: RuntimeLogEntry) {
         }
         Text(
             text = log.message,
-            fontFamily = FontFamily.Monospace,
-            fontSize = 11.sp,
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontFamily = FontFamily.Monospace,
+                fontWeight = FontWeight.Normal
+            ),
             color = LogTextColor,
             modifier = Modifier.weight(1f)
         )

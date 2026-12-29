@@ -11,7 +11,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -324,14 +324,14 @@ private fun Nat64ProfileCard(
                         .height(36.dp)
                         .background(
                             scheme.onSurfaceVariant.copy(alpha = 0.45f),
-                            RoundedCornerShape(50)
+                            CircleShape
                         )
                 )
             }
             Column(
                 modifier = Modifier
                     .weight(1f)
-                    .padding(start = 14.dp, top = 12.dp, bottom = 12.dp, end = 4.dp)
+                    .padding(start = 16.dp, top = 12.dp, bottom = 12.dp, end = 4.dp)
             ) {
                 Text(
                     profile.name,

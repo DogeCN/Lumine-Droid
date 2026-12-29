@@ -37,7 +37,7 @@ import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TextField
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -133,7 +133,7 @@ fun RuleListScreen(navController: NavController, viewModel: ConfigViewModel) {
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
-            TextField(
+            OutlinedTextField(
                 value = searchText,
                 onValueChange = viewModel::setRuleSearchQuery,
                 modifier = Modifier
@@ -159,8 +159,8 @@ fun RuleListScreen(navController: NavController, viewModel: ConfigViewModel) {
                     columns = StaggeredGridCells.Fixed(2),
                     modifier = Modifier.weight(1f),
                     contentPadding = PaddingValues(16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalItemSpacing = 10.dp
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalItemSpacing = 8.dp
                 ) {
                     items(currentRules, key = { "$tab:$it" }) { key ->
                         val policy = if (tab == "domain") {
@@ -238,7 +238,7 @@ private fun CreateRuleDialog(
         onDismissRequest = onDismiss,
         title = { Text("新建规则") },
         text = {
-            TextField(
+            OutlinedTextField(
                 value = ruleKey,
                 onValueChange = { ruleKey = it },
                 modifier = Modifier.fillMaxWidth(),
@@ -311,7 +311,7 @@ private fun RuleCard(
         ),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
     ) {
-        Column(modifier = Modifier.padding(14.dp)) {
+        Column(modifier = Modifier.padding(16.dp)) {
             Text(
                 text = ruleKey,
                 style = MaterialTheme.typography.bodyLarge,
