@@ -26,7 +26,21 @@ data class LumineConfig(
     @Json(name = "domain_policies") val domainPolicies: Map<String, Policy> = emptyMap(),
     @Json(name = "nat64_nodes") val nat64Nodes: List<Nat64Node> = emptyList(),
     /** Global switch: silently drop all UDP/443 packets so apps fall back to TCP. Null = omit (core default off). */
-    @Json(name = "block_udp_443") val blockUdp443: Boolean? = null
+    @Json(name = "block_udp_443") val blockUdp443: Boolean? = null,
+    /** Packages bypassing the tunnel at VPN layer (disallowed applications). */
+    @Json(name = "app_routing_packages") val appRoutingPackages: List<String> = emptyList(),
+    /** Packages whose connections exit via WARP (per-connection owner routing). */
+    @Json(name = "warp_routing_packages") val warpRoutingPackages: List<String> = emptyList(),
+    /** Disabled rules kept out of the engine's policy maps; merged back
+        into the maps on load for editing. See ConfigRepository. */
+    @Json(name = "disabled_rules") val disabledRules: Map<String, DisabledRule> = emptyMap()
+)
+
+/** A disabled rule: "t" is "d" (domain) or "i" (ip); "p" is its full policy. */
+@JsonClass(generateAdapter = true)
+data class DisabledRule(
+    @Json(name = "t") val type: String,
+    @Json(name = "p") val policy: Policy
 )
 
 @JsonClass(generateAdapter = true)

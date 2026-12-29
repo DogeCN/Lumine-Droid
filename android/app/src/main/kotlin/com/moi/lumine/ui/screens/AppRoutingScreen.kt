@@ -46,7 +46,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.drawable.toBitmap
 import androidx.navigation.NavController
-import com.moi.lumine.repository.ConfigRepository
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import com.moi.lumine.ui.ConfigViewModel
 import com.moi.lumine.ui.components.RadioOptionRow
 import com.moi.lumine.ui.components.SectionHeader
@@ -106,10 +107,14 @@ private fun loadLaunchableApps(context: Context): List<RoutingAppInfo> {
 @Composable
 fun AppRoutingScreen(navController: NavController, viewModel: ConfigViewModel) {
     val context = LocalContext.current
-    val repository = remember { ConfigRepository(context) }
+    val config by viewModel.currentConfig.collectAsState()
 
-    var listed by remember { mutableStateOf(repository.getAppRoutingPackages()) }
-    var warpSet by remember { mutableStateOf(repository.getWarpRoutingPackages()) }
+    var listed by remember { mutableStateOf(config.appRoutingPackages.toSet()) }
+    var warpSet by remember { mutableStateOf(config.warpRoutingPackages.toSet()) }
+    LaunchedEffect(config.appRoutingPackages, config.warpRoutingPackages) {
+        listed = config.appRoutingPackages.toSet()
+        warpSet = config.warpRoutingPackages.toSet()
+    }
     var query by remember { mutableStateOf("") }
     var manualInput by remember { mutableStateOf("") }
 
@@ -135,10 +140,15 @@ fun AppRoutingScreen(navController: NavController, viewModel: ConfigViewModel) {
 
     fun setExitState(pkg: String, state: AppExitState) {
         val (nextListed, nextWarp) = applyExitState(pkg, state, listed, warpSet)
-        repository.setAppRoutingPackages(nextListed)
         listed = nextListed
-        repository.setWarpRoutingPackages(nextWarp)
         warpSet = nextWarp
+        viewModel.updateConfig(
+            config.copy(
+                appRoutingPackages = nextListed.toList(),
+                warpRoutingPackages = nextWarp.toList()
+            )
+        )
+        viewModel.saveConfig()
     }
 
     fun addManualPackages() {

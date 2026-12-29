@@ -7,18 +7,18 @@ import android.os.SystemClock
 import android.util.AtomicFile
 import androidx.core.content.FileProvider
 import com.moi.lumine.VpnStatus
+import com.moi.lumine.model.DisabledRule
 import com.moi.lumine.model.LumineConfig
 import com.squareup.moshi.JsonReader
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import org.json.JSONArray
-import org.json.JSONObject
 import okio.buffer
 import okio.source
 import com.moi.lumine.model.DnsConfig
@@ -30,108 +30,49 @@ class ConfigRepository(private val context: Context) {
     // Until unknown fields can be preserved end-to-end, fail closed rather than
     // accepting a config that a later model serialization would silently erase.
     private val adapter by lazy { moshi.adapter(LumineConfig::class.java).failOnUnknown().indent("    ") }
-    private val policyAdapter by lazy { moshi.adapter(com.moi.lumine.model.Policy::class.java).failOnUnknown() }
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
-    private fun disabledPrefKey(name: String) = "disabled_rules_$name"
+    /** Every successful save, for live consumers (VpnService WARP routing). */
+    val savedConfigFlow = MutableSharedFlow<LumineConfig>(extraBufferCapacity = 1)
 
-    private fun loadDisabledSnapshots(name: String): JSONObject {
-        return try {
-            JSONObject(prefs.getString(disabledPrefKey(name), "{}") ?: "{}")
-        } catch (e: Exception) {
-            throw java.io.IOException("禁用规则数据损坏，已停止配置操作", e)
-        }
-    }
+    @Volatile private var liveConfigCache: LumineConfig? = null
+    @Volatile private var liveConfigName: String? = null
 
-    suspend fun disabledRuleKeys(name: String): Set<String> = withContext(Dispatchers.IO) {
-        val snap = loadDisabledSnapshots(name)
-        val out = mutableSetOf<String>()
-        val it = snap.keys()
-        while (it.hasNext()) out.add(it.next())
-        out
-    }
+    // Unified storage: disabled rules and per-app routing lists are
+    // fields of LumineConfig inside each named config file. The
+    // engine never sees disabled rules: saveConfigLocked strips
+    // them into the disabled_rules field, loadConfig merges them
+    // back for editing. SharedPreferences only keeps session state
+    // (selected config, should-run, crash counters); pre-unification
+    // prefs data (app lists, rule snapshots) is abandoned by design.
 
-    suspend fun setRuleEnabled(name: String, config: LumineConfig, key: String, enabled: Boolean) =
-        withContext(Dispatchers.IO) {
-          synchronized(configLock) {
-            val previous = prefs.getString(disabledPrefKey(name), null)
-            val snap = loadDisabledSnapshots(name)
-            val inDomain = config.domainPolicies.containsKey(key)
-            val inIp = config.ipPolicies.containsKey(key)
-            if (!inDomain && !inIp) return@synchronized
-            if (enabled) {
-                snap.remove(key)
-            } else {
-                val policy = when {
-                    inDomain -> config.domainPolicies[key]
-                    else -> config.ipPolicies[key]
-                } ?: return@synchronized
-                val entry = JSONObject()
-                entry.put("t", if (inDomain) "d" else "i")
-                entry.put("p", policyAdapter.toJson(policy))
-                snap.put(key, entry)
+    private fun splitDisabled(config: LumineConfig): LumineConfig {
+        if (config.disabledRules.isEmpty()) return config
+        val rebuilt = LinkedHashMap<String, DisabledRule>()
+        for (key in config.disabledRules.keys) {
+            when {
+                key in config.domainPolicies -> rebuilt[key] = DisabledRule("d", config.domainPolicies.getValue(key))
+                key in config.ipPolicies -> rebuilt[key] = DisabledRule("i", config.ipPolicies.getValue(key))
             }
-            updateDisabledAndSave(name, previous, snap, config)
-          }
         }
-
-    suspend fun deleteRule(name: String, config: LumineConfig, key: String): LumineConfig =
-        withContext(Dispatchers.IO) {
-          synchronized(configLock) {
-            val previous = prefs.getString(disabledPrefKey(name), null)
-            val snap = loadDisabledSnapshots(name)
-            snap.remove(key)
-            val updated = config.copy(
-                domainPolicies = config.domainPolicies - key,
-                ipPolicies = config.ipPolicies - key
-            )
-            updateDisabledAndSave(name, previous, snap, updated)
-            updated
-          }
-        }
-
-    private fun updateDisabledAndSave(name: String, previous: String?, snapshot: JSONObject, config: LumineConfig) {
-        val key = disabledPrefKey(name)
-        try {
-            if (!prefs.edit().putString(key, snapshot.toString()).commit()) {
-                throw java.io.IOException("无法保存禁用规则")
-            }
-            saveConfigLocked(name, config)
-        } catch (e: Exception) {
-            val edit = prefs.edit()
-            if (previous == null) edit.remove(key) else edit.putString(key, previous)
-            if (!edit.commit()) android.util.Log.e("ConfigRepository", "Failed to restore disabled rules after save error")
-            throw e
-        }
+        val disabledKeys = rebuilt.keys
+        return config.copy(
+            domainPolicies = config.domainPolicies.filterKeys { it !in disabledKeys },
+            ipPolicies = config.ipPolicies.filterKeys { it !in disabledKeys },
+            disabledRules = rebuilt
+        )
     }
 
-    private fun stripDisabled(config: LumineConfig, name: String): LumineConfig {
-        val snap = loadDisabledSnapshots(name)
-        if (snap.length() == 0) return config
+    private fun withDisabledMerged(config: LumineConfig): LumineConfig {
+        if (config.disabledRules.isEmpty()) return config
         val dp = config.domainPolicies.toMutableMap()
         val ip = config.ipPolicies.toMutableMap()
-        val keys = snap.keys()
-        while (keys.hasNext()) {
-            val key = keys.next()
-            val entry = snap.optJSONObject(key) ?: continue
-            if (entry.optString("t") == "i") ip.remove(key) else dp.remove(key)
-        }
-        return config.copy(domainPolicies = dp, ipPolicies = ip)
-    }
-
-    private fun mergeDisabledSnapshots(config: LumineConfig, name: String): LumineConfig {
-        val snap = loadDisabledSnapshots(name)
-        if (snap.length() == 0) return config
-        val dp = config.domainPolicies.toMutableMap()
-        val ip = config.ipPolicies.toMutableMap()
-        val keys = snap.keys()
-        while (keys.hasNext()) {
-            val key = keys.next()
-            val entry = snap.optJSONObject(key) ?: continue
-            // Do not silently discard snapshots the current schema cannot read.
-            val policy = policyAdapter.fromJson(entry.getString("p"))
-                ?: throw java.io.IOException("无法读取禁用规则 $key")
-            if (entry.optString("t") == "i") ip[key] = policy else dp[key] = policy
+        for ((key, entry) in config.disabledRules) {
+            if (entry.type == "i") {
+                if (key !in ip) ip[key] = entry.policy
+            } else if (key !in dp) {
+                dp[key] = entry.policy
+            }
         }
         return config.copy(domainPolicies = dp, ipPolicies = ip)
     }
@@ -160,7 +101,21 @@ class ConfigRepository(private val context: Context) {
     }
 
     suspend fun loadConfig(name: String): LumineConfig? = withContext(Dispatchers.IO) {
-      synchronized(configLock) {
+        synchronized(configLock) { readConfigLocked(name) }
+    }
+
+    /** Synchronous config read for the VpnService start path. */
+    fun loadConfigBlocking(name: String): LumineConfig? = synchronized(configLock) { readConfigLocked(name) }
+
+    /** Synchronous snapshot for service start: warm cache when it
+        matches [name], else a one-off blocking disk read. */
+    fun liveConfigForStart(name: String): LumineConfig? {
+        val cached = liveConfigCache
+        if (cached != null && liveConfigName == name) return cached
+        return loadConfigBlocking(name)
+    }
+
+    private fun readConfigLocked(name: String): LumineConfig? {
         try {
             val file = File(context.filesDir, "$name.json")
             if (!file.exists() && !File(file.path + ".bak").exists()) {
@@ -170,29 +125,32 @@ class ConfigRepository(private val context: Context) {
                     } catch (_: Exception) {
                         null
                     }
-
                     val config = if (assetJson != null) {
                         adapter.fromJson(assetJson) ?: LumineConfig()
                     } else {
                         LumineConfig()
                     }
                     saveConfigLocked("config", config)
-                    return@synchronized mergeDisabledSnapshots(config, "config")
+                    return withDisabledMerged(config).also { liveConfigCache = it; liveConfigName = name }
                 }
-                return@synchronized null
+                return null
             }
             val raw = AtomicFile(file).openRead().bufferedReader().use { it.readText() }
-            val parsed = adapter.fromJson(raw) ?: return@synchronized null
-            mergeDisabledSnapshots(parsed, name)
+            val parsed = adapter.fromJson(raw) ?: return null
+            return withDisabledMerged(parsed).also { liveConfigCache = it; liveConfigName = name }
         } catch (e: Exception) {
             e.printStackTrace()
-            null
+            return null
         }
-      }
     }
 
     suspend fun saveConfig(name: String, config: LumineConfig) = withContext(Dispatchers.IO) {
-        synchronized(configLock) { saveConfigLocked(name, config) }
+        synchronized(configLock) {
+            saveConfigLocked(name, config)
+            liveConfigCache = config
+            liveConfigName = name
+        }
+        savedConfigFlow.tryEmit(config)
     }
 
     private fun saveConfigLocked(name: String, config: LumineConfig) {
@@ -203,7 +161,7 @@ class ConfigRepository(private val context: Context) {
             // changed outside this repository since the model was loaded.
             adapter.fromJson(existing) ?: throw java.io.IOException("原配置无法解析，已拒绝覆盖")
         }
-        writeTextAtomic(file, adapter.toJson(stripDisabled(config, name)))
+        writeTextAtomic(file, adapter.toJson(splitDisabled(config)))
     }
 
     private fun writeTextAtomic(file: File, content: String) {
@@ -254,32 +212,6 @@ class ConfigRepository(private val context: Context) {
     fun getLastRunningConfigName(): String {
         return prefs.getString(KEY_LAST_RUNNING_CONFIG, getSelectedConfigName())
             ?: getSelectedConfigName()
-    }
-
-    fun getAppRoutingPackages(): Set<String> {
-        return prefs.getStringSet(KEY_APP_ROUTING_PACKAGES, emptySet()) ?: emptySet()
-    }
-
-    fun setAppRoutingPackages(packages: Set<String>) {
-        prefs.edit().putStringSet(KEY_APP_ROUTING_PACKAGES, packages).apply()
-    }
-
-    fun getWarpRoutingPackages(): Set<String> {
-        return prefs.getStringSet(KEY_WARP_ROUTING_PACKAGES, emptySet()) ?: emptySet()
-    }
-
-    fun setWarpRoutingPackages(packages: Set<String>) {
-        prefs.edit().putStringSet(KEY_WARP_ROUTING_PACKAGES, packages).apply()
-    }
-
-    fun warpRoutingPackagesKey(): String = KEY_WARP_ROUTING_PACKAGES
-
-    fun registerWarpRoutingListener(listener: SharedPreferences.OnSharedPreferenceChangeListener) {
-        prefs.registerOnSharedPreferenceChangeListener(listener)
-    }
-
-    fun unregisterWarpRoutingListener(listener: SharedPreferences.OnSharedPreferenceChangeListener) {
-        prefs.unregisterOnSharedPreferenceChangeListener(listener)
     }
 
     fun recordCrashRestart(): Boolean {
@@ -416,17 +348,7 @@ class ConfigRepository(private val context: Context) {
         val safeName = name.replace(Regex("[^A-Za-z0-9_-]+"), "_")
         val fileName = "lumine-config-$safeName-$stamp.json"
         val file = File(exportDir, fileName)
-        // Carry the per-app routing lists along: they live in
-        // SharedPreferences (global, not part of any named config),
-        // so a bare engine-config export would silently drop them
-        // on reinstall/new device. Import strips and restores them.
-        file.writeText(
-            mergeAppListsIntoConfigJson(
-                adapter.toJson(config),
-                getAppRoutingPackages().sorted(),
-                getWarpRoutingPackages().sorted()
-            )
-        )
+        file.writeText(adapter.toJson(config))
 
         val uri = FileProvider.getUriForFile(
             context,
@@ -445,17 +367,8 @@ class ConfigRepository(private val context: Context) {
         if (content.isNullOrBlank()) {
             return@withContext ("配置文件为空或不可读" to null)
         }
-        val extracted = try {
-            extractAppListsFromConfigJson(content)
-        } catch (e: Exception) {
-            null
-        }
-        if (extracted == null) {
-            return@withContext ("配置 JSON 无效或包含当前版本不支持的字段，未导入" to null)
-        }
-        val (cleanedContent, directPkgs, warpPkgs) = extracted
         val parsed = try {
-            adapter.fromJson(cleanedContent)
+            adapter.fromJson(content)
         } catch (e: Exception) {
             null
         }
@@ -463,7 +376,7 @@ class ConfigRepository(private val context: Context) {
             return@withContext ("配置 JSON 无效或包含当前版本不支持的字段，未导入" to null)
         }
         val engineCheck = try {
-            mobile.Mobile.checkConfig(cleanedContent)
+            mobile.Mobile.checkConfig(content)
         } catch (e: Throwable) {
             e.message
         }
@@ -473,8 +386,6 @@ class ConfigRepository(private val context: Context) {
         val configName = generateConfigName("import")
         try {
             saveConfig(configName, parsed)
-            if (directPkgs != null) setAppRoutingPackages(directPkgs)
-            if (warpPkgs != null) setWarpRoutingPackages(warpPkgs)
             null to configName
         } catch (e: Exception) {
             "保存配置失败：${e.message ?: "未知错误"}" to null
@@ -489,8 +400,6 @@ class ConfigRepository(private val context: Context) {
         private const val KEY_SELECTED_CONFIG = "selected_config_name"
         private const val KEY_VPN_SHOULD_RUN = "vpn_should_run"
         private const val KEY_LAST_RUNNING_CONFIG = "last_running_config_name"
-        private const val KEY_APP_ROUTING_PACKAGES = "app_routing_packages"
-        private const val KEY_WARP_ROUTING_PACKAGES = "warp_routing_packages"
         private const val KEY_CRASH_COUNTER = "crash_restart_counter"
         private const val KEY_CRASH_WINDOW_START = "crash_restart_window_start"
         private const val CRASH_WINDOW_MS = 60_000L
@@ -503,35 +412,3 @@ data class ExportedLogFile(
     val fileName: String
 )
 
-/**
- * Merges the global per-app routing lists into an exported engine
- * config JSON. The lists normally live in SharedPreferences (see
- * ConfigRepository.getAppRoutingPackages), outside any named
- * config file; without this, exporting and re-importing (or
- * moving to a new device) silently loses the user's app routing.
- * Empty lists are omitted.
- */
-internal fun mergeAppListsIntoConfigJson(configJson: String, direct: List<String>, warp: List<String>): String {
-    val root = JSONObject(configJson)
-    if (direct.isNotEmpty()) root.put("app_routing_packages", JSONArray(direct))
-    if (warp.isNotEmpty()) root.put("warp_routing_packages", JSONArray(warp))
-    return root.toString(4)
-}
-
-/**
- * Inverse of [mergeAppListsIntoConfigJson]: extracts the app
- * routing lists (null when absent, i.e. pre-unification exports)
- * and returns the remaining JSON for the strict model/engine
- * validation path. Throws on malformed JSON.
- */
-internal fun extractAppListsFromConfigJson(content: String): Triple<String, Set<String>?, Set<String>?> {
-    val root = JSONObject(content)
-    fun take(key: String): Set<String>? {
-        val arr = root.optJSONArray(key) ?: return null
-        root.remove(key)
-        return (0 until arr.length()).map { arr.optString(it) }.filter { it.isNotBlank() }.toSet()
-    }
-    val direct = take("app_routing_packages")
-    val warp = take("warp_routing_packages")
-    return Triple(root.toString(), direct, warp)
-}

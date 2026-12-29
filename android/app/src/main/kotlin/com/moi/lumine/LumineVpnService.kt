@@ -35,28 +35,12 @@ import mobile.Mobile
 
 class LumineVpnService : VpnService() {
 
-    // Mid-session WARP selection changes: flip the Go-side enabled flag and
-    // start/stop the tunnel without restarting the VPN. (Builder-level
-    // allowed/disallowed lists still require a restart — Android freezes
-    // them at establish().)
-    private val warpRoutingListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-        if (key == repository.warpRoutingPackagesKey()) {
-            // SharedPreferences fires listeners synchronously on the
-            // caller's thread — the UI thread when apply() comes from
-            // a screen — and tunnel start/stop does network IO.
-            // Dispatch to the transition executor so selection changes
-            // never freeze the UI.
-            transitionExecutor.execute {
-                if (Mobile.isRunning()) {
-                    val pkgs = repository.getWarpRoutingPackages()
-                    val enabled = pkgs.isNotEmpty()
-                    Mobile.setWarpRoutingEnabled(enabled)
-                    if (enabled) Mobile.ensureWarpRoute() else Mobile.stopWarpRoute()
-                    Log.i("LumineVpn", "WARP app selection changed mid-session: ${pkgs.size} app(s)")
-                }
-            }
-        }
-    }
+    // Live snapshots of the running config's per-app lists. The
+    // direct list is frozen into the Builder at establish(); the
+    // WARP list is consulted per connection and can change
+    // mid-session when the config is saved (savedConfigFlow).
+    @Volatile private var liveWarpPackages: Set<String> = emptySet()
+    @Volatile private var liveDirectPackages: List<String> = emptyList()
 
     @Volatile private var vpnInterface: ParcelFileDescriptor? = null
     @Volatile private var coreTunFd: Int? = null
@@ -82,7 +66,18 @@ class LumineVpnService : VpnService() {
     override fun onCreate() {
         super.onCreate()
         isServiceRunning = true
-        repository.registerWarpRoutingListener(warpRoutingListener)
+        serviceScope.launch {
+            repository.savedConfigFlow.collect { cfg ->
+                liveWarpPackages = cfg.warpRoutingPackages.toSet()
+                liveDirectPackages = cfg.appRoutingPackages
+                if (Mobile.isRunning()) {
+                    val enabled = liveWarpPackages.isNotEmpty()
+                    Mobile.setWarpRoutingEnabled(enabled)
+                    if (enabled) Mobile.ensureWarpRoute() else Mobile.stopWarpRoute()
+                    Log.i("LumineVpn", "WARP app selection changed mid-session: ${liveWarpPackages.size} app(s)")
+                }
+            }
+        }
         if (repository.recordCrashRestart()) {
             suppressAutoRestart = true
             Log.w("LumineVpn", "Too many rapid restarts, suppressing auto-recovery")
@@ -191,6 +186,10 @@ class LumineVpnService : VpnService() {
                 .addRoute("::", 0)            // Global IPv6 proxy
 
             // Keep the app's own sockets out of the VPN to avoid proxy self-loops.
+            val startConfig = repository.liveConfigForStart(configName)
+            liveDirectPackages = startConfig?.appRoutingPackages ?: emptyList()
+            liveWarpPackages = startConfig?.warpRoutingPackages?.toSet() ?: emptySet()
+
             applyAppRouting(builder)
 
             val established = builder.establish()
@@ -213,7 +212,7 @@ class LumineVpnService : VpnService() {
                         }
 
                         Mobile.setWorkingDir(filesDir.absolutePath)
-                        val warpPackages = repository.getWarpRoutingPackages()
+                        val warpPackages = liveWarpPackages
                         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q && warpPackages.isNotEmpty()) {
                             Log.w("LumineVpn", "Per-app WARP routing needs Android 10+; selected apps stay on the normal Lumine route")
                         }
@@ -229,7 +228,6 @@ class LumineVpnService : VpnService() {
                                 remotePort: Int
                             ): Int {
                                 if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return 0
-                                val liveWarpPackages = repository.getWarpRoutingPackages()
                                 if (liveWarpPackages.isEmpty()) return 0
                                 fun lookupOwnerRoute(): Int {
                                     return try {
@@ -416,7 +414,6 @@ class LumineVpnService : VpnService() {
     override fun onDestroy() {
         traceStop("onDestroy")
         isServiceRunning = false
-        runCatching { repository.unregisterWarpRoutingListener(warpRoutingListener) }
         stopWatchdog()
         stopLogPump()
         transitionExecutor.execute {
@@ -441,7 +438,7 @@ class LumineVpnService : VpnService() {
         // tunnel by default; the direct list bypasses it at the VPN
         // layer. Per-connection default/WARP decisions happen in the
         // app-route resolver.
-        val directPackages = repository.getAppRoutingPackages()
+        val directPackages = liveDirectPackages
             .filter { it.isNotBlank() && it != packageName }
             .distinct()
         (directPackages + packageName).forEach { pkg ->

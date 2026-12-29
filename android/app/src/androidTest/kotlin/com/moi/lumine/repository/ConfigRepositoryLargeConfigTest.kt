@@ -3,6 +3,7 @@ package com.moi.lumine.repository
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import android.content.Context
+import com.moi.lumine.model.DisabledRule
 import com.moi.lumine.model.DnsConfig
 import com.moi.lumine.model.LumineConfig
 import com.moi.lumine.model.Policy
@@ -12,6 +13,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.json.JSONObject
 import java.io.File
 
 @RunWith(AndroidJUnit4::class)
@@ -22,8 +24,6 @@ class ConfigRepositoryLargeConfigTest {
 
     @After fun cleanup() {
         File(context.filesDir, "$name.json").delete()
-        context.getSharedPreferences("lumine_prefs", Context.MODE_PRIVATE)
-            .edit().remove("disabled_rules_$name").commit()
     }
 
     @Test fun bundledDefaultConfigCanBeLoadedAndSavedWithoutLosingPolicies() = runBlocking {
@@ -50,20 +50,29 @@ class ConfigRepositoryLargeConfigTest {
         assertEquals(DnsConfig(), repository.loadDnsConfig(name))
     }
 
-    @Test fun disabledRulesRemainEditableButAreExcludedFromDisk() = runBlocking {
+    @Test fun disabledRulesRoundTripThroughSingleFile() = runBlocking {
         val domain = (0 until 2000).associate { "host$it.example" to Policy(mode = "direct") }
         val config = LumineConfig(domainPolicies = domain, ipPolicies = mapOf("192.0.2.0/24" to Policy(mode = "block")))
+        val disabled = config.copy(
+            disabledRules = mapOf(
+                "host10.example" to DisabledRule("d", Policy(mode = "direct")),
+                "192.0.2.0/24" to DisabledRule("i", Policy(mode = "block"))
+            )
+        )
         repository.saveConfig(name, config)
-        repository.setRuleEnabled(name, config, "host10.example", false)
-        repository.setRuleEnabled(name, config, "192.0.2.0/24", false)
-        assertEquals(setOf("host10.example", "192.0.2.0/24"), repository.disabledRuleKeys(name))
-        assertEquals(config, repository.loadConfig(name))
-        val disk = File(context.filesDir, "$name.json").readText()
-        assertEquals(false, disk.contains("host10.example"))
-        assertEquals(false, disk.contains("192.0.2.0/24"))
-        repository.setRuleEnabled(name, config, "host10.example", true)
-        assertEquals(setOf("192.0.2.0/24"), repository.disabledRuleKeys(name))
-        assertEquals(config, repository.loadConfig(name))
+        repository.saveConfig(name, disabled)
+        assertEquals(setOf("host10.example", "192.0.2.0/24"), repository.loadConfig(name)?.disabledRules?.keys)
+        assertEquals(config, repository.loadConfig(name)?.copy(disabledRules = emptyMap()))
+        // Engine-facing file maps must not contain the disabled keys;
+        // they live only under disabled_rules.
+        val disk = JSONObject(File(context.filesDir, "$name.json").readText())
+        org.junit.Assert.assertFalse(disk.getJSONObject("domain_policies").has("host10.example"))
+        org.junit.Assert.assertFalse(disk.getJSONObject("ip_policies").has("192.0.2.0/24"))
+        org.junit.Assert.assertTrue(disk.getJSONObject("disabled_rules").has("host10.example"))
+        val enabled = disabled.copy(disabledRules = disabled.disabledRules - "host10.example")
+        repository.saveConfig(name, enabled)
+        assertEquals(setOf("192.0.2.0/24"), repository.loadConfig(name)?.disabledRules?.keys)
+        assertEquals(config, repository.loadConfig(name)?.copy(disabledRules = emptyMap()))
     }
 
     @Test fun policyPortSurvivesSaveAndDisabledRuleRoundTrip() = runBlocking {
@@ -72,13 +81,14 @@ class ConfigRepositoryLargeConfigTest {
             domainPolicies = mapOf("port.example" to Policy(port = 5228))
         )
         repository.saveConfig(name, config)
-        repository.setRuleEnabled(name, config, "port.example", false)
-        assertEquals(config, repository.loadConfig(name))
-        repository.setRuleEnabled(name, config, "port.example", true)
+        val disabled = config.copy(disabledRules = mapOf("port.example" to DisabledRule("d", Policy(port = 5228))))
+        repository.saveConfig(name, disabled)
+        assertEquals(config, repository.loadConfig(name)?.copy(disabledRules = emptyMap()))
+        repository.saveConfig(name, config)
         assertEquals(config, repository.loadConfig(name))
     }
 
-    @Test fun failedWriteReportsErrorAndRollsBackDisabledSnapshot() = runBlocking {
+    @Test fun failedWriteReportsErrorAndLeavesNoFile() = runBlocking {
         // AtomicFile may create missing directories, so use a regular file as
         // the parent to guarantee that opening the temporary file fails.
         val blocker = File(context.filesDir, "${name}_not_a_directory")
@@ -87,15 +97,13 @@ class ConfigRepositoryLargeConfigTest {
         val config = LumineConfig(domainPolicies = mapOf("host.example" to Policy(port = 443)))
         try {
             try {
-                repository.setRuleEnabled(invalidName, config, "host.example", false)
+                repository.saveConfig(invalidName, config)
                 org.junit.Assert.fail("save should have failed")
             } catch (expected: java.io.IOException) {
-                assertEquals(emptySet<String>(), repository.disabledRuleKeys(invalidName))
+                assertNull(repository.loadConfig(invalidName))
             }
         } finally {
             blocker.delete()
-            context.getSharedPreferences("lumine_prefs", Context.MODE_PRIVATE)
-                .edit().remove("disabled_rules_$invalidName").commit()
         }
     }
 

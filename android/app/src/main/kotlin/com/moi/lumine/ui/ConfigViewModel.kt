@@ -7,6 +7,7 @@ import androidx.lifecycle.viewModelScope
 import com.moi.lumine.RuntimeLogSnapshot
 import com.moi.lumine.VpnRuntimeState
 import com.moi.lumine.VpnStatus
+import com.moi.lumine.model.DisabledRule
 import com.moi.lumine.model.LumineConfig
 import com.moi.lumine.model.Policy
 import com.moi.lumine.repository.ExportedLogFile
@@ -125,8 +126,9 @@ class ConfigViewModel(application: Application) : AndroidViewModel(application) 
     private val _selectedConfigDisplayName = MutableStateFlow(_selectedConfigName.value)
     val selectedConfigDisplayName: StateFlow<String> = _selectedConfigDisplayName
 
-    private val _disabledRuleKeys = MutableStateFlow<Set<String>>(emptySet())
-    val disabledRuleKeys: StateFlow<Set<String>> = _disabledRuleKeys
+    val disabledRuleKeys: StateFlow<Set<String>> = _currentConfig
+        .map { it.disabledRules.keys }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptySet())
 
     private val _isExportingLogs = MutableStateFlow(false)
     val isExportingLogs: StateFlow<Boolean> = _isExportingLogs
@@ -217,14 +219,12 @@ class ConfigViewModel(application: Application) : AndroidViewModel(application) 
             try {
                 val config = repository.loadConfig(name)
                 if (config != null) {
-                    val disabled = repository.disabledRuleKeys(name)
                     coroutineContext.ensureActive()
                     _currentConfig.value = config
                     loadedConfigName = name
                     _selectedConfigName.value = name
                     repository.setSelectedConfigName(name)
                     updateSelectedConfigDisplayName()
-                    _disabledRuleKeys.value = disabled
                     reloadCoreIfRunning()
                 } else {
                     _configError.value = "无法读取配置 $name：文件无效或含当前版本不支持的字段。原文件未修改。"
@@ -295,31 +295,32 @@ class ConfigViewModel(application: Application) : AndroidViewModel(application) 
 
     fun setRuleEnabled(key: String, enabled: Boolean) {
         if (!configIsLoaded()) return
-        val name = _selectedConfigName.value
         val config = _currentConfig.value
-        viewModelScope.launch {
-            if (reportConfigFailure {
-                repository.setRuleEnabled(name, config, key, enabled)
-                val disabled = repository.disabledRuleKeys(name)
-                if (_selectedConfigName.value == name) _disabledRuleKeys.value = disabled
-            }) reloadCoreIfRunning()
+        val updated = if (enabled) {
+            config.copy(disabledRules = config.disabledRules - key)
+        } else {
+            val entry = when {
+                key in config.domainPolicies -> DisabledRule("d", config.domainPolicies.getValue(key))
+                key in config.ipPolicies -> DisabledRule("i", config.ipPolicies.getValue(key))
+                else -> return
+            }
+            config.copy(disabledRules = config.disabledRules + (key to entry))
         }
+        updateConfig(updated)
+        saveConfig()
     }
 
     fun deleteRule(key: String) {
         if (!configIsLoaded()) return
-        val name = _selectedConfigName.value
         val config = _currentConfig.value
-        viewModelScope.launch {
-            if (reportConfigFailure {
-                val updated = repository.deleteRule(name, config, key)
-                val disabled = repository.disabledRuleKeys(name)
-                if (_selectedConfigName.value == name && _currentConfig.value === config) {
-                    _currentConfig.value = updated
-                    _disabledRuleKeys.value = disabled
-                }
-            }) reloadCoreIfRunning()
-        }
+        updateConfig(
+            config.copy(
+                domainPolicies = config.domainPolicies - key,
+                ipPolicies = config.ipPolicies - key,
+                disabledRules = config.disabledRules - key
+            )
+        )
+        saveConfig()
     }
 
     fun applyConfig(name: String) {
