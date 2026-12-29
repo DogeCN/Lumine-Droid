@@ -204,7 +204,7 @@ private fun OptionChips(
                 onClick = { onSelect(option) },
                 label = {
                     Text(
-                        option,
+                        if (mono) option.uppercase() else option,
                         fontFamily = if (mono) FontFamily.Monospace else FontFamily.Default
                     )
                 }

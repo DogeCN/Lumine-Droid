@@ -22,7 +22,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowForward
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Cloud
@@ -126,14 +125,11 @@ fun AppRoutingScreen(navController: NavController, viewModel: ConfigViewModel) {
 
     var listed by remember { mutableStateOf(config.appRoutingPackages.toSet()) }
     var warpSet by remember { mutableStateOf(config.warpRoutingPackages.toSet()) }
-    var manualSet by remember { mutableStateOf(config.manualPackages.toSet()) }
-    LaunchedEffect(config.appRoutingPackages, config.warpRoutingPackages, config.manualPackages) {
+    LaunchedEffect(config.appRoutingPackages, config.warpRoutingPackages) {
         listed = config.appRoutingPackages.toSet()
         warpSet = config.warpRoutingPackages.toSet()
-        manualSet = config.manualPackages.toSet()
     }
     var query by remember { mutableStateOf("") }
-    var showAddDialog by remember { mutableStateOf(false) }
     var selected by remember { mutableStateOf<Set<String>?>(null) }
 
     var appList by remember { mutableStateOf<List<RoutingAppInfo>>(emptyList()) }
@@ -154,14 +150,6 @@ fun AppRoutingScreen(navController: NavController, viewModel: ConfigViewModel) {
             }
         }
     }
-    val manualApps = remember(listed, warpSet, manualSet, appList, keyword) {
-        (listed + warpSet + manualSet)
-            .filter { pkg -> appList.none { it.packageName == pkg } }
-            .filter { keyword.isEmpty() || it.contains(keyword, ignoreCase = true) }
-            .map { RoutingAppInfo(label = it, packageName = it) }
-            .sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.packageName })
-    }
-
     fun commit(nextListed: Set<String>, nextWarp: Set<String>) {
         listed = nextListed
         warpSet = nextWarp
@@ -169,7 +157,6 @@ fun AppRoutingScreen(navController: NavController, viewModel: ConfigViewModel) {
             config.copy(
                 appRoutingPackages = nextListed.toList(),
                 warpRoutingPackages = nextWarp.toList(),
-                manualPackages = manualSet.toList()
             )
         )
         viewModel.saveConfig()
@@ -184,25 +171,6 @@ fun AppRoutingScreen(navController: NavController, viewModel: ConfigViewModel) {
             w = nw
         }
         commit(l, w)
-    }
-
-    fun addManualPackages(input: String) {
-        val pkgs = input.split(Regex("[\\s,;，；]+"))
-            .map { it.trim() }
-            .filter { it.isNotBlank() }
-        if (pkgs.isEmpty()) return
-        // Remember the packages so they stay visible (default state)
-        // in the manual section even with no launcher entry.
-        val next = manualSet + pkgs
-        manualSet = next
-        viewModel.updateConfig(
-            config.copy(
-                appRoutingPackages = listed.toList(),
-                warpRoutingPackages = warpSet.toList(),
-                manualPackages = next.toList()
-            )
-        )
-        viewModel.saveConfig()
     }
 
     Scaffold(
@@ -241,10 +209,6 @@ fun AppRoutingScreen(navController: NavController, viewModel: ConfigViewModel) {
                         }) {
                             Icon(Icons.Default.Cloud, contentDescription = "批量 WARP")
                         }
-                    } else {
-                        IconButton(onClick = { showAddDialog = true }) {
-                            Icon(Icons.Default.Add, contentDescription = "手动添加包名")
-                        }
                     }
                 }
             )
@@ -280,42 +244,6 @@ fun AppRoutingScreen(navController: NavController, viewModel: ConfigViewModel) {
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     contentPadding = PaddingValues(bottom = 16.dp)
                 ) {
-                    if (manualApps.isNotEmpty()) {
-                        item(key = "manual_header") {
-                            Text(
-                                text = "手动添加",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                            )
-                        }
-                        items(items = manualApps, key = { "manual:" + it.packageName }) { app ->
-                            RoutingAppRow(
-                                app = app,
-                                state = exitStateOf(app.packageName, listed, warpSet),
-                                selected = sel?.contains(app.packageName) == true,
-                                onCycle = {
-                                    setExitStates(
-                                        listOf(app.packageName),
-                                        nextState(exitStateOf(app.packageName, listed, warpSet))
-                                    )
-                                },
-                                onClick = {
-                                    val cur = selected
-                                    if (cur != null) {
-                                        val next = if (app.packageName in cur) cur - app.packageName else cur + app.packageName
-                                        selected = next.takeIf { it.isNotEmpty() }
-                                    } else {
-                                        setExitStates(
-                                            listOf(app.packageName),
-                                            nextState(exitStateOf(app.packageName, listed, warpSet))
-                                        )
-                                    }
-                                },
-                                onLongClick = { selected = setOf(app.packageName) }
-                            )
-                        }
-                    }
                     items(items = filtered, key = { it.packageName }) { app ->
                         RoutingAppRow(
                             app = app,
@@ -346,37 +274,6 @@ fun AppRoutingScreen(navController: NavController, viewModel: ConfigViewModel) {
             }
         }
     }
-
-    if (showAddDialog) {
-        var manualInput by remember { mutableStateOf("") }
-        AlertDialog(
-            onDismissRequest = { showAddDialog = false },
-            title = { Text("手动添加包名") },
-            text = {
-                OutlinedTextField(
-                    value = manualInput,
-                    onValueChange = { manualInput = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    placeholder = { Text("com.example.app，空格/逗号批量") },
-                    singleLine = false,
-                    minLines = 2
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        addManualPackages(manualInput)
-                        showAddDialog = false
-                    },
-                    enabled = manualInput.isNotBlank()
-                ) { Text("添加") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showAddDialog = false }) { Text("取消") }
-            }
-        )
-    }
-}
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable

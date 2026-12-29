@@ -104,18 +104,8 @@ fun LogScreen(navController: NavController, viewModel: ConfigViewModel) {
         }
     }
     val displayLogs = remember(filteredLogs) { filteredLogs.asReversed() }
-    val shouldFollowTop by remember(listState, displayLogs, isAutoScrollEnabled) {
-        derivedStateOf {
-            if (!isAutoScrollEnabled || displayLogs.isEmpty()) {
-                false
-            } else {
-                listState.firstVisibleItemIndex <= 3 || !listState.canScrollBackward
-            }
-        }
-    }
-
-    LaunchedEffect(displayLogs.firstOrNull()?.id, selectedLevel, isAutoScrollEnabled, query) {
-        if (shouldFollowTop && displayLogs.isNotEmpty()) {
+    LaunchedEffect(displayLogs.firstOrNull()?.id, selectedLevel, query, isAutoScrollEnabled) {
+        if (isAutoScrollEnabled && displayLogs.isNotEmpty()) {
             listState.scrollToItem(0)
         }
     }

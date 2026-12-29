@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -314,20 +315,17 @@ private fun Nat64ProfileCard(
                     .width(26.dp)
                     .fillMaxHeight()
                     .background(scheme.surfaceContainerHigh)
-                    .then(dragHandleModifier)
-            )
-            Surface(
-                modifier = Modifier
-                    .padding(start = 14.dp)
-                    .size(40.dp),
-                shape = MaterialTheme.shapes.large,
-                color = scheme.secondaryContainer
+                    .then(dragHandleModifier),
+                contentAlignment = Alignment.Center
             ) {
-                Icon(
-                    imageVector = Icons.Default.Language,
-                    contentDescription = null,
-                    tint = scheme.onSecondaryContainer,
-                    modifier = Modifier.padding(8.dp)
+                Box(
+                    Modifier
+                        .width(4.dp)
+                        .height(36.dp)
+                        .background(
+                            scheme.onSurfaceVariant.copy(alpha = 0.45f),
+                            RoundedCornerShape(50)
+                        )
                 )
             }
             Column(

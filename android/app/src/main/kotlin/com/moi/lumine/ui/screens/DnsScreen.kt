@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -301,24 +302,24 @@ private fun DnsNodeCard(
                     .width(26.dp)
                     .fillMaxHeight()
                     .background(scheme.surfaceContainerHigh)
-                    .then(dragHandleModifier)
-            )
+                    .then(dragHandleModifier),
+                contentAlignment = Alignment.Center
+            ) {
+                Box(
+                    Modifier
+                        .width(4.dp)
+                        .height(36.dp)
+                        .background(
+                            scheme.onSurfaceVariant.copy(alpha = 0.45f),
+                            RoundedCornerShape(50)
+                        )
+                )
+            }
             Column(
                 modifier = Modifier
                     .weight(1f)
                     .padding(start = 14.dp, top = 12.dp, bottom = 12.dp)
             ) {
-                Surface(
-                    shape = MaterialTheme.shapes.small,
-                    color = scheme.surfaceContainerHigh
-                ) {
-                    Text(
-                        typeLabel,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = scheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                    )
-                }
                 Text(
                     upstream.addr,
                     style = MaterialTheme.typography.bodyLarge,
@@ -327,20 +328,37 @@ private fun DnsNodeCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                if (upstream.viaWarp == true) {
-                    Text(
-                        "经 WARP 出口",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = scheme.primary,
-                        maxLines = 1
-                    )
+                Row(
+                    modifier = Modifier.padding(top = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Surface(
+                        shape = MaterialTheme.shapes.small,
+                        color = scheme.surfaceContainerHigh
+                    ) {
+                        Text(
+                            typeLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = scheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                    if (upstream.viaWarp == true) {
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            "WARP",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = scheme.primary
+                        )
+                    }
                 }
                 if (result != null) {
                     Text(
                         result,
                         style = MaterialTheme.typography.bodySmall,
                         color = if (result.startsWith("失败")) scheme.error else scheme.onSurfaceVariant,
-                        maxLines = 2
+                        maxLines = 2,
+                        modifier = Modifier.padding(top = 4.dp)
                     )
                 }
             }
