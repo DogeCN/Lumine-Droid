@@ -99,7 +99,20 @@ func (p *LumineProxy) DialContext(ctx context.Context, m *metadata.Metadata) (re
 	// Learned egress escalation (see exit_learn.go): explicit rules
 	// above win first; learning only fills the exit choice below them.
 	domainKey, ipKey := learnKeysOf(plan)
-	level, probeDue := learnedLevel(domainKey, ipKey)
+	// An explicit direct mark wins over learning entirely.
+	explicitDirect := plan.Policy.Mode == lumine.ModeDirect && (plan.MatchedDomain || plan.MatchedIP)
+	level, probeDue := levelDirect, false
+	if !explicitDirect {
+		level, probeDue = learnTouch(domainKey, ipKey)
+	}
+	// Learned fragmentation shift applies only on top of the default
+	// tls-rf behavior, never over an explicit rule's mode.
+	learnedMode := false
+	if plan.Policy.Mode == lumine.ModeTLSRF && !plan.MatchedDomain && !plan.MatchedIP && modeShifted(domainKey) {
+		plan.Policy.Mode = lumine.ModeTTLD
+		learnedMode = true
+		logger.Info("Learned fragmentation: ttl-d for ", domainKey)
+	}
 	target := plan.TargetAddress()
 	targetPort := plan.TargetPort
 	if targetPort <= 0 {
@@ -131,21 +144,33 @@ func (p *LumineProxy) DialContext(ctx context.Context, m *metadata.Metadata) (re
 	finish := func(conn net.Conn, usedLevel exitLevel, viaWarp bool, dialTarget string) (net.Conn, error) {
 		lumine.IncTCPConn()
 		logDialPlan(logger, "TCP", plan, dialTarget)
+		var winSeen atomic.Bool
 		sc := lumine.NewSessionConnFull(conn, logger, dialTarget, func(terr error) {
-			if strings.Contains(terr.Error(), "reset by peer") {
+			if !strings.Contains(terr.Error(), "reset by peer") {
+				return
+			}
+			if winSeen.Load() {
 				recordWeakFail(domainKey)
 				logger.Info("Learned: mid-transfer reset for ", domainKey, ", escalating")
+			} else {
+				recordModeFail(domainKey)
+				logger.Info("Learned: pre-response reset for ", domainKey)
 			}
 		}, func() {
+			winSeen.Store(true)
 			recordWin(domainKey, ipKey, usedLevel)
+			recordModeWin(domainKey)
 		})
 		if viaWarp {
 			return sc, nil
 		}
 		switch plan.Policy.Mode {
 		case lumine.ModeTTLD:
-			logger.Info("Downgrading ttl-d to raw in direct bridge for stability")
-			return sc, nil
+			if !learnedMode {
+				logger.Info("Downgrading ttl-d to raw in direct bridge for stability")
+				return sc, nil
+			}
+			return lumine.WrapTCPConn(sc, plan, logger), nil
 		default:
 			return lumine.WrapTCPConn(sc, plan, logger), nil
 		}
@@ -279,7 +304,7 @@ func (p *LumineProxy) DialContext(ctx context.Context, m *metadata.Metadata) (re
 			}
 			return finish(conn, used, false, addr)
 		}
-		if isDialBlockError(derr) {
+		if isDialBlockError(derr) && !explicitDirect {
 			recordStrongFail(domainKey, ipKey)
 			logger.Error("Connection failed:", derr, " (dial-blocked for ", domainKey, "; escalating)")
 			if conn2, addr2, err2 := dialSynth(ctx); err2 == nil {

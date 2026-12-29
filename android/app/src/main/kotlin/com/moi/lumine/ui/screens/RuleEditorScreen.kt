@@ -45,33 +45,19 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
 import com.moi.lumine.model.Policy
-import com.moi.lumine.network.NetworkMonitor
 import com.moi.lumine.ui.ConfigViewModel
 import com.moi.lumine.ui.components.SectionHeader
 
 
-private fun sanitizeHost(raw: String): String {
-    val t = raw.trim()
-    if (t.isEmpty()) return ""
-    val hasSingleColon = t.count { it == ':' } == 1
-    return if (hasSingleColon) t.substringBefore(':').trim() else t
-}
 
+// App-layer marks only. Network-layer behavior (desync mode, exit
+// selection, pins) is learned at runtime; an unset mode follows the
+// default policy and the learned escalation ladder.
 private val MODE_OPTIONS = listOf(
-    "tls-rf" to "TLS 分片",
-    "direct" to "透传",
+    "" to "跟随默认",
     "warp" to "WARP 出口",
-    "raw" to "原始直连",
-    "ttl-d" to "TTL 探测",
+    "direct" to "直连",
     "block" to "阻断"
-)
-
-private val DNS_OPTIONS = listOf(
-    "" to "默认",
-    "prefer_ipv4" to "IPv4 优先",
-    "ipv4_only" to "仅 IPv4",
-    "prefer_ipv6" to "IPv6 优先",
-    "ipv6_only" to "仅 IPv6"
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -102,47 +88,25 @@ fun RuleEditorScreen(navController: NavController, viewModel: ConfigViewModel, t
     }
     val isNewRule = existingPolicy == null
     val initialPolicy = existingPolicy ?: Policy()
-    val networkStatus by NetworkMonitor.status.collectAsState()
-    val ipv6Available = networkStatus.ipv6Available != false
 
     var enabled by remember(ruleKey) { mutableStateOf(ruleKey !in disabledRules) }
-    var mode by remember(ruleKey, initialPolicy) { mutableStateOf(initialPolicy.mode ?: "tls-rf") }
-    var host by remember(ruleKey, initialPolicy) { mutableStateOf(initialPolicy.host ?: "") }
-    var mapTo by remember(ruleKey, initialPolicy) { mutableStateOf(initialPolicy.mapTo ?: "") }
-    var tls13Only by remember(ruleKey, initialPolicy) { mutableStateOf(initialPolicy.tls13Only ?: false) }
+    var mode by remember(ruleKey, initialPolicy) {
+        mutableStateOf(initialPolicy.mode?.takeIf { it == "warp" || it == "direct" || it == "block" } ?: "")
+    }
     var nat64Enabled by remember(ruleKey, initialPolicy) {
         // The switch shows the effective value: this rule's own choice
         // if set, otherwise default_policy's, otherwise off.
         mutableStateOf(initialPolicy.nat64 ?: config.defaultPolicy.nat64 ?: false)
     }
-    var dnsMode by remember(ruleKey, initialPolicy) {
-        mutableStateOf(initialPolicy.dnsMode ?: "")
-    }
-    var numRecordsText by remember(ruleKey, initialPolicy) {
-        mutableStateOf(initialPolicy.numRecords?.toString() ?: "")
-    }
-    var numSegsText by remember(ruleKey, initialPolicy) {
-        mutableStateOf(initialPolicy.numSegs?.toString() ?: "")
-    }
-    var oob by remember(ruleKey, initialPolicy) { mutableStateOf(initialPolicy.oob ?: false) }
-    var waitForAck by remember(ruleKey, initialPolicy) { mutableStateOf(initialPolicy.waitForAck ?: false) }
     var editableRuleKey by remember(ruleKey) { mutableStateOf(ruleKey) }
     var showDeleteDialog by remember { mutableStateOf(false) }
 
     fun save() {
         val newKey = editableRuleKey.trim()
         if (newKey.isEmpty()) return
-        val updatedPolicy = initialPolicy.copy(
-            mode = mode,
-            host = sanitizeHost(host).ifEmpty { null },
-            mapTo = mapTo.ifEmpty { null },
-            dnsMode = dnsMode.ifEmpty { null },
-            tls13Only = tls13Only,
-            nat64 = nat64Enabled,
-            numRecords = numRecordsText.toIntOrNull()?.takeIf { it > 0 },
-            numSegs = numSegsText.toIntOrNull()?.takeIf { it > 0 },
-            oob = oob,
-            waitForAck = waitForAck
+        val updatedPolicy = Policy(
+            mode = mode.ifEmpty { null },
+            nat64 = nat64Enabled
         )
         viewModel.saveRule(type, ruleKey, newKey, updatedPolicy)
         viewModel.setRuleEnabled(newKey, enabled)
@@ -213,113 +177,22 @@ fun RuleEditorScreen(navController: NavController, viewModel: ConfigViewModel, t
                 }
             }
 
-            item {
-                SectionHeader(text = "代理模式")
-            }
-            item {
-                SettingsCard {
-                    OptionChips(
-                        options = MODE_OPTIONS,
-                        selected = if (mode == "transparent") "direct" else mode,
-                        onSelect = { mode = it }
-                    )
-                }
-            }
 
             item {
-                SectionHeader(text = "上游")
-            }
-            item {
-                SettingsCard {
-                    Column(modifier = Modifier.padding(16.dp)) {
-                        OutlinedTextField(
-                            value = host,
-                            onValueChange = { host = it },
-                            label = { Text("上游") },
-                            modifier = Modifier.fillMaxWidth(),
-                            placeholder = { Text("留空直连，或 IP / 域名") },
-                            singleLine = true
-                        )
-                        Spacer(modifier = Modifier.height(10.dp))
-                        OutlinedTextField(
-                            value = mapTo,
-                            onValueChange = { mapTo = it },
-                            label = { Text("映射") },
-                            modifier = Modifier.fillMaxWidth(),
-                            placeholder = { Text("例如 127.0.0.1:8080") },
-                            singleLine = true
-                        )
-                    }
-                }
-            }
-
-            item {
-                SectionHeader(text = "解析")
+                SectionHeader(text = "出口")
             }
             item {
                 SettingsCard {
                     Column(modifier = Modifier.padding(16.dp)) {
                         OptionChips(
-                            options = DNS_OPTIONS,
-                            selected = dnsMode,
-                            onSelect = { dnsMode = it },
-                            optionEnabled = { id ->
-                                val needsV6 = id == "prefer_ipv6" || id == "ipv6_only"
-                                !needsV6 || ipv6Available
-                            },
-                            mono = false
+                            options = MODE_OPTIONS,
+                            selected = mode,
+                            onSelect = { mode = it }
                         )
                         SwitchRow(
                             title = "NAT64",
                             checked = nat64Enabled,
                             onCheckedChange = { nat64Enabled = it }
-                        )
-                        SwitchRow(
-                            title = "仅限 TLS 1.3",
-                            checked = tls13Only,
-                            onCheckedChange = { tls13Only = it }
-                        )
-                    }
-                }
-            }
-
-            item {
-                SectionHeader(text = "高级参数")
-            }
-            item {
-                SettingsCard {
-                    Column(modifier = Modifier.padding(16.dp)) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            OutlinedTextField(
-                                value = numRecordsText,
-                                onValueChange = { numRecordsText = it.filter(Char::isDigit) },
-                                label = { Text("记录数") },
-                                modifier = Modifier.weight(1f),
-                                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
-                                    keyboardType = androidx.compose.ui.text.input.KeyboardType.Number
-                                ),
-                                singleLine = true
-                            )
-                            OutlinedTextField(
-                                value = numSegsText,
-                                onValueChange = { numSegsText = it.filter(Char::isDigit) },
-                                label = { Text("分段数") },
-                                modifier = Modifier.weight(1f),
-                                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
-                                    keyboardType = androidx.compose.ui.text.input.KeyboardType.Number
-                                ),
-                                singleLine = true
-                            )
-                        }
-                        SwitchRow(
-                            title = "OOB 分片",
-                            checked = oob,
-                            onCheckedChange = { oob = it }
-                        )
-                        SwitchRow(
-                            title = "等待 ACK",
-                            checked = waitForAck,
-                            onCheckedChange = { waitForAck = it }
                         )
                     }
                 }

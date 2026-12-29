@@ -62,17 +62,10 @@ func TestDefaultDNSUpstreamsAndMicroGDomainPolicy(t *testing.T) {
 		t.Errorf("Cloudflare Gateway DoH mode = %q, want inherited tls-rf", merged.Mode)
 	}
 
-	policy, ok := matcher.Find("mtalk.google.com")
-	if !ok {
-		t.Fatal("mtalk.google.com has no explicit policy")
-	}
-	if policy.Mode != ModeDirect {
-		t.Errorf("mtalk.google.com mode = %q, want direct", policy.Mode)
-	}
-	if policy.Host != unsetString && policy.Host != "" {
-		t.Errorf("mtalk.google.com is still pinned to host %q", policy.Host)
-	}
-	if policy.HttpStatus != unsetInt && policy.HttpStatus != 0 {
-		t.Errorf("mtalk.google.com has unexpected HTTP redirect status %d", policy.HttpStatus)
+	// mtalk previously shipped as an explicit direct policy. The
+	// app-layer-only seed drops it: direct is the learning baseline
+	// the exit learner starts from, so no rule is needed.
+	if _, ok := matcher.Find("mtalk.google.com"); ok {
+		t.Error("mtalk.google.com still carries an explicit seed policy")
 	}
 }

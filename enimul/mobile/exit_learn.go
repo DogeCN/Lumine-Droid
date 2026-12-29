@@ -15,20 +15,23 @@ import (
 	lumine "github.com/lzpls/enimul/internal/core"
 )
 
-// Learned egress escalation.
+// Learned egress escalation (network layer).
 //
-// Destinations that fail at dial time (SYN refused/timed out: IP-level
-// blocking) or mid-transfer (injected reset) are remembered at an
-// escalated egress level and the ladder direct -> NAT64 -> WARP is
-// climbed within the flow. Evidence is kept under two keys: the
+// Destinations that fail at dial time (SYN refused/timed out:
+// IP-level blocking) or mid-transfer (injected reset) are remembered
+// at an escalated egress level; the ladder direct -> NAT64 -> WARP
+// is climbed within the flow. Evidence is kept under two keys: the
 // target IP (stage-1 evidence generalizes across domains sharing an
 // IP) and the recovered domain (stage-2/3 evidence is per-domain).
-// Levels decay on accumulated wins — downgrade probes are hedged
-// (light path raced against the remembered egress, first success
-// wins) so probing never surfaces as a user-visible failure.
-// Entries expire after 24h idle and persist across restarts in the
-// working dir (exit_learn.json); they are learning, not config, and
-// never override explicit policy (block / warp mode win first).
+// Fragmentation mode can also shift (tls-rf -> ttl-d) per domain on
+// repeated pre-response resets; wins shift it back.
+//
+// Time here is connection time, not wall clock: expiry counts flows
+// (learnMaxSeq) and downgrade probes become due after a few flows
+// actually used the entry, so a day of learning survives a night in
+// a pocket untouched. Entries persist across restarts in the
+// working dir (exit_learn.json); learning never overrides explicit
+// policy (block / warp mode / direct marks win first).
 type exitLevel int
 
 const (
@@ -38,8 +41,9 @@ const (
 )
 
 const (
-	learnExpiry   = 24 * time.Hour
-	learnProbeAge = 5 * time.Minute
+	learnMaxSeq   = 100_000 // flows of silence before an entry expires
+	learnWallMax  = 30 * 24 * time.Hour
+	learnProbeAge = 3 // same-key flows before a hedged probe is due
 	learnFileName = "exit_learn.json"
 )
 
@@ -47,12 +51,18 @@ type learnEntry struct {
 	Level      exitLevel `json:"level"`
 	FailStreak int       `json:"fail_streak"`
 	SuccStreak int       `json:"succ_streak"`
-	UpdatedAt  int64     `json:"updated_at"` // unix seconds
+	ModeShift  bool      `json:"mode_shift"`
+	ModeFail   int       `json:"mode_fail"`
+	ModeWins   int       `json:"mode_wins"`
+	Uses       int       `json:"uses"`
+	Seq        int64     `json:"seq"`
+	UpdatedAt  int64     `json:"updated_at"` // unix seconds (legacy backstop)
 }
 
 var learnState = struct {
 	sync.Mutex
 	loaded  bool
+	seq     int64
 	entries map[string]learnEntry
 }{entries: make(map[string]learnEntry)}
 
@@ -70,6 +80,13 @@ func learnKeysOf(plan lumine.DialPlan) (domainKey, ipKey string) {
 	return domainKey, ipKey
 }
 
+func learnExpiredLocked(e learnEntry) bool {
+	if e.Seq > 0 {
+		return learnState.seq-e.Seq > learnMaxSeq
+	}
+	return time.Since(time.Unix(e.UpdatedAt, 0)) > learnWallMax
+}
+
 func learnLoadLocked() {
 	if learnState.loaded {
 		return
@@ -85,9 +102,8 @@ func learnLoadLocked() {
 	}
 	var saved map[string]learnEntry
 	if json.Unmarshal(data, &saved) == nil {
-		now := time.Now()
 		for k, e := range saved {
-			if now.Sub(time.Unix(e.UpdatedAt, 0)) <= learnExpiry {
+			if !learnExpiredLocked(e) {
 				learnState.entries[k] = e
 			}
 		}
@@ -109,41 +125,59 @@ func learnSaveLocked() {
 	}
 }
 
-func learnEntryLocked(key string) (learnEntry, bool) {
-	if key == "" {
-		return learnEntry{}, false
-	}
+func learnGetOrCreateLocked(key string) (learnEntry, bool) {
 	e, ok := learnState.entries[key]
-	if !ok {
-		return learnEntry{}, false
-	}
-	if time.Since(time.Unix(e.UpdatedAt, 0)) > learnExpiry {
+	if ok && learnExpiredLocked(e) {
 		delete(learnState.entries, key)
-		return learnEntry{}, false
+		ok = false
 	}
-	return e, true
+	return e, ok
 }
 
-// learnedLevel returns the effective escalation level for a flow and
-// whether a hedged downgrade probe is due (the entry providing the
-// level has not been refreshed by a failure recently).
+// learnTouch registers one real TCP flow against the keys and
+// returns the effective level plus whether a hedged downgrade probe
+// is due (this entry has served a few flows since it was last
+// refreshed by a failure).
+func learnTouch(domainKey, ipKey string) (exitLevel, bool) {
+	learnState.Lock()
+	defer learnState.Unlock()
+	learnLoadLocked()
+	learnState.seq++
+	best := levelDirect
+	probeDue := false
+	for _, key := range []string{domainKey, ipKey} {
+		if key == "" {
+			continue
+		}
+		e, ok := learnGetOrCreateLocked(key)
+		if !ok {
+			continue
+		}
+		e.Uses++
+		if e.Level > best {
+			best = e.Level
+			probeDue = e.Uses >= learnProbeAge
+			if probeDue {
+				e.Uses = 0
+			}
+		}
+		learnState.entries[key] = e
+	}
+	return best, probeDue
+}
+
+// learnedLevel is the read-only variant for UDP paths (no counting).
 func learnedLevel(domainKey, ipKey string) (exitLevel, bool) {
 	learnState.Lock()
 	defer learnState.Unlock()
 	learnLoadLocked()
 	best := levelDirect
-	probeDue := false
 	for _, key := range []string{domainKey, ipKey} {
-		e, ok := learnEntryLocked(key)
-		if !ok {
-			continue
-		}
-		if e.Level > best {
+		if e, ok := learnGetOrCreateLocked(key); ok && e.Level > best {
 			best = e.Level
-			probeDue = time.Since(time.Unix(e.UpdatedAt, 0)) > learnProbeAge
 		}
 	}
-	return best, probeDue
+	return best, false
 }
 
 func learnedLevelForPlan(plan lumine.DialPlan) exitLevel {
@@ -152,25 +186,31 @@ func learnedLevelForPlan(plan lumine.DialPlan) exitLevel {
 	return lvl
 }
 
+func learnTouchEntryLocked(key string) learnEntry {
+	e, ok := learnGetOrCreateLocked(key)
+	if !ok {
+		e = learnEntry{}
+	}
+	e.Seq = learnState.seq
+	e.UpdatedAt = time.Now().Unix()
+	return e
+}
+
 func recordStrongFail(domainKey, ipKey string) {
 	learnState.Lock()
 	defer learnState.Unlock()
 	learnLoadLocked()
-	now := time.Now().Unix()
 	for _, key := range []string{domainKey, ipKey} {
 		if key == "" {
 			continue
 		}
-		e, ok := learnState.entries[key]
-		if !ok || time.Since(time.Unix(e.UpdatedAt, 0)) > learnExpiry {
-			e = learnEntry{}
-		}
+		e := learnTouchEntryLocked(key)
 		if e.Level < levelWarp {
 			e.Level++
 		}
 		e.FailStreak = 0
 		e.SuccStreak = 0
-		e.UpdatedAt = now
+		e.Uses = 0
 		learnState.entries[key] = e
 		mainLogger.Info("Learned egress level ", int(e.Level), " for ", key)
 	}
@@ -184,10 +224,7 @@ func recordWeakFail(domainKey string) {
 	learnState.Lock()
 	defer learnState.Unlock()
 	learnLoadLocked()
-	e, ok := learnState.entries[domainKey]
-	if !ok || time.Since(time.Unix(e.UpdatedAt, 0)) > learnExpiry {
-		e = learnEntry{}
-	}
+	e := learnTouchEntryLocked(domainKey)
 	e.FailStreak++
 	if e.FailStreak >= 2 {
 		if e.Level < levelWarp {
@@ -195,9 +232,9 @@ func recordWeakFail(domainKey string) {
 		}
 		e.FailStreak = 0
 		e.SuccStreak = 0
+		e.Uses = 0
 		mainLogger.Info("Learned egress level ", int(e.Level), " for ", domainKey, " (repeated resets)")
 	}
-	e.UpdatedAt = time.Now().Unix()
 	learnState.entries[domainKey] = e
 	learnSaveLocked()
 }
@@ -208,7 +245,10 @@ func recordWin(domainKey, ipKey string, used exitLevel) {
 	learnLoadLocked()
 	changed := false
 	for _, key := range []string{domainKey, ipKey} {
-		e, ok := learnEntryLocked(key)
+		if key == "" {
+			continue
+		}
+		e, ok := learnGetOrCreateLocked(key)
 		if !ok {
 			continue
 		}
@@ -216,16 +256,20 @@ func recordWin(domainKey, ipKey string, used exitLevel) {
 		case used < e.Level:
 			e.Level = used
 			e.SuccStreak = 1
+			e.Uses = 0
 		case used == e.Level:
 			e.SuccStreak++
 			if e.SuccStreak >= 3 && e.Level > levelDirect {
 				e.Level--
 				e.SuccStreak = 0
+				e.Uses = 0
 			}
 		default: // used > e.Level: succeeded above the remembered level
 			e.Level = used
 			e.SuccStreak = 1
+			e.Uses = 0
 		}
+		e.Seq = learnState.seq
 		e.UpdatedAt = time.Now().Unix()
 		learnState.entries[key] = e
 		changed = true
@@ -233,6 +277,66 @@ func recordWin(domainKey, ipKey string, used exitLevel) {
 	if changed {
 		learnSaveLocked()
 	}
+}
+
+// modeShifted reports whether fragmentation for this domain should
+// shift from the default (tls-rf) to ttl-d based on repeated
+// pre-response resets.
+func modeShifted(domainKey string) bool {
+	if domainKey == "" {
+		return false
+	}
+	learnState.Lock()
+	defer learnState.Unlock()
+	learnLoadLocked()
+	e, ok := learnGetOrCreateLocked(domainKey)
+	return ok && e.ModeShift
+}
+
+func recordModeFail(domainKey string) {
+	if domainKey == "" {
+		return
+	}
+	learnState.Lock()
+	defer learnState.Unlock()
+	learnLoadLocked()
+	e := learnTouchEntryLocked(domainKey)
+	e.ModeFail++
+	if e.ModeFail >= 2 && !e.ModeShift {
+		e.ModeShift = true
+		e.ModeFail = 0
+		e.ModeWins = 0
+		mainLogger.Info("Learned fragmentation shift (ttl-d) for ", domainKey)
+	}
+	learnState.entries[domainKey] = e
+	learnSaveLocked()
+}
+
+func recordModeWin(domainKey string) {
+	if domainKey == "" {
+		return
+	}
+	learnState.Lock()
+	defer learnState.Unlock()
+	learnLoadLocked()
+	e, ok := learnGetOrCreateLocked(domainKey)
+	if !ok {
+		return
+	}
+	if e.ModeShift {
+		e.ModeWins++
+		if e.ModeWins >= 5 {
+			e.ModeShift = false
+			e.ModeWins = 0
+			e.ModeFail = 0
+			mainLogger.Info("Fragmentation shift decayed for ", domainKey)
+		}
+	} else {
+		e.ModeFail = 0
+	}
+	e.Seq = learnState.seq
+	learnState.entries[domainKey] = e
+	learnSaveLocked()
 }
 
 // isDialBlockError classifies stage-1 (dial-time) blocking evidence:
