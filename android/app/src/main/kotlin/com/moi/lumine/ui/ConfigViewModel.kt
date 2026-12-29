@@ -344,7 +344,7 @@ class ConfigViewModel(application: Application) : AndroidViewModel(application) 
                     if (k in keySet) p.copy(mode = mode) else p
                 },
                 disabledRules = config.disabledRules.mapValues { (k, r) ->
-                    if (k in keySet) r.copy(p = r.p.copy(mode = mode)) else r
+                    if (k in keySet) r.copy(policy = r.policy.copy(mode = mode)) else r
                 }
             )
         )
