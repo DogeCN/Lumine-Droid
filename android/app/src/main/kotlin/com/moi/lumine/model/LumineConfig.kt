@@ -31,6 +31,9 @@ data class LumineConfig(
     @Json(name = "app_routing_packages") val appRoutingPackages: List<String> = emptyList(),
     /** Packages whose connections exit via WARP (per-connection owner routing). */
     @Json(name = "warp_routing_packages") val warpRoutingPackages: List<String> = emptyList(),
+    /** Packages added by hand (may not resolve to a launcher entry);
+        remembered so they stay visible in the manual section. */
+    @Json(name = "manual_packages") val manualPackages: List<String> = emptyList(),
     /** Disabled rules kept out of the engine's policy maps; merged back
         into the maps on load for editing. See ConfigRepository. */
     @Json(name = "disabled_rules") val disabledRules: Map<String, DisabledRule> = emptyMap()

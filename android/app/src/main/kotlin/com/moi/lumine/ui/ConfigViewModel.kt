@@ -310,6 +310,40 @@ class ConfigViewModel(application: Application) : AndroidViewModel(application) 
         saveConfig()
     }
 
+    fun setRulesEnabled(keys: Collection<String>, enabled: Boolean) {
+        if (!configIsLoaded()) return
+        val config = _currentConfig.value
+        var disabled = config.disabledRules
+        keys.forEach { key ->
+            disabled = if (enabled) {
+                disabled - key
+            } else {
+                val entry = when {
+                    key in config.domainPolicies -> DisabledRule("d", config.domainPolicies.getValue(key))
+                    key in config.ipPolicies -> DisabledRule("i", config.ipPolicies.getValue(key))
+                    else -> null
+                }
+                if (entry != null) disabled + (key to entry) else disabled
+            }
+        }
+        updateConfig(config.copy(disabledRules = disabled))
+        saveConfig()
+    }
+
+    fun deleteRules(keys: Collection<String>) {
+        if (!configIsLoaded()) return
+        val keySet = keys.toSet()
+        val config = _currentConfig.value
+        updateConfig(
+            config.copy(
+                domainPolicies = config.domainPolicies.filterKeys { it !in keySet },
+                ipPolicies = config.ipPolicies.filterKeys { it !in keySet },
+                disabledRules = config.disabledRules.filterKeys { it !in keySet }
+            )
+        )
+        saveConfig()
+    }
+
     fun deleteRule(key: String) {
         if (!configIsLoaded()) return
         val config = _currentConfig.value

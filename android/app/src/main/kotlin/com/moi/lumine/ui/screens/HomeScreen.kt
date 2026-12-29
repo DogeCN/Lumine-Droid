@@ -41,8 +41,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Assignment
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.PowerSettingsNew
-import androidx.compose.material.icons.filled.ArrowDropDown
-import androidx.compose.material.icons.filled.ArrowDropUp
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Download
@@ -74,6 +73,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -231,8 +231,8 @@ private fun SessionBadges(active: Boolean) {
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        StatBadge(icon = Icons.Default.ArrowDropDown, value = down)
-        StatBadge(icon = Icons.Default.ArrowDropUp, value = up)
+        StatBadge(icon = Icons.Default.PlayArrow, iconRotation = 90f, value = down)
+        StatBadge(icon = Icons.Default.PlayArrow, iconRotation = -90f, value = up)
         StatBadge(label = "TCP", value = tcp)
         StatBadge(label = "UDP", value = udp)
         Ipv6Badge(networkStatus.ipv6Available)
@@ -282,6 +282,7 @@ private fun WarpBadge(state: String) {
 private fun StatBadge(
     value: String,
     icon: ImageVector? = null,
+    iconRotation: Float = 0f,
     label: String? = null,
     highlighted: Boolean = false
 ) {
@@ -299,7 +300,7 @@ private fun StatBadge(
                 Icon(
                     imageVector = icon,
                     contentDescription = null,
-                    modifier = Modifier.size(19.dp),
+                    modifier = Modifier.size(16.dp).rotate(iconRotation),
                     tint = if (highlighted) scheme.onTertiaryContainer else scheme.onSurfaceVariant
                 )
             }

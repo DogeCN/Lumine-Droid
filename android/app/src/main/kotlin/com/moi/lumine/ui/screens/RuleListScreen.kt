@@ -12,12 +12,16 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
+import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
+import androidx.compose.foundation.lazy.staggeredgrid.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Block
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
@@ -48,7 +52,6 @@ import androidx.navigation.NavController
 import com.moi.lumine.model.Policy
 import com.moi.lumine.ui.ConfigViewModel
 import com.moi.lumine.ui.Screen
-import com.moi.lumine.ui.components.SelectionBar
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
@@ -67,17 +70,55 @@ fun RuleListScreen(navController: NavController, viewModel: ConfigViewModel) {
     val currentRules = if (tab == "domain") domainRules else ipRules
 
     Scaffold(
+        bottomBar = {
+            TabRow(selectedTabIndex = if (tab == "domain") 0 else 1) {
+                Tab(
+                    selected = tab == "domain",
+                    onClick = { tab = "domain" },
+                    text = { Text("域名规则 (${domainRules.size})") }
+                )
+                Tab(
+                    selected = tab == "ip",
+                    onClick = { tab = "ip" },
+                    text = { Text("IP 规则 (${ipRules.size})") }
+                )
+            }
+        },
         topBar = {
             TopAppBar(
                 title = { Text("分流规则") },
                 navigationIcon = {
-                    IconButton(onClick = { navController.popBackStack() }) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                    if (selected != null) {
+                        IconButton(onClick = { selected = null }) {
+                            Icon(Icons.Default.Close, contentDescription = "退出选择")
+                        }
+                    } else {
+                        IconButton(onClick = { navController.popBackStack() }) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                        }
                     }
                 },
                 actions = {
-                    IconButton(onClick = { showCreateDialog = true }) {
-                        Icon(Icons.Default.Add, contentDescription = "新建规则")
+                    val sel = selected
+                    if (sel != null) {
+                        val keys = sel.map { it.substringAfter(':') }
+                        IconButton(onClick = { viewModel.setRulesEnabled(keys, true) }) {
+                            Icon(Icons.Default.CheckCircle, contentDescription = "启用选中")
+                        }
+                        IconButton(onClick = { viewModel.setRulesEnabled(keys, false) }) {
+                            Icon(Icons.Default.Block, contentDescription = "禁用选中")
+                        }
+                        IconButton(onClick = { showDeleteSelected = true }) {
+                            Icon(
+                                Icons.Default.Delete,
+                                contentDescription = "删除选中",
+                                tint = MaterialTheme.colorScheme.error
+                            )
+                        }
+                    } else {
+                        IconButton(onClick = { showCreateDialog = true }) {
+                            Icon(Icons.Default.Add, contentDescription = "新建规则")
+                        }
                     }
                 }
             )
@@ -100,30 +141,7 @@ fun RuleListScreen(navController: NavController, viewModel: ConfigViewModel) {
                 shape = MaterialTheme.shapes.large
             )
 
-            TabRow(selectedTabIndex = if (tab == "domain") 0 else 1) {
-                Tab(
-                    selected = tab == "domain",
-                    onClick = { tab = "domain" },
-                    text = { Text("域名规则 (${domainRules.size})") }
-                )
-                Tab(
-                    selected = tab == "ip",
-                    onClick = { tab = "ip" },
-                    text = { Text("IP 规则 (${ipRules.size})") }
-                )
-            }
-
             val sel = selected
-            if (sel != null) {
-                SelectionBar(
-                    count = sel.size,
-                    onExit = { selected = null },
-                    onDelete = { showDeleteSelected = true },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 8.dp)
-                )
-            }
 
             if (currentRules.isEmpty()) {
                 Text(
@@ -133,12 +151,12 @@ fun RuleListScreen(navController: NavController, viewModel: ConfigViewModel) {
                     modifier = Modifier.padding(16.dp)
                 )
             } else {
-                LazyVerticalGrid(
-                    columns = GridCells.Fixed(2),
+                LazyVerticalStaggeredGrid(
+                    columns = StaggeredGridCells.Fixed(2),
                     modifier = Modifier.weight(1f),
                     contentPadding = PaddingValues(16.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                    verticalItemSpacing = 10.dp
                 ) {
                     items(currentRules, key = { "$tab:$it" }) { key ->
                         val policy = if (tab == "domain") {
@@ -192,9 +210,7 @@ fun RuleListScreen(navController: NavController, viewModel: ConfigViewModel) {
             text = { Text("删除选中的 ${sel.size} 条规则？") },
             confirmButton = {
                 TextButton(onClick = {
-                    sel.forEach { composite ->
-                        viewModel.deleteRule(composite.substringAfter(':'))
-                    }
+                    viewModel.deleteRules(sel.map { it.substringAfter(':') })
                     selected = null
                     showDeleteSelected = false
                 }) { Text("删除", color = MaterialTheme.colorScheme.error) }

@@ -55,12 +55,7 @@ import com.moi.lumine.ui.components.SectionHeader
 fun GlobalSettingsScreen(navController: NavController, viewModel: ConfigViewModel) {
     val config by viewModel.currentConfig.collectAsState()
 
-    var defaultMode by remember { mutableStateOf(config.defaultPolicy.mode ?: "tls-rf") }
     var notice by remember { mutableStateOf<String?>(null) }
-
-    LaunchedEffect(config.defaultPolicy.mode) {
-        defaultMode = config.defaultPolicy.mode ?: "tls-rf"
-    }
 
     Scaffold(
         topBar = {
@@ -71,18 +66,6 @@ fun GlobalSettingsScreen(navController: NavController, viewModel: ConfigViewMode
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                     }
                 },
-                actions = {
-                    IconButton(onClick = {
-                        val updatedConfig = config.copy(
-                            defaultPolicy = config.defaultPolicy.copy(mode = defaultMode)
-                        )
-                        viewModel.updateConfig(updatedConfig)
-                        viewModel.saveConfig()
-                        notice = "设置已保存"
-                    }) {
-                        Icon(Icons.Default.Save, contentDescription = "Save")
-                    }
-                }
             )
         }
     ) { innerPadding ->
@@ -126,8 +109,13 @@ fun GlobalSettingsScreen(navController: NavController, viewModel: ConfigViewMode
             SettingsCard {
                 OptionChips(
                     options = listOf("tls-rf", "direct", "raw", "ttl-d", "block"),
-                    selected = defaultMode,
-                    onSelect = { defaultMode = it },
+                    selected = config.defaultPolicy.mode ?: "tls-rf",
+                    onSelect = { mode ->
+                        viewModel.updateConfig(
+                            config.copy(defaultPolicy = config.defaultPolicy.copy(mode = mode))
+                        )
+                        viewModel.saveConfig()
+                    },
                     mono = true
                 )
             }

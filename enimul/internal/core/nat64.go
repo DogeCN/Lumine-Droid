@@ -68,8 +68,18 @@ type nat64NodeState struct {
 var (
 	nat64PoolMu          sync.Mutex
 	nat64Pool            []nat64NodeState
+	// nat64FailoverEnabled: true (default) = serial failover across
+	// candidates; false = load balancing (concurrent race dial).
 	nat64FailoverEnabled = true
 )
+
+// NAT64LoadBalanced reports whether NAT64 candidates are dialed
+// concurrently (load balancing) rather than serially (failover).
+func NAT64LoadBalanced() bool {
+	nat64PoolMu.Lock()
+	defer nat64PoolMu.Unlock()
+	return !nat64FailoverEnabled
+}
 
 // setNAT64FailoverEnabled installs the dns.nat64_enabled gate (nil = on).
 func setNAT64FailoverEnabled(enabled *bool) {
@@ -188,14 +198,10 @@ func nat64CandidatePrefixes(p *Policy) []string {
 	if !isNAT64Enabled(p) {
 		return nil
 	}
-	prefixes := orderedNAT64Prefixes()
-	nat64PoolMu.Lock()
-	failover := nat64FailoverEnabled
-	nat64PoolMu.Unlock()
-	if !failover && len(prefixes) > 1 {
-		prefixes = prefixes[:1]
-	}
-	return prefixes
+	// The dial mode is applied at dial time (serial failover vs
+	// concurrent load-balanced race); the candidate list is always
+	// the full healthy-ordered pool.
+	return orderedNAT64Prefixes()
 }
 
 func resolveForNAT64(logger log.Logger, host string, p *Policy) (string, error) {

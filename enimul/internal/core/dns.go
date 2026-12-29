@@ -82,8 +82,9 @@ type DNSConfig struct {
 
 	DoHSocks5Addr string `json:"doh_socks5_addr"`
 
-	// NAT64Enabled gates pool failover: nil/true = try every pool node on
-	// dial failure, false = first node only.
+	// NAT64Enabled selects the NAT64 pool dial mode: nil/true = serial
+	// failover (try nodes in order); false = load balancing (race all
+	// pool nodes concurrently, first success wins).
 	NAT64Enabled *bool `json:"nat64_enabled,omitempty"`
 }
 

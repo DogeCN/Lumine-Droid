@@ -1,15 +1,15 @@
 package com.moi.lumine.ui.screens
 
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -18,7 +18,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.DragHandle
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
@@ -54,7 +54,6 @@ import androidx.navigation.NavController
 import com.moi.lumine.model.DnsUpstream
 import com.moi.lumine.ui.ConfigViewModel
 import com.moi.lumine.ui.components.ReorderableLazyColumn
-import com.moi.lumine.ui.components.SelectionBar
 import mobile.Mobile
 import org.json.JSONObject
 import kotlinx.coroutines.Dispatchers
@@ -86,18 +85,16 @@ fun DnsScreen(navController: NavController, viewModel: ConfigViewModel) {
     var nextId by remember { mutableStateOf(entries.size) }
     var editingIdx by remember { mutableStateOf<Int?>(null) }
     var showAdd by remember { mutableStateOf(false) }
-    var showDeleteSelected by remember { mutableStateOf(false) }
+    var deletingIdx by remember { mutableStateOf<Int?>(null) }
     var testing by remember { mutableStateOf(false) }
     var results by remember { mutableStateOf<Map<Int, String>>(emptyMap()) }
     var notice by remember { mutableStateOf<String?>(null) }
-    var selected by remember { mutableStateOf<Set<Int>?>(null) }
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(config.dns) {
         entries = config.dns.effectiveUpstreams().mapIndexed { i, u -> NodeEntry(i, u) }
         nextId = entries.size
         results = emptyMap()
-        selected = null
     }
 
     val nodes = entries.map { it.upstream }
@@ -151,7 +148,7 @@ fun DnsScreen(navController: NavController, viewModel: ConfigViewModel) {
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("安全 DNS") },
+                title = { Text("DNS 设置") },
                 navigationIcon = {
                     IconButton(onClick = { navController.popBackStack() }) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
@@ -180,15 +177,6 @@ fun DnsScreen(navController: NavController, viewModel: ConfigViewModel) {
                 .padding(inner)
                 .padding(horizontal = 16.dp)
         ) {
-            val sel = selected
-            if (sel != null) {
-                SelectionBar(
-                    count = sel.size,
-                    onExit = { selected = null },
-                    onDelete = { showDeleteSelected = true },
-                    modifier = Modifier.fillMaxWidth().padding(top = 12.dp)
-                )
-            }
             if (entries.isEmpty()) {
                 Text(
                     "暂无",
@@ -213,25 +201,13 @@ fun DnsScreen(navController: NavController, viewModel: ConfigViewModel) {
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) { entry, index, handleModifier ->
                     val upstream = entry.upstream
-                    val isSel = sel?.contains(index) == true
                     DnsNodeCard(
-                        index = index,
                         upstream = upstream,
                         typeLabel = DNS_TYPE_OPTIONS.firstOrNull { it.first == upstream.type }?.second ?: upstream.type,
                         result = results[index],
-                        selected = isSel,
-                        selectionActive = sel != null,
                         dragHandleModifier = handleModifier,
-                        onClick = {
-                            val cur = selected
-                            if (cur != null) {
-                                val next = if (index in cur) cur - index else cur + index
-                                selected = next.takeIf { it.isNotEmpty() }
-                            } else {
-                                editingIdx = index
-                            }
-                        },
-                        onLongClick = { selected = setOf(index) }
+                        onClick = { editingIdx = index },
+                        onDelete = { deletingIdx = index }
                     )
                 }
             }
@@ -277,92 +253,71 @@ fun DnsScreen(navController: NavController, viewModel: ConfigViewModel) {
             }
         )
     }
-    if (showDeleteSelected) {
-        val sel = selected ?: emptySet()
+    deletingIdx?.let { idx ->
         AlertDialog(
-            onDismissRequest = { showDeleteSelected = false },
+            onDismissRequest = { deletingIdx = null },
             title = { Text("删除 DNS 节点") },
-            text = { Text("删除选中的 ${sel.size} 个节点？") },
+            text = { Text("删除该节点？") },
             confirmButton = {
                 TextButton(onClick = {
-                    val list = entries.filterIndexed { i, _ -> i !in sel }
+                    val list = entries.filterIndexed { i, _ -> i != idx }
                     if (list.isEmpty()) {
                         notice = "至少需要保留一个 DNS 节点"
                     } else {
                         entries = list
                         persist(list.map { it.upstream })
-                        selected = null
                     }
-                    showDeleteSelected = false
+                    deletingIdx = null
                 }) { Text("确定") }
             },
-            dismissButton = { TextButton(onClick = { showDeleteSelected = false }) { Text("取消") } }
+            dismissButton = { TextButton(onClick = { deletingIdx = null }) { Text("取消") } }
         )
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun DnsNodeCard(
-    index: Int,
     upstream: DnsUpstream,
     typeLabel: String,
     result: String?,
-    selected: Boolean,
-    selectionActive: Boolean,
     dragHandleModifier: Modifier,
     onClick: () -> Unit,
-    onLongClick: () -> Unit
+    onDelete: () -> Unit
 ) {
     val scheme = MaterialTheme.colorScheme
     Card(
         modifier = Modifier
             .fillMaxWidth()
-            .then(
-                if (selected) {
-                    Modifier.border(2.dp, scheme.primary, MaterialTheme.shapes.extraLarge)
-                } else {
-                    Modifier
-                }
-            )
-            .combinedClickable(onClick = onClick, onLongClick = onLongClick),
+            .clickable { onClick() },
         shape = MaterialTheme.shapes.extraLarge,
         colors = CardDefaults.cardColors(
-            containerColor = if (selected) scheme.primaryContainer else scheme.surfaceContainerLow
+            containerColor = scheme.surfaceContainerLow
         ),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                modifier = Modifier
+                    .width(26.dp)
+                    .fillMaxHeight()
+                    .background(scheme.surfaceContainerHigh)
+                    .then(dragHandleModifier)
+            )
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(start = 14.dp, top = 12.dp, bottom = 12.dp)
+            ) {
+                Surface(
+                    shape = MaterialTheme.shapes.small,
+                    color = scheme.surfaceContainerHigh
+                ) {
                     Text(
-                        if (index == 0) "主节点" else "备用 $index",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = scheme.primary
+                        typeLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = scheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                     )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Surface(
-                        shape = MaterialTheme.shapes.small,
-                        color = scheme.surfaceContainerHigh
-                    ) {
-                        Text(
-                            typeLabel,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = scheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                        )
-                    }
-                    if (upstream.viaWarp == true) {
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            "WARP",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = scheme.primary
-                        )
-                    }
                 }
                 Text(
                     upstream.addr,
@@ -372,27 +327,29 @@ private fun DnsNodeCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+                if (upstream.viaWarp == true) {
+                    Text(
+                        "经 WARP 出口",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = scheme.primary,
+                        maxLines = 1
+                    )
+                }
                 if (result != null) {
-                    Spacer(modifier = Modifier.padding(top = 6.dp))
                     Text(
                         result,
-                        style = MaterialTheme.typography.labelMedium,
+                        style = MaterialTheme.typography.bodySmall,
                         color = if (result.startsWith("失败")) scheme.error else scheme.onSurfaceVariant,
                         maxLines = 2
                     )
                 }
             }
-            if (!selectionActive) {
-                Box(
-                    modifier = Modifier.size(40.dp).then(dragHandleModifier),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        Icons.Default.DragHandle,
-                        contentDescription = "拖动排序",
-                        tint = scheme.onSurfaceVariant
-                    )
-                }
+            IconButton(onClick = onDelete) {
+                Icon(
+                    Icons.Default.Delete,
+                    contentDescription = "删除",
+                    tint = scheme.error
+                )
             }
         }
     }

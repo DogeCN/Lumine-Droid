@@ -20,6 +20,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.BugReport
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Pause
@@ -28,6 +29,8 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -84,6 +87,7 @@ fun LogScreen(navController: NavController, viewModel: ConfigViewModel) {
     val listState = rememberLazyListState()
     var isAutoScrollEnabled by remember { mutableStateOf(true) }
     var selectedLevel by remember { mutableStateOf(LogLevelFilter.All) }
+    var levelMenuExpanded by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     val allLogs = logSnapshot.entries
     val filteredLogs = remember(allLogs, selectedLevel, query) {
@@ -150,6 +154,31 @@ fun LogScreen(navController: NavController, viewModel: ConfigViewModel) {
                     }
                 },
                 actions = {
+                    Box {
+                        IconButton(onClick = { levelMenuExpanded = true }) {
+                            Icon(Icons.Default.Tune, contentDescription = "日志级别")
+                        }
+                        DropdownMenu(
+                            expanded = levelMenuExpanded,
+                            onDismissRequest = { levelMenuExpanded = false }
+                        ) {
+                            listOf("DEBUG", "INFO", "WARN", "ERROR").forEach { level ->
+                                DropdownMenuItem(
+                                    text = { Text(level) },
+                                    trailingIcon = {
+                                        if (config.logLevel == level) {
+                                            Icon(Icons.Default.Check, contentDescription = null)
+                                        }
+                                    },
+                                    onClick = {
+                                        viewModel.updateConfig(config.copy(logLevel = level))
+                                        viewModel.saveConfig()
+                                        levelMenuExpanded = false
+                                    }
+                                )
+                            }
+                        }
+                    }
                     IconButton(onClick = { viewModel.toggleLogCapture() }) {
                         Icon(
                             Icons.Default.BugReport,
@@ -224,35 +253,7 @@ fun LogScreen(navController: NavController, viewModel: ConfigViewModel) {
                         }
                     )
                 }
-            }
-            Spacer(modifier = Modifier.height(12.dp))
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(
-                    Icons.Default.Tune,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(18.dp)
-                )
-                listOf("DEBUG", "INFO", "WARN", "ERROR").forEach { level ->
-                    FilterChip(
-                        selected = config.logLevel == level,
-                        onClick = {
-                            viewModel.updateConfig(config.copy(logLevel = level))
-                            viewModel.saveConfig()
-                        },
-                        label = {
-                            Text(
-                                level,
-                                fontFamily = FontFamily.Monospace,
-                                fontSize = 11.sp
-                            )
-                        }
-                    )
-                }
-            }
+            } 
             Spacer(modifier = Modifier.height(12.dp))
             Surface(
                 shape = RoundedCornerShape(16.dp),

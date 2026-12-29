@@ -23,6 +23,10 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowForward
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Cloud
+import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -55,7 +59,6 @@ import androidx.compose.ui.unit.dp
 import androidx.core.graphics.drawable.toBitmap
 import androidx.navigation.NavController
 import com.moi.lumine.ui.ConfigViewModel
-import com.moi.lumine.ui.components.SelectionBar
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -123,9 +126,11 @@ fun AppRoutingScreen(navController: NavController, viewModel: ConfigViewModel) {
 
     var listed by remember { mutableStateOf(config.appRoutingPackages.toSet()) }
     var warpSet by remember { mutableStateOf(config.warpRoutingPackages.toSet()) }
-    LaunchedEffect(config.appRoutingPackages, config.warpRoutingPackages) {
+    var manualSet by remember { mutableStateOf(config.manualPackages.toSet()) }
+    LaunchedEffect(config.appRoutingPackages, config.warpRoutingPackages, config.manualPackages) {
         listed = config.appRoutingPackages.toSet()
         warpSet = config.warpRoutingPackages.toSet()
+        manualSet = config.manualPackages.toSet()
     }
     var query by remember { mutableStateOf("") }
     var showAddDialog by remember { mutableStateOf(false) }
@@ -149,8 +154,8 @@ fun AppRoutingScreen(navController: NavController, viewModel: ConfigViewModel) {
             }
         }
     }
-    val manualApps = remember(listed, warpSet, appList, keyword) {
-        (listed + warpSet)
+    val manualApps = remember(listed, warpSet, manualSet, appList, keyword) {
+        (listed + warpSet + manualSet)
             .filter { pkg -> appList.none { it.packageName == pkg } }
             .filter { keyword.isEmpty() || it.contains(keyword, ignoreCase = true) }
             .map { RoutingAppInfo(label = it, packageName = it) }
@@ -163,7 +168,8 @@ fun AppRoutingScreen(navController: NavController, viewModel: ConfigViewModel) {
         viewModel.updateConfig(
             config.copy(
                 appRoutingPackages = nextListed.toList(),
-                warpRoutingPackages = nextWarp.toList()
+                warpRoutingPackages = nextWarp.toList(),
+                manualPackages = manualSet.toList()
             )
         )
         viewModel.saveConfig()
@@ -185,13 +191,18 @@ fun AppRoutingScreen(navController: NavController, viewModel: ConfigViewModel) {
             .map { it.trim() }
             .filter { it.isNotBlank() }
         if (pkgs.isEmpty()) return
-        // Registering a package only makes it visible in the manual
-        // section; the exit state stays FOLLOW (default behavior).
-        pkgs.forEach { pkg ->
-            if (pkg !in listed && pkg !in warpSet && appList.none { it.packageName == pkg }) {
-                setExitStates(listOf(pkg), AppExitState.FOLLOW)
-            }
-        }
+        // Remember the packages so they stay visible (default state)
+        // in the manual section even with no launcher entry.
+        val next = manualSet + pkgs
+        manualSet = next
+        viewModel.updateConfig(
+            config.copy(
+                appRoutingPackages = listed.toList(),
+                warpRoutingPackages = warpSet.toList(),
+                manualPackages = next.toList()
+            )
+        )
+        viewModel.saveConfig()
     }
 
     Scaffold(
@@ -199,13 +210,41 @@ fun AppRoutingScreen(navController: NavController, viewModel: ConfigViewModel) {
             TopAppBar(
                 title = { Text("分应用路由") },
                 navigationIcon = {
-                    IconButton(onClick = { navController.popBackStack() }) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                    if (selected != null) {
+                        IconButton(onClick = { selected = null }) {
+                            Icon(Icons.Default.Close, contentDescription = "退出选择")
+                        }
+                    } else {
+                        IconButton(onClick = { navController.popBackStack() }) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                        }
                     }
                 },
                 actions = {
-                    IconButton(onClick = { showAddDialog = true }) {
-                        Icon(Icons.Default.Add, contentDescription = "手动添加包名")
+                    val sel = selected
+                    if (sel != null) {
+                        IconButton(onClick = {
+                            setExitStates(sel, AppExitState.DIRECT)
+                            selected = null
+                        }) {
+                            Icon(Icons.Default.ArrowForward, contentDescription = "批量直连")
+                        }
+                        IconButton(onClick = {
+                            setExitStates(sel, AppExitState.FOLLOW)
+                            selected = null
+                        }) {
+                            Icon(Icons.Default.Sync, contentDescription = "批量默认")
+                        }
+                        IconButton(onClick = {
+                            setExitStates(sel, AppExitState.WARP)
+                            selected = null
+                        }) {
+                            Icon(Icons.Default.Cloud, contentDescription = "批量 WARP")
+                        }
+                    } else {
+                        IconButton(onClick = { showAddDialog = true }) {
+                            Icon(Icons.Default.Add, contentDescription = "手动添加包名")
+                        }
                     }
                 }
             )
@@ -227,30 +266,6 @@ fun AppRoutingScreen(navController: NavController, viewModel: ConfigViewModel) {
             )
 
             val sel = selected
-            if (sel != null) {
-                Spacer(modifier = Modifier.size(10.dp))
-                SelectionBar(
-                    count = sel.size,
-                    onExit = { selected = null },
-                    onDelete = {
-                        setExitStates(sel, AppExitState.FOLLOW)
-                        selected = null
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                    extraActions = {
-                        listOf(
-                            AppExitState.DIRECT to "直连",
-                            AppExitState.FOLLOW to "默认",
-                            AppExitState.WARP to "WARP"
-                        ).forEach { (state, label) ->
-                            TextButton(onClick = {
-                                setExitStates(sel, state)
-                                selected = null
-                            }) { Text(label) }
-                        }
-                    }
-                )
-            }
 
             if (loading) {
                 Box(

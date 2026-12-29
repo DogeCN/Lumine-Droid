@@ -2,14 +2,15 @@ package com.moi.lumine.ui.screens
 
 import android.content.Context
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.border
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -19,7 +20,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.DragHandle
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material3.AlertDialog
@@ -54,7 +54,6 @@ import androidx.navigation.NavController
 import com.moi.lumine.network.NetworkMonitor
 import com.moi.lumine.ui.ConfigViewModel
 import com.moi.lumine.ui.components.ReorderableLazyColumn
-import com.moi.lumine.ui.components.SelectionBar
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
@@ -82,11 +81,10 @@ fun ProxiesScreen(navController: NavController, viewModel: ConfigViewModel) {
     var profiles by remember { mutableStateOf(loadProfiles(context)) }
     var editing by remember { mutableStateOf<Nat64Profile?>(null) }
     var showAdd by remember { mutableStateOf(false) }
-    var showDeleteSelected by remember { mutableStateOf(false) }
+    var deleting by remember { mutableStateOf<Nat64Profile?>(null) }
     var notice by remember { mutableStateOf<String?>(null) }
     var testResults by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var testingIds by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var selected by remember { mutableStateOf<Set<String>?>(null) }
     val scope = rememberCoroutineScope()
 
     fun save(list: List<Nat64Profile>) {
@@ -176,15 +174,6 @@ fun ProxiesScreen(navController: NavController, viewModel: ConfigViewModel) {
                 }
             }
 
-            val sel = selected
-            if (sel != null) {
-                SelectionBar(
-                    count = sel.size,
-                    onExit = { selected = null },
-                    onDelete = { showDeleteSelected = true },
-                    modifier = Modifier.fillMaxWidth().padding(top = 12.dp)
-                )
-            }
             if (profiles.isEmpty()) {
                 Card(
                     modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
@@ -216,25 +205,13 @@ fun ProxiesScreen(navController: NavController, viewModel: ConfigViewModel) {
                     contentPadding = PaddingValues(bottom = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) { profile, _, handleModifier ->
-                    val isSel = sel?.contains(profile.id) == true
                     Nat64ProfileCard(
                         profile = profile,
                         resultLabel = testResults[profile.id],
                         testing = profile.id in testingIds,
-                        selected = isSel,
-                        selectionActive = sel != null,
                         dragHandleModifier = handleModifier,
-                        enabled = ipv6Ok,
-                        onClick = {
-                            val cur = selected
-                            if (cur != null) {
-                                val next = if (profile.id in cur) cur - profile.id else cur + profile.id
-                                selected = next.takeIf { it.isNotEmpty() }
-                            } else if (ipv6Ok) {
-                                editing = profile
-                            }
-                        },
-                        onLongClick = { selected = setOf(profile.id) }
+                        onClick = { if (ipv6Ok) editing = profile },
+                        onDelete = { deleting = profile }
                     )
                 }
             }
@@ -270,64 +247,54 @@ fun ProxiesScreen(navController: NavController, viewModel: ConfigViewModel) {
             }
         )
     }
-    if (showDeleteSelected) {
-        val sel = selected ?: emptySet()
+    deleting?.let { p ->
         AlertDialog(
-            onDismissRequest = { showDeleteSelected = false },
+            onDismissRequest = { deleting = null },
             title = { Text("删除") },
-            text = { Text("删除选中的 ${sel.size} 个配置？") },
+            text = { Text("删除该配置？") },
             confirmButton = {
                 TextButton(onClick = {
-                    save(profiles.filter { it.id !in sel })
-                    selected = null
-                    showDeleteSelected = false
+                    save(profiles.filter { it.id != p.id })
+                    deleting = null
                 }) { Text("确定") }
             },
-            dismissButton = { TextButton(onClick = { showDeleteSelected = false }) { Text("取消") } }
+            dismissButton = { TextButton(onClick = { deleting = null }) { Text("取消") } }
         )
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun Nat64ProfileCard(
     profile: Nat64Profile,
     resultLabel: String?,
     testing: Boolean,
-    selected: Boolean,
-    selectionActive: Boolean,
     dragHandleModifier: Modifier,
-    enabled: Boolean,
     onClick: () -> Unit,
-    onLongClick: () -> Unit
+    onDelete: () -> Unit
 ) {
     val scheme = MaterialTheme.colorScheme
     Card(
         modifier = Modifier
             .fillMaxWidth()
-            .then(
-                if (selected) {
-                    Modifier.border(2.dp, scheme.primary, MaterialTheme.shapes.extraLarge)
-                } else {
-                    Modifier
-                }
-            )
-            .combinedClickable(
-                onClick = onClick,
-                onLongClick = onLongClick
-            ),
+            .clickable { onClick() },
         shape = MaterialTheme.shapes.extraLarge,
         colors = CardDefaults.cardColors(
-            containerColor = if (selected) scheme.primaryContainer else scheme.surfaceContainerLow
+            containerColor = scheme.surfaceContainerLow
         ),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                modifier = Modifier
+                    .width(26.dp)
+                    .fillMaxHeight()
+                    .background(scheme.surfaceContainerHigh)
+                    .then(dragHandleModifier)
+            )
             Surface(
-                modifier = Modifier.size(40.dp),
+                modifier = Modifier
+                    .padding(start = 14.dp)
+                    .size(40.dp),
                 shape = MaterialTheme.shapes.large,
                 color = scheme.secondaryContainer
             ) {
@@ -338,8 +305,11 @@ private fun Nat64ProfileCard(
                     modifier = Modifier.padding(8.dp)
                 )
             }
-            Spacer(modifier = Modifier.width(14.dp))
-            Column(modifier = Modifier.weight(1f)) {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(start = 14.dp, top = 12.dp, bottom = 12.dp, end = 4.dp)
+            ) {
                 Text(
                     profile.name,
                     style = MaterialTheme.typography.bodyLarge,
@@ -356,7 +326,6 @@ private fun Nat64ProfileCard(
                     overflow = TextOverflow.Ellipsis
                 )
                 if (testing) {
-                    Spacer(modifier = Modifier.height(4.dp))
                     Text(
                         "测试中",
                         style = MaterialTheme.typography.labelMedium,
@@ -377,17 +346,12 @@ private fun Nat64ProfileCard(
                     }
                 }
             }
-            if (!selectionActive) {
-                Box(
-                    modifier = Modifier.size(40.dp).then(dragHandleModifier),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        Icons.Default.DragHandle,
-                        contentDescription = "拖动排序",
-                        tint = scheme.onSurfaceVariant
-                    )
-                }
+            IconButton(onClick = onDelete) {
+                Icon(
+                    Icons.Default.Delete,
+                    contentDescription = "删除",
+                    tint = scheme.error
+                )
             }
         }
     }

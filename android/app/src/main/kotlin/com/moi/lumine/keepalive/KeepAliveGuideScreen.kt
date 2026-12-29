@@ -101,95 +101,90 @@ fun KeepAliveSection() {
     )
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        items.forEachIndexed { index, item ->
-            PermissionCardWithStep(
-                stepNumber = index + 1,
-                item = item
-            )
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            KeepAliveMiniCard(stepNumber = 1, item = items[0], modifier = Modifier.weight(1f))
+            KeepAliveMiniCard(stepNumber = 2, item = items[1], modifier = Modifier.weight(1f))
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            KeepAliveMiniCard(stepNumber = 3, item = items[2], modifier = Modifier.weight(1f))
+            KeepAliveMiniCard(stepNumber = 4, item = items[3], modifier = Modifier.weight(1f))
         }
     }
 }
 
 @Composable
-private fun PermissionCardWithStep(
+private fun KeepAliveMiniCard(
     stepNumber: Int,
-    item: PermissionItem
+    item: PermissionItem,
+    modifier: Modifier = Modifier
 ) {
     val scheme = MaterialTheme.colorScheme
     Card(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(
             containerColor = scheme.surfaceContainerLow,
             contentColor = scheme.onSurface
         ),
-        shape = MaterialTheme.shapes.extraLarge
+        shape = MaterialTheme.shapes.extraLarge,
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-            verticalAlignment = Alignment.Top
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            // Step indicator
-            Box(
-                modifier = Modifier
-                    .size(32.dp)
-                    .clip(CircleShape)
-                    .background(
-                        if (item.isGranted) scheme.primary
-                        else scheme.secondaryContainer
-                    ),
-                contentAlignment = Alignment.Center
-            ) {
-                if (item.isGranted) {
-                    Icon(
-                        imageVector = Icons.Filled.Check,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
-                        tint = scheme.onPrimary
-                    )
-                } else {
-                    Text(
-                        text = stepNumber.toString(),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = scheme.onSecondaryContainer
-                    )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .size(26.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (item.isGranted) scheme.primary
+                            else scheme.secondaryContainer
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (item.isGranted) {
+                        Icon(
+                            imageVector = Icons.Filled.Check,
+                            contentDescription = null,
+                            modifier = Modifier.size(15.dp),
+                            tint = scheme.onPrimary
+                        )
+                    } else {
+                        Text(
+                            text = stepNumber.toString(),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = scheme.onSecondaryContainer
+                        )
+                    }
                 }
-            }
-
-            Spacer(modifier = Modifier.width(12.dp))
-
-            Column(modifier = Modifier.weight(1f)) {
+                Spacer(modifier = Modifier.width(8.dp))
                 Text(
                     text = item.title,
                     style = MaterialTheme.typography.titleSmall,
-                    color = scheme.onSurface
+                    color = scheme.onSurface,
+                    maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
                 )
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = item.description,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = scheme.onSurfaceVariant
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-                OutlinedButton(
-                    onClick = item.onClick,
-                    shape = MaterialTheme.shapes.small
-                ) {
-                    Text(
-                        text = item.actionLabel,
-                        style = MaterialTheme.typography.labelLarge
-                    )
-                }
             }
-
-            // Status icon
-            if (item.isGranted) {
-                Icon(
-                    imageVector = Icons.Filled.CheckCircle,
-                    contentDescription = "已设置",
-                    tint = scheme.primary,
-                    modifier = Modifier.size(20.dp)
+            Text(
+                text = item.description,
+                style = MaterialTheme.typography.bodySmall,
+                color = scheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+            )
+            OutlinedButton(
+                onClick = item.onClick,
+                shape = MaterialTheme.shapes.small,
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                    horizontal = 12.dp, vertical = 6.dp
+                )
+            ) {
+                Text(
+                    text = item.actionLabel,
+                    style = MaterialTheme.typography.labelMedium
                 )
             }
         }
