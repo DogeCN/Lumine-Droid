@@ -214,6 +214,9 @@ type Policy struct {
 	Host              string
 	MapTo             string
 	NAT64             TriBool
+	// Enabled is the rule's own on/off state: BoolFalse keeps the
+	// rule in the config file for editing but out of every matcher.
+	Enabled TriBool
 	Port              int
 	HttpStatus        int
 	TLS13Only         TriBool
@@ -243,6 +246,7 @@ func (p *Policy) UnmarshalJSON(data []byte) error {
 		Host              *string           `json:"host"`
 		MapTo             *string           `json:"map_to"`
 		NAT64             TriBool           `json:"nat64"`
+		Enabled           TriBool           `json:"enabled"`
 		Port              *uint16           `json:"port"`
 		DNSMode           DNSMode           `json:"dns_mode"`
 		DNSCacheTTL       *string           `json:"dns_cache_ttl"`
@@ -270,6 +274,7 @@ func (p *Policy) UnmarshalJSON(data []byte) error {
 	p.SniffOverrideMode = tmp.SniffOverrideMode
 	p.ReplyFirst = tmp.ReplyFirst
 	p.NAT64 = tmp.NAT64
+	p.Enabled = tmp.Enabled
 	p.TLS13Only = tmp.TLS13Only
 	p.Mode = tmp.Mode
 	p.DNSMode = tmp.DNSMode

@@ -48,6 +48,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
 import com.moi.lumine.keepalive.KeepAliveSection
+import com.moi.lumine.model.desyncOf
+import com.moi.lumine.model.egressOf
+import com.moi.lumine.model.encodeEgressDesync
 import com.moi.lumine.ui.ConfigViewModel
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -85,6 +88,10 @@ fun GlobalSettingsScreen(navController: NavController, viewModel: ConfigViewMode
                 Spacer(modifier = Modifier.height(8.dp))
             }
 
+            val defaultEgress =
+                egressOf(config.defaultPolicy.mode, config.defaultPolicy.nat64).ifEmpty { "direct" }
+            val defaultDesync = desyncOf(config.defaultPolicy.mode).ifEmpty { "tls-rf" }
+
             SettingsCard {
                 SettingRow(icon = Icons.Default.Security, title = "阻断 UDP/443") {
                     Switch(
@@ -97,12 +104,41 @@ fun GlobalSettingsScreen(navController: NavController, viewModel: ConfigViewMode
                     )
                 }
                 HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+                Text(
+                    text = "出口策略",
+                    modifier = Modifier.padding(start = 16.dp, top = 12.dp),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
                 OptionChips(
-                    options = listOf("tls-rf", "direct", "warp", "raw", "ttl-d", "block"),
-                    selected = config.defaultPolicy.mode ?: "tls-rf",
-                    onSelect = { mode ->
+                    options = listOf("direct", "warp", "nat64", "block"),
+                    selected = defaultEgress,
+                    onSelect = { id ->
+                        val (mode, nat64) = encodeEgressDesync(id, defaultDesync)
                         viewModel.updateConfig(
-                            config.copy(defaultPolicy = config.defaultPolicy.copy(mode = mode))
+                            config.copy(
+                                defaultPolicy = config.defaultPolicy.copy(mode = mode, nat64 = nat64)
+                            )
+                        )
+                        viewModel.saveConfig()
+                    },
+                    mono = true
+                )
+                Text(
+                    text = "干扰策略",
+                    modifier = Modifier.padding(start = 16.dp, top = 4.dp),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OptionChips(
+                    options = listOf("tls-rf", "raw", "ttl-d"),
+                    selected = defaultDesync,
+                    onSelect = { id ->
+                        val (mode, nat64) = encodeEgressDesync(defaultEgress, id)
+                        viewModel.updateConfig(
+                            config.copy(
+                                defaultPolicy = config.defaultPolicy.copy(mode = mode, nat64 = nat64)
+                            )
                         )
                         viewModel.saveConfig()
                     },

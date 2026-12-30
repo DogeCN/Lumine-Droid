@@ -86,11 +86,17 @@ func LoadConfig(filePath string) (string, string, error) {
 	defaultPolicy = conf.DefaultPolicy
 	warpSelected := conf.DefaultPolicy.Mode == ModeWarp
 	for _, p := range conf.DomainPolicies {
+		if p.Enabled == BoolFalse {
+			continue
+		}
 		if p.Mode == ModeWarp {
 			warpSelected = true
 		}
 	}
 	for _, p := range conf.IpPolicies {
+		if p.Enabled == BoolFalse {
+			continue
+		}
 		if p.Mode == ModeWarp {
 			warpSelected = true
 		}
@@ -117,6 +123,9 @@ func LoadConfig(filePath string) (string, string, error) {
 	}
 	var entries []entry
 	for patterns, policy := range conf.DomainPolicies {
+		if policy.Enabled == BoolFalse {
+			continue
+		}
 		for elem := range strings.SplitSeq(patterns, ";") {
 			for _, pattern := range expandPattern(elem) {
 				entries = append(entries, entry{pattern, patterns, policy})
@@ -169,6 +178,9 @@ func LoadConfig(filePath string) (string, string, error) {
 	ipv4Trie := addrtrie.NewIPv4Trie[*Policy]()
 	ipv6Trie := addrtrie.NewIPv6Trie[*Policy]()
 	for patterns, policy := range conf.IpPolicies {
+		if policy.Enabled == BoolFalse {
+			continue
+		}
 		for elem := range strings.SplitSeq(patterns, ";") {
 			for _, ipOrNet := range expandPattern(elem) {
 				if isIPv6(ipOrNet) {

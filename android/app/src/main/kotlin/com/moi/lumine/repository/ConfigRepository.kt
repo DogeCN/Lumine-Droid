@@ -40,11 +40,11 @@ class ConfigRepository(private val context: Context) {
     @Volatile private var liveConfigCache: LumineConfig? = null
     @Volatile private var liveConfigName: String? = null
 
-    // Unified storage: disabled rules and per-app routing lists are
-    // fields of LumineConfig inside each named config file. The
-    // engine never sees disabled rules: saveConfigLocked strips
-    // them into the disabled_rules field, loadConfig merges them
-    // back for editing. SharedPreferences only keeps session state
+    // Unified storage: a rule's enabled state rides on the rule
+    // itself (Policy.enabled); the engine skips disabled rules at
+    // load. Legacy disabled_rules / app-routing list shapes are
+    // folded into the unified model on load and never written back.
+    // SharedPreferences only keeps session state
     // (selected config, should-run, crash counters); pre-unification
     // prefs data (app lists, rule snapshots) is abandoned by design.
 
@@ -90,7 +90,7 @@ class ConfigRepository(private val context: Context) {
             return out
         }
         val disabled = LinkedHashMap<String, DisabledRule>()
-        for ((k, r) in config.disabledRules) {
+        for ((k, r) in config.disabledRules.orEmpty()) {
             if (k == GATEWAY_BOOTSTRAP_DOMAIN) {
                 disabled[k] = r.copy(policy = Policy(host = "cdn.rpnet.cc"))
                 continue
@@ -115,7 +115,9 @@ class ConfigRepository(private val context: Context) {
     private fun restoreAppLayerNat64(config: LumineConfig): LumineConfig {
         var domains = config.domainPolicies
         for ((key, mark) in NAT64_REFUSAL_GROUPS) {
-            if (key in config.disabledRules) continue
+            if (domains[key]?.enabled == false ||
+                config.disabledRules?.containsKey(key) == true
+            ) continue
             val cur = domains[key]
             domains = when {
                 cur == null -> domains + (key to mark)
@@ -178,8 +180,30 @@ class ConfigRepository(private val context: Context) {
         }
     }
 
+    /** Fold the legacy disabled_rules registry into the rule maps:
+        each entry becomes its rule with enabled=false (type "i" goes
+        to the IP table, otherwise the domain table), then the field
+        is cleared. Existing map entries win, matching the old merge. */
+    private fun unifyDisabled(config: LumineConfig): LumineConfig {
+        val legacy = config.disabledRules
+        if (legacy.isNullOrEmpty()) {
+            return if (legacy == null) config else config.copy(disabledRules = null)
+        }
+        var domains = config.domainPolicies
+        var ips = config.ipPolicies
+        for ((key, entry) in legacy) {
+            val policy = entry.policy.copy(enabled = false)
+            if (entry.type == "i") {
+                if (key !in ips) ips = ips + (key to policy)
+            } else if (key !in domains) {
+                domains = domains + (key to policy)
+            }
+        }
+        return config.copy(domainPolicies = domains, ipPolicies = ips, disabledRules = null)
+    }
+
     private fun normalizeLegacy(config: LumineConfig): LumineConfig =
-        unifyAppRouting(config.copy(dns = unifyDnsFields(config.dns)))
+        unifyDisabled(unifyAppRouting(config.copy(dns = unifyDnsFields(config.dns))))
 
     /** bootstrap_ip is removed: legacy values parse for tolerance but
         are stripped on save so files never carry them again. */
@@ -189,37 +213,6 @@ class ConfigRepository(private val context: Context) {
         return config.copy(
             dns = config.dns.copy(upstreams = nodes.map { it.copy(bootstrapIp = null) })
         )
-    }
-
-    private fun splitDisabled(config: LumineConfig): LumineConfig {
-        if (config.disabledRules.isEmpty()) return config
-        val rebuilt = LinkedHashMap<String, DisabledRule>()
-        for (key in config.disabledRules.keys) {
-            when {
-                key in config.domainPolicies -> rebuilt[key] = DisabledRule("d", config.domainPolicies.getValue(key))
-                key in config.ipPolicies -> rebuilt[key] = DisabledRule("i", config.ipPolicies.getValue(key))
-            }
-        }
-        val disabledKeys = rebuilt.keys
-        return config.copy(
-            domainPolicies = config.domainPolicies.filterKeys { it !in disabledKeys },
-            ipPolicies = config.ipPolicies.filterKeys { it !in disabledKeys },
-            disabledRules = rebuilt
-        )
-    }
-
-    private fun withDisabledMerged(config: LumineConfig): LumineConfig {
-        if (config.disabledRules.isEmpty()) return config
-        val dp = config.domainPolicies.toMutableMap()
-        val ip = config.ipPolicies.toMutableMap()
-        for ((key, entry) in config.disabledRules) {
-            if (entry.type == "i") {
-                if (key !in ip) ip[key] = entry.policy
-            } else if (key !in dp) {
-                dp[key] = entry.policy
-            }
-        }
-        return config.copy(domainPolicies = dp, ipPolicies = ip)
     }
 
     /** Read only DNS for network detection; do not deserialize thousands of policies. */
@@ -279,14 +272,14 @@ class ConfigRepository(private val context: Context) {
                     }
                     val config = migrateIfNeeded("config", seeded)
                     saveConfigLocked("config", config)
-                    return withDisabledMerged(normalizeLegacy(config)).also { liveConfigCache = it; liveConfigName = name }
+                    return normalizeLegacy(config).also { liveConfigCache = it; liveConfigName = name }
                 }
                 return null
             }
             val raw = AtomicFile(file).openRead().bufferedReader().use { it.readText() }
             val parsed = adapter.fromJson(raw) ?: return null
             val migrated = migrateIfNeeded(name, parsed)
-            return withDisabledMerged(normalizeLegacy(migrated)).also { liveConfigCache = it; liveConfigName = name }
+            return normalizeLegacy(migrated).also { liveConfigCache = it; liveConfigName = name }
         } catch (e: Exception) {
             e.printStackTrace()
             return null
@@ -310,7 +303,7 @@ class ConfigRepository(private val context: Context) {
             // changed outside this repository since the model was loaded.
             adapter.fromJson(existing) ?: throw java.io.IOException("原配置无法解析，已拒绝覆盖")
         }
-        writeTextAtomic(file, adapter.toJson(normalizeLegacy(stripBootstrap(splitDisabled(config)))))
+        writeTextAtomic(file, adapter.toJson(normalizeLegacy(stripBootstrap(config))))
     }
 
     private fun writeTextAtomic(file: File, content: String) {

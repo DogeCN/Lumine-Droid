@@ -46,29 +46,36 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
 import com.moi.lumine.model.Policy
+import com.moi.lumine.model.desyncOf
+import com.moi.lumine.model.egressOf
+import com.moi.lumine.model.encodeEgressDesync
 import com.moi.lumine.ui.ConfigViewModel
 
 
 
-// Exit strategy: mirrors the system-settings default-policy options
-// verbatim (same ids, same labels), preceded by follow-default. An
-// explicit per-rule mode is honored as-is; follow-default inherits
-// the default policy and runtime learning below it.
-private val MODE_OPTIONS = listOf(
+// Two orthogonal dimensions, stored as the (mode, nat64) pair — see
+// egressOf/encodeEgressDesync in the model. Each dimension can
+// independently follow the default policy; an explicit choice is
+// honored as-is and runtime learning applies below it.
+private val EGRESS_OPTIONS = listOf(
+    "" to "跟随默认",
+    "direct" to "直连",
+    "warp" to "WARP",
+    "nat64" to "NAT64",
+    "block" to "阻断"
+)
+
+private val DESYNC_OPTIONS = listOf(
     "" to "跟随默认",
     "tls-rf" to "TLS-RF",
-    "direct" to "DIRECT",
-    "warp" to "WARP",
     "raw" to "RAW",
-    "ttl-d" to "TTL-D",
-    "block" to "BLOCK"
+    "ttl-d" to "TTL-D"
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun RuleEditorScreen(navController: NavController, viewModel: ConfigViewModel, type: String) {
     val config by viewModel.currentConfig.collectAsState()
-    val disabledRules by viewModel.disabledRuleKeys.collectAsState()
     val key by viewModel.editingRuleKey.collectAsState()
     val ruleKey = key
 
@@ -93,14 +100,14 @@ fun RuleEditorScreen(navController: NavController, viewModel: ConfigViewModel, t
     val isNewRule = existingPolicy == null
     val initialPolicy = existingPolicy ?: Policy()
 
-    var enabled by remember(ruleKey) { mutableStateOf(ruleKey !in disabledRules) }
-    var mode by remember(ruleKey, initialPolicy) {
-        mutableStateOf(initialPolicy.mode?.takeIf { m -> MODE_OPTIONS.any { it.first == m } } ?: "")
+    var enabled by remember(ruleKey, initialPolicy) {
+        mutableStateOf(initialPolicy.enabled != false)
     }
-    var nat64Enabled by remember(ruleKey, initialPolicy) {
-        // The switch shows the effective value: this rule's own choice
-        // if set, otherwise default_policy's, otherwise off.
-        mutableStateOf(initialPolicy.nat64 ?: config.defaultPolicy.nat64 ?: false)
+    var egress by remember(ruleKey, initialPolicy) {
+        mutableStateOf(egressOf(initialPolicy.mode, initialPolicy.nat64))
+    }
+    var desync by remember(ruleKey, initialPolicy) {
+        mutableStateOf(desyncOf(initialPolicy.mode))
     }
     var editableRuleKey by remember(ruleKey) { mutableStateOf(ruleKey) }
     var showDeleteDialog by remember { mutableStateOf(false) }
@@ -108,12 +115,13 @@ fun RuleEditorScreen(navController: NavController, viewModel: ConfigViewModel, t
     fun save() {
         val newKey = editableRuleKey.trim()
         if (newKey.isEmpty()) return
+        val (mode, nat64) = encodeEgressDesync(egress, desync)
         val updatedPolicy = Policy(
-            mode = mode.ifEmpty { null },
-            nat64 = nat64Enabled
+            mode = mode,
+            nat64 = nat64,
+            enabled = if (enabled) null else false
         )
         viewModel.saveRule(type, ruleKey, newKey, updatedPolicy)
-        viewModel.setRuleEnabled(newKey, enabled)
     }
 
     Scaffold(
@@ -178,15 +186,34 @@ fun RuleEditorScreen(navController: NavController, viewModel: ConfigViewModel, t
                             onCheckedChange = { enabled = it }
                         )
                         HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp))
-                        OptionChips(
-                            options = MODE_OPTIONS,
-                            selected = mode,
-                            onSelect = { mode = it }
+                        Text(
+                            text = "出口",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        SwitchRow(
-                            title = "NAT64",
-                            checked = nat64Enabled,
-                            onCheckedChange = { nat64Enabled = it }
+                        OptionChips(
+                            options = EGRESS_OPTIONS,
+                            selected = egress,
+                            onSelect = { id ->
+                                egress = id
+                                // An explicit non-WARP/block egress needs a
+                                // concrete interference strategy; the
+                                // single mode field cannot inherit it.
+                                if ((id == "direct" || id == "nat64") && desync.isEmpty()) {
+                                    desync = "raw"
+                                }
+                            }
+                        )
+                        Text(
+                            text = "干扰策略",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        OptionChips(
+                            options = DESYNC_OPTIONS,
+                            selected = desync,
+                            onSelect = { desync = it },
+                            optionEnabled = { egress != "warp" && egress != "block" }
                         )
                     }
                 }

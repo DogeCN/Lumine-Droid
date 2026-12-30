@@ -7,7 +7,6 @@ import androidx.lifecycle.viewModelScope
 import com.moi.lumine.RuntimeLogSnapshot
 import com.moi.lumine.VpnRuntimeState
 import com.moi.lumine.VpnStatus
-import com.moi.lumine.model.DisabledRule
 import com.moi.lumine.model.LumineConfig
 import com.moi.lumine.model.Policy
 import com.moi.lumine.repository.ExportedLogFile
@@ -125,10 +124,6 @@ class ConfigViewModel(application: Application) : AndroidViewModel(application) 
 
     private val _selectedConfigDisplayName = MutableStateFlow(_selectedConfigName.value)
     val selectedConfigDisplayName: StateFlow<String> = _selectedConfigDisplayName
-
-    val disabledRuleKeys: StateFlow<Set<String>> = _currentConfig
-        .map { it.disabledRules.keys }
-        .stateIn(viewModelScope, SharingStarted.Eagerly, emptySet())
 
     private val _isExportingLogs = MutableStateFlow(false)
     val isExportingLogs: StateFlow<Boolean> = _isExportingLogs
@@ -296,15 +291,17 @@ class ConfigViewModel(application: Application) : AndroidViewModel(application) 
     fun setRuleEnabled(key: String, enabled: Boolean) {
         if (!configIsLoaded()) return
         val config = _currentConfig.value
-        val updated = if (enabled) {
-            config.copy(disabledRules = config.disabledRules - key)
-        } else {
-            val entry = when {
-                key in config.domainPolicies -> DisabledRule("d", config.domainPolicies.getValue(key))
-                key in config.ipPolicies -> DisabledRule("i", config.ipPolicies.getValue(key))
-                else -> return
-            }
-            config.copy(disabledRules = config.disabledRules + (key to entry))
+        val flag = if (enabled) null else false
+        val updated = when {
+            key in config.domainPolicies ->
+                config.copy(domainPolicies = config.domainPolicies.mapValues { (k, p) ->
+                    if (k == key) p.copy(enabled = flag) else p
+                })
+            key in config.ipPolicies ->
+                config.copy(ipPolicies = config.ipPolicies.mapValues { (k, p) ->
+                    if (k == key) p.copy(enabled = flag) else p
+                })
+            else -> return
         }
         updateConfig(updated)
         saveConfig()
@@ -313,20 +310,18 @@ class ConfigViewModel(application: Application) : AndroidViewModel(application) 
     fun setRulesEnabled(keys: Collection<String>, enabled: Boolean) {
         if (!configIsLoaded()) return
         val config = _currentConfig.value
-        var disabled = config.disabledRules
-        keys.forEach { key ->
-            disabled = if (enabled) {
-                disabled - key
-            } else {
-                val entry = when {
-                    key in config.domainPolicies -> DisabledRule("d", config.domainPolicies.getValue(key))
-                    key in config.ipPolicies -> DisabledRule("i", config.ipPolicies.getValue(key))
-                    else -> null
+        val keySet = keys.toSet()
+        val flag = if (enabled) null else false
+        updateConfig(
+            config.copy(
+                domainPolicies = config.domainPolicies.mapValues { (k, p) ->
+                    if (k in keySet) p.copy(enabled = flag) else p
+                },
+                ipPolicies = config.ipPolicies.mapValues { (k, p) ->
+                    if (k in keySet) p.copy(enabled = flag) else p
                 }
-                if (entry != null) disabled + (key to entry) else disabled
-            }
-        }
-        updateConfig(config.copy(disabledRules = disabled))
+            )
+        )
         saveConfig()
     }
 
@@ -342,9 +337,6 @@ class ConfigViewModel(application: Application) : AndroidViewModel(application) 
                 },
                 ipPolicies = config.ipPolicies.mapValues { (k, p) ->
                     if (k in keySet) p.copy(mode = mode) else p
-                },
-                disabledRules = config.disabledRules.mapValues { (k, r) ->
-                    if (k in keySet) r.copy(policy = r.policy.copy(mode = mode)) else r
                 }
             )
         )
@@ -358,8 +350,7 @@ class ConfigViewModel(application: Application) : AndroidViewModel(application) 
         updateConfig(
             config.copy(
                 domainPolicies = config.domainPolicies.filterKeys { it !in keySet },
-                ipPolicies = config.ipPolicies.filterKeys { it !in keySet },
-                disabledRules = config.disabledRules.filterKeys { it !in keySet }
+                ipPolicies = config.ipPolicies.filterKeys { it !in keySet }
             )
         )
         saveConfig()
@@ -371,8 +362,7 @@ class ConfigViewModel(application: Application) : AndroidViewModel(application) 
         updateConfig(
             config.copy(
                 domainPolicies = config.domainPolicies - key,
-                ipPolicies = config.ipPolicies - key,
-                disabledRules = config.disabledRules - key
+                ipPolicies = config.ipPolicies - key
             )
         )
         saveConfig()

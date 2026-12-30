@@ -38,9 +38,10 @@ data class LumineConfig(
     @Json(name = "app_routing_packages") val appRoutingPackages: List<String>? = null,
     @Json(name = "warp_routing_packages") val warpRoutingPackages: List<String>? = null,
     @Json(name = "manual_packages") val manualPackages: List<String>? = null,
-    /** Disabled rules kept out of the engine's policy maps; merged back
-        into the maps on load for editing. See ConfigRepository. */
-    @Json(name = "disabled_rules") val disabledRules: Map<String, DisabledRule> = emptyMap()
+    /** Legacy disabled-rule registry, parse-only: ConfigRepository
+        folds entries into the rule maps with enabled=false on load
+        and never writes this field back. */
+    @Json(name = "disabled_rules") val disabledRules: Map<String, DisabledRule>? = null
 ) {
     fun directPackages(): List<String> =
         appRouting.filterValues { it == "direct" }.keys.toList()
@@ -179,5 +180,45 @@ data class Policy(
     @Json(name = "map_to") val mapTo: String? = null,
     @Json(name = "port") val port: Int? = null,
     /** true = ride the global NAT64 node pool, false = never NAT64, null = follow default_policy. */
-    @Json(name = "nat64") val nat64: Boolean? = null
+    @Json(name = "nat64") val nat64: Boolean? = null,
+    /** The rule's own on/off state: false keeps the rule in the maps
+        for editing but out of the engine's matchers. null/true = on. */
+    @Json(name = "enabled") val enabled: Boolean? = null
 )
+
+/** A rule's routing is two orthogonal dimensions sharing one storage
+    pair (mode, nat64):
+      egress  -- where traffic leaves: direct / warp / nat64 / block
+      desync  -- how the ClientHello is interfered with on the way
+                 out: raw (none) / tls-rf / ttl-d
+    "" (follow-default) is only meaningful in the rule editor.
+    NAT64 is an egress like any other; the nat64 flag carries it
+    because it composes with a desync strategy. Encoding:
+      warp egress  -> mode="warp",  nat64=null (warp never NAT64s)
+      block egress -> mode="block", nat64=null
+      nat64 egress -> mode=<desync or null>, nat64=true
+      direct       -> mode=<desync, or "direct" when desync is
+                      raw/follow>, nat64=false
+      follow       -> mode=<desync or null>, nat64=null */
+fun egressOf(mode: String?, nat64: Boolean?): String = when {
+    mode == "warp" -> "warp"
+    mode == "block" -> "block"
+    nat64 == true -> "nat64"
+    nat64 == false || mode == "direct" -> "direct"
+    else -> ""
+}
+
+fun desyncOf(mode: String?): String = when (mode) {
+    "tls-rf", "ttl-d", "raw" -> mode
+    "direct" -> "raw" // direct mode carries no interference strategy
+    else -> ""
+}
+
+fun encodeEgressDesync(egress: String, desync: String): Pair<String?, Boolean?> =
+    when (egress) {
+        "warp" -> "warp" to null
+        "block" -> "block" to null
+        "nat64" -> desync.takeIf { it.isNotEmpty() } to true
+        "direct" -> (if (desync.isEmpty() || desync == "raw") "direct" else desync) to false
+        else -> desync.takeIf { it.isNotEmpty() } to null
+    }

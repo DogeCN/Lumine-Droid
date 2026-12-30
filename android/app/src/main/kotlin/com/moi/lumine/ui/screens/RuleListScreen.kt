@@ -56,7 +56,6 @@ import com.moi.lumine.ui.Screen
 @Composable
 fun RuleListScreen(navController: NavController, viewModel: ConfigViewModel) {
     val config by viewModel.currentConfig.collectAsState()
-    val disabledRules by viewModel.disabledRuleKeys.collectAsState()
     val ruleList by viewModel.ruleListState.collectAsState()
     val searchText by viewModel.ruleSearchQuery.collectAsState()
     var showCreateDialog by remember { mutableStateOf(false) }
@@ -163,9 +162,14 @@ fun RuleListScreen(navController: NavController, viewModel: ConfigViewModel) {
                     items(currentRules, key = { "$tab:$it" }) { key ->
                         val composite = "$tab:$key"
                         val isSel = sel?.contains(composite) == true
+                        val rulePolicy = if (tab == "domain") {
+                            config.domainPolicies[key]
+                        } else {
+                            config.ipPolicies[key]
+                        }
                         RuleCard(
                             ruleKey = key,
-                            enabled = key !in disabledRules,
+                            enabled = rulePolicy?.enabled != false,
                             selected = isSel,
                             onClick = {
                                 val cur = selected
