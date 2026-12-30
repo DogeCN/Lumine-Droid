@@ -7,19 +7,22 @@ import (
 	"testing"
 )
 
-// The shipped seed config is app-layer only since the learning
-// rebuild: traffic rules for exit/mode selection no longer ship.
-// Allowed seed policies are semantic marks only:
-//   - block marks (ad/tracker domains),
-//   - nat64 marks for app-layer refusals — targets that reject
+// The shipped seed config carries the full rule table again: rules
+// are the primary routing mechanism (host pins, IP redirects and
+// desync parameters included), and runtime exit learning is only a
+// fallback for traffic no rule matches. Guard the invariants that
+// must hold regardless of table edits:
+//   - the DNS gateway bootstrap host pin (infrastructure),
+//   - the block mark survives and never combines with nat64,
+//   - a group never both pins a host and opts into NAT64 (the pin
+//     names a concrete endpoint; NAT64 synthesis would rewrite it),
+//   - the app-layer refusal marks survive: targets that reject
 //     mainland IPs at the HTTP layer (AI services, Meta, Microsoft
-//     login, Pixiv) cannot be fixed by L4 learning, because the TCP
-//     connection succeeds and the refusal is an HTTP 403. The
-//     Microsoft group also keeps its direct mode (no ClientHello
-//     fragmentation needed there); the group-level nat64 mark is
-//     what carries the app-layer meaning.
-// plus the DNS gateway bootstrap host pin (infrastructure).
-func TestSeedConfigIsAppLayerOnly(t *testing.T) {
+//     login) cannot be fixed by L4 learning, because the TCP
+//     connection succeeds and the refusal is an HTTP 403. Pixiv is
+//     intentionally not in that list: its groups pin a vetted host
+//     instead of riding NAT64.
+func TestSeedConfigShipsFullRuleTable(t *testing.T) {
 	raw, err := os.ReadFile(configDefaultPath)
 	if err != nil {
 		t.Fatalf("read %s: %v", configDefaultPath, err)
@@ -39,37 +42,23 @@ func TestSeedConfigIsAppLayerOnly(t *testing.T) {
 				}
 				continue
 			}
-			isBlock := policy.Mode == ModeBlock
-			isNat64Mark := policy.NAT64.IsTrue() &&
-				(policy.Mode == ModeUnset || policy.Mode == ModeDirect)
-			if !isBlock && !isNat64Mark {
-				t.Errorf("%s: %q mode = %s nat64 = %v, want block mark or nat64 app-layer mark",
-					section, key, policy.Mode, policy.NAT64.IsTrue())
-			}
-			if isBlock && policy.NAT64.IsTrue() {
+			if policy.Mode == ModeBlock && policy.NAT64.IsTrue() {
 				t.Errorf("%s: %q block mark also carries nat64", section, key)
 			}
-			if policy.Host != "" && policy.Host != unsetString {
-				t.Errorf("%s: %q carries host pin %q", section, key, policy.Host)
-			}
-			if policy.MapTo != "" && policy.MapTo != unsetString {
-				t.Errorf("%s: %q carries map_to %q", section, key, policy.MapTo)
+			if policy.NAT64.IsTrue() && policy.Host != "" && policy.Host != unsetString {
+				t.Errorf("%s: %q carries both nat64 and host pin %q", section, key, policy.Host)
 			}
 		}
 	}
 	check("domain_policies", conf.DomainPolicies)
 	check("ip_policies", conf.IPPolicies)
 	if len(conf.DomainPolicies) == 0 {
-		t.Error("seed domain_policies empty: expected block mark + gateway bootstrap")
+		t.Error("seed domain_policies empty: expected the full shipped rule table")
 	}
 	if !strings.Contains(string(raw), `"mode": "block"`) && !strings.Contains(string(raw), `"mode":"block"`) {
 		t.Error("seed lost its block mark")
 	}
-	// The app-layer refusal marks must survive seed edits: these
-	// targets reject mainland IPs over HTTP, which L4 learning can
-	// never observe.
 	for _, domain := range []string{
-		"pixiv.net", "pximg.net",
 		"chatgpt.com", "claude.ai", "openai.com",
 		"facebook.com", "fbcdn.net",
 		"login.microsoftonline.com", "login.live.com",

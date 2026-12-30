@@ -7,7 +7,6 @@ import android.os.SystemClock
 import android.util.AtomicFile
 import androidx.core.content.FileProvider
 import com.moi.lumine.VpnStatus
-import com.moi.lumine.model.DisabledRule
 import com.moi.lumine.model.LumineConfig
 import com.moi.lumine.model.Policy
 import com.squareup.moshi.JsonReader
@@ -48,61 +47,20 @@ class ConfigRepository(private val context: Context) {
     // (selected config, should-run, crash counters); pre-unification
     // prefs data (app lists, rule snapshots) is abandoned by design.
 
-    /** One-time app-layer rebuild: network-layer fields (host/map_to
-        pins, desync modes and their parameters) are stripped from every
-        stored rule; only semantic marks survive — block, direct, warp,
-        and NAT64-on (the app-layer refusal mark). Exit/mode selection
-        below the rules is learned at runtime now. */
+    /** One-time tops-ups for shipped policy marks the engine cannot
+        learn (currently only the app-layer NAT64 refusal marks).
+        Rules themselves are the shipped seed's responsibility: the
+        full network-layer rule table (host pins, desync modes and
+        their parameters) is restored in the seed, and runtime
+        learning is only a fallback for unmatched traffic. */
     private fun migrateIfNeeded(name: String, parsed: LumineConfig): LumineConfig {
         var result = parsed
-        if (!prefs.getBoolean(KEY_LEARN_REBUILD, false)) {
-            result = rebuildAppLayerRules(result)
-            prefs.edit().putBoolean(KEY_LEARN_REBUILD, true).apply()
-        }
         if (!prefs.getBoolean(KEY_NAT64_RESTORE, false)) {
             result = restoreAppLayerNat64(result)
             prefs.edit().putBoolean(KEY_NAT64_RESTORE, true).apply()
         }
         if (result != parsed) saveConfigLocked(name, result)
         return result
-    }
-
-    private fun appLayerPolicy(p: Policy): Policy? = when {
-        p.mode == "block" -> Policy(mode = "block")
-        p.mode == "warp" -> Policy(mode = "warp")
-        p.mode == "direct" || p.mode == "transparent" ->
-            if (p.nat64 == true) Policy(mode = "direct", nat64 = true) else Policy(mode = "direct")
-        p.nat64 == true -> Policy(nat64 = true)
-        else -> null
-    }
-
-    private fun rebuildAppLayerRules(config: LumineConfig): LumineConfig {
-        fun remap(map: Map<String, Policy>): Map<String, Policy> {
-            val out = LinkedHashMap<String, Policy>()
-            for ((k, pol) in map) {
-                if (k == GATEWAY_BOOTSTRAP_DOMAIN) {
-                    out[k] = Policy(host = "cdn.rpnet.cc")
-                    continue
-                }
-                val np = appLayerPolicy(pol)
-                if (np != null) out[k] = np
-            }
-            return out
-        }
-        val disabled = LinkedHashMap<String, DisabledRule>()
-        for ((k, r) in config.disabledRules.orEmpty()) {
-            if (k == GATEWAY_BOOTSTRAP_DOMAIN) {
-                disabled[k] = r.copy(policy = Policy(host = "cdn.rpnet.cc"))
-                continue
-            }
-            val np = appLayerPolicy(r.policy)
-            if (np != null) disabled[k] = r.copy(policy = np)
-        }
-        return config.copy(
-            domainPolicies = remap(config.domainPolicies),
-            ipPolicies = remap(config.ipPolicies),
-            disabledRules = disabled
-        )
     }
 
     /** App-layer refusal marks: targets that reject mainland IPs over
@@ -537,10 +495,6 @@ class ConfigRepository(private val context: Context) {
     }
 
     companion object {
-        // The Cloudflare Gateway bootstrap pin is DNS infrastructure, not a
-        // traffic rule: resolving the DoH endpoint itself depends on it.
-        private const val GATEWAY_BOOTSTRAP_DOMAIN = "xwfpeb16ii.cloudflare-gateway.com"
-
         // Shared across repository instances in this process. This does not make
         // preferences and configuration files a single crash-safe transaction.
         private val configLock = Any()
@@ -550,7 +504,6 @@ class ConfigRepository(private val context: Context) {
         private const val KEY_LAST_RUNNING_CONFIG = "last_running_config_name"
         private const val KEY_CRASH_COUNTER = "crash_restart_counter"
         private const val KEY_CRASH_WINDOW_START = "crash_restart_window_start"
-        private const val KEY_LEARN_REBUILD = "learn_rebuild_v1"
         private const val KEY_NAT64_RESTORE = "nat64_refusal_restore_v1"
 
         // Groups carrying the app-layer refusal nat64 mark in the seed
