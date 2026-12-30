@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -315,7 +316,10 @@ internal fun Nat64ProfileCard(
         ),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            modifier = Modifier.height(IntrinsicSize.Max),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             Box(
                 modifier = Modifier
                     .width(26.dp)
@@ -354,7 +358,7 @@ internal fun Nat64ProfileCard(
                     Text(
                         resultLabel,
                         style = MaterialTheme.typography.bodySmall,
-                        color = if (resultLabel.startsWith("连接失败")) scheme.error else scheme.onSurfaceVariant,
+                        color = if (resultLabel.contains("失败")) scheme.error else scheme.onSurfaceVariant,
                         maxLines = 2,
                         modifier = Modifier.padding(top = 4.dp)
                     )

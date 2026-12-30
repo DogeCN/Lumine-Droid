@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.fillMaxSize
@@ -305,7 +306,10 @@ internal fun DnsNodeCard(
         ),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            modifier = Modifier.height(IntrinsicSize.Max),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             Box(
                 modifier = Modifier
                     .width(26.dp)
@@ -361,7 +365,7 @@ internal fun DnsNodeCard(
                     Text(
                         result,
                         style = MaterialTheme.typography.bodySmall,
-                        color = if (result.startsWith("失败")) scheme.error else scheme.onSurfaceVariant,
+                        color = if (result.contains("失败")) scheme.error else scheme.onSurfaceVariant,
                         maxLines = 2,
                         modifier = Modifier.padding(top = 4.dp)
                     )

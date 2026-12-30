@@ -273,7 +273,7 @@ internal fun RuleCard(
             .fillMaxWidth()
             .then(
                 if (selected) {
-                    Modifier.border(2.dp, scheme.primary, MaterialTheme.shapes.extraLarge)
+                    Modifier.border(1.5.dp, scheme.primary, MaterialTheme.shapes.extraLarge)
                 } else {
                     Modifier
                 }
@@ -281,7 +281,7 @@ internal fun RuleCard(
             .combinedClickable(onClick = onClick, onLongClick = onLongClick),
         shape = MaterialTheme.shapes.extraLarge,
         colors = CardDefaults.cardColors(
-            containerColor = if (enabled) scheme.primaryContainer else scheme.surfaceContainerHigh
+            containerColor = scheme.surfaceContainerLow
         ),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
     ) {
@@ -289,7 +289,7 @@ internal fun RuleCard(
             Text(
                 text = ruleKey,
                 style = MaterialTheme.typography.bodyLarge,
-                color = if (enabled) scheme.onPrimaryContainer else scheme.onSurface,
+                color = if (enabled) scheme.onSurface else scheme.onSurfaceVariant.copy(alpha = 0.6f),
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
