@@ -8,8 +8,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import kotlin.math.PI
@@ -28,19 +27,33 @@ import kotlin.math.sin
  * at zero radius and clamps to half the smaller dimension.
  */
 // Extends CornerBasedShape because Material3's Shapes() only
-// accepts CornerBasedShape instances for its slots.
+// accepts CornerBasedShape instances for its slots. The base
+// class resolves the four CornerSize values to px and calls the
+// six-argument createOutline; copy() must return CornerBasedShape.
 class ContinuousRoundedCornerShape(
     private val cornerSize: CornerSize
 ) : CornerBasedShape(cornerSize, cornerSize, cornerSize, cornerSize) {
-    constructor(radius: androidx.compose.ui.unit.Dp) : this(CornerSize(radius))
+    constructor(radius: Dp) : this(CornerSize(radius))
 
     override fun createOutline(
         size: Size,
-        layoutDirection: LayoutDirection,
-        density: Density
+        topStart: Float,
+        topEnd: Float,
+        bottomEnd: Float,
+        bottomStart: Float,
+        layoutDirection: LayoutDirection
     ): Outline {
-        val r = cornerSize.toPx(size, density)
-        return Outline.Generic(continuousRoundedRectPath(size, r))
+        // Mirror start/end for RTL, like RoundedCornerShape does.
+        val rtl = layoutDirection == LayoutDirection.Rtl
+        return Outline.Generic(
+            continuousRoundedRectPath(
+                size = size,
+                topStart = if (rtl) topEnd else topStart,
+                topEnd = if (rtl) topStart else topEnd,
+                bottomEnd = if (rtl) bottomStart else bottomEnd,
+                bottomStart = if (rtl) bottomEnd else bottomStart
+            )
+        )
     }
 
     override fun copy(
@@ -48,15 +61,33 @@ class ContinuousRoundedCornerShape(
         topEnd: CornerSize,
         bottomEnd: CornerSize,
         bottomStart: CornerSize
-    ): Shape = ContinuousRoundedCornerShape(topStart)
+    ): CornerBasedShape =
+        if (topStart == topEnd && topEnd == bottomEnd && bottomEnd == bottomStart) {
+            ContinuousRoundedCornerShape(topStart)
+        } else {
+            RoundedCornerShape(topStart, topEnd, bottomEnd, bottomStart)
+        }
 }
 
-private fun continuousRoundedRectPath(size: Size, cornerRadius: Float): Path {
+private fun continuousRoundedRectPath(
+    size: Size,
+    topStart: Float,
+    topEnd: Float,
+    bottomEnd: Float,
+    bottomStart: Float
+): Path {
     val w = size.width
     val h = size.height
-    val r = cornerRadius.coerceIn(0f, minOf(w, h) / 2f)
     val path = Path()
-    if (r <= 0f || w <= 0f || h <= 0f) {
+    if (w <= 0f || h <= 0f) {
+        return path
+    }
+    val maxR = minOf(w, h) / 2f
+    val rTopStart = topStart.coerceIn(0f, maxR)
+    val rTopEnd = topEnd.coerceIn(0f, maxR)
+    val rBottomEnd = bottomEnd.coerceIn(0f, maxR)
+    val rBottomStart = bottomStart.coerceIn(0f, maxR)
+    if (rTopStart <= 0f && rTopEnd <= 0f && rBottomEnd <= 0f && rBottomStart <= 0f) {
         path.addRect(Rect(0f, 0f, w, h))
         return path
     }
@@ -64,7 +95,7 @@ private fun continuousRoundedRectPath(size: Size, cornerRadius: Float): Path {
     // parametrized by angle with the 2/n = 0.5 power map.
     val power = 0.5
     val segments = 12
-    fun arcPoint(cx: Float, cy: Float, theta: Double): Pair<Float, Float> {
+    fun arcPoint(cx: Float, cy: Float, r: Float, theta: Double): Pair<Float, Float> {
         val c = cos(theta)
         val sn = sin(theta)
         val dx = r * sign(c) * abs(c).pow(power)
@@ -72,17 +103,21 @@ private fun continuousRoundedRectPath(size: Size, cornerRadius: Float): Path {
         return Pair(cx + dx.toFloat(), cy + dy.toFloat())
     }
     // Corners clockwise from top-right; each arc sweeps 90 degrees.
+    // A zero radius degenerates to the corner point itself.
     val corners = listOf(
-        Triple(w - r, r, -PI / 2),     // top-right: top edge -> right edge
-        Triple(w - r, h - r, 0.0),     // bottom-right: right edge -> bottom edge
-        Triple(r, h - r, PI / 2),      // bottom-left: bottom edge -> left edge
-        Triple(r, r, PI)               // top-left: left edge -> top edge
+        Triple(w - rTopEnd, rTopEnd, -PI / 2),      // top-right
+        Triple(w - rBottomEnd, h - rBottomEnd, 0.0), // bottom-right
+        Triple(rBottomStart, h - rBottomStart, PI / 2), // bottom-left
+        Triple(rTopStart, rTopStart, PI)             // top-left
     )
+    val radii = listOf(rTopEnd, rBottomEnd, rBottomStart, rTopStart)
     var first = true
-    for ((cx, cy, start) in corners) {
+    for ((index, corner) in corners.withIndex()) {
+        val (cx, cy, start) = corner
+        val r = radii[index]
         for (i in 0..segments) {
             val theta = start + (PI / 2) * (i.toDouble() / segments)
-            val (x, y) = arcPoint(cx, cy, theta)
+            val (x, y) = arcPoint(cx, cy, r, theta)
             if (first) {
                 path.moveTo(x, y)
                 first = false
