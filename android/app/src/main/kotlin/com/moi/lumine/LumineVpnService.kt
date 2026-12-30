@@ -3,6 +3,7 @@ package com.moi.lumine
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Intent
 import android.content.SharedPreferences
 import android.net.ConnectivityManager
@@ -12,6 +13,7 @@ import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.util.Log
 import com.moi.lumine.keepalive.KeepAlive
+import com.moi.lumine.network.NetworkMonitor
 import com.moi.lumine.repository.ConfigRepository
 import java.io.File
 import java.text.SimpleDateFormat
@@ -34,6 +36,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import mobile.AppRouteResolver // This will be available after gomobile bind
 import mobile.Mobile
+import org.json.JSONObject
 
 class LumineVpnService : VpnService() {
 
@@ -55,6 +58,7 @@ class LumineVpnService : VpnService() {
     private val transitionLock = Any()
     @Volatile private var logPumpJob: Job? = null
     @Volatile private var watchdogJob: Job? = null
+    @Volatile private var notificationJob: Job? = null
     @Volatile private var isStarting = false
     @Volatile private var isStopping = false
     @Volatile private var coreStarted = false
@@ -277,6 +281,7 @@ class LumineVpnService : VpnService() {
                             VpnRuntimeState.setStatus("running", "代理运行中")
                             updateNotification("代理运行中")
                             startLogPump()
+                            startNotificationStats()
                             startWatchdog()
                             if (consumePendingStopRequest()) {
                                 stopVpn()
@@ -406,6 +411,7 @@ class LumineVpnService : VpnService() {
         isServiceRunning = false
         stopWatchdog()
         stopLogPump()
+        stopNotificationStats()
         transitionExecutor.execute {
             performCoreShutdownIfNeeded()
         }
@@ -598,6 +604,7 @@ class LumineVpnService : VpnService() {
     }
 
     private suspend fun stopServiceShell() {
+        stopNotificationStats()
         VpnRuntimeState.setActive(false)
         withContext(Dispatchers.Main) {
             runCatching {
@@ -616,7 +623,7 @@ class LumineVpnService : VpnService() {
     }
 
     @Suppress("DEPRECATION")
-    private fun buildNotification(contentText: String): Notification {
+    private fun buildNotification(contentText: String, bigText: String? = null): Notification {
         createNotificationChannel()
 
         val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -625,17 +632,102 @@ class LumineVpnService : VpnService() {
             Notification.Builder(this)
         }
 
+        val openApp = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
         return builder
             .setContentTitle("Lumine")
             .setContentText(contentText)
-            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setSmallIcon(R.drawable.ic_notification_diamond)
+            .setContentIntent(openApp)
             .setOngoing(true)
+            .apply {
+                if (bigText != null) {
+                    setStyle(Notification.BigTextStyle().bigText(bigText))
+                }
+            }
             .build()
     }
 
-    private fun updateNotification(contentText: String) {
+    private fun updateNotification(contentText: String, bigText: String? = null) {
         val manager = getSystemService(NotificationManager::class.java)
-        manager.notify(NOTIFICATION_ID, buildNotification(contentText))
+        manager.notify(NOTIFICATION_ID, buildNotification(contentText, bigText))
+    }
+
+    // Mirrors the badge row on the home screen: down/up rates,
+    // TCP/UDP connection counts, IPv6 availability and WARP state.
+    // Rates derive from cumulative-counter deltas between polls,
+    // exactly like HomeScreen's SessionBadges. Collapsed text shows
+    // the four traffic badges; expanded text adds IPv6 and WARP.
+    private fun startNotificationStats() {
+        if (notificationJob?.isActive == true) {
+            return
+        }
+        notificationJob = serviceScope.launch {
+            var prevDown: Long? = null
+            var prevUp: Long? = null
+            var prevAtMs = 0L
+            var lastShown = ""
+            while (isActive) {
+                delay(NOTIFICATION_POLL_MS)
+                val snapshot = runCatching {
+                    val json = JSONObject(Mobile.getStats())
+                    val nowMs = System.currentTimeMillis()
+                    val curDown = json.optLong("down", 0L)
+                    val curUp = json.optLong("up", 0L)
+                    val dtMs = nowMs - prevAtMs
+                    val down = notificationRateText(prevDown, curDown, dtMs)
+                    val up = notificationRateText(prevUp, curUp, dtMs)
+                    prevDown = curDown
+                    prevUp = curUp
+                    prevAtMs = nowMs
+                    val tcp = json.optLong("tcp_active", json.optLong("tcp_conns", 0L))
+                    val udp = json.optLong("udp_active", json.optLong("udp_conns", 0L))
+                    val warp = runCatching { Mobile.warpRouteStatus() }.getOrDefault("off")
+                    val ipv6Text = when (NetworkMonitor.status.value.ipv6Available) {
+                        true -> "IPv6 可用"
+                        false -> "IPv6 不可用"
+                        else -> "IPv6 检测中"
+                    }
+                    val warpText = when (warp) {
+                        "on" -> "WARP 已连接"
+                        "starting" -> "WARP 连接中"
+                        "failed" -> "WARP 连接失败"
+                        else -> "WARP 未开启"
+                    }
+                    val collapsed = "↓ $down · ↑ $up · TCP $tcp · UDP $udp"
+                    val expanded = "下行 $down · 上行 $up\nTCP $tcp · UDP $udp · $ipv6Text · $warpText"
+                    collapsed to expanded
+                }.getOrNull() ?: continue
+                if (snapshot.second != lastShown) {
+                    lastShown = snapshot.second
+                    updateNotification(snapshot.first, snapshot.second)
+                }
+            }
+        }
+    }
+
+    private fun stopNotificationStats() {
+        notificationJob?.cancel()
+        notificationJob = null
+    }
+
+    private fun notificationRateText(prev: Long?, cur: Long, dtMs: Long): String {
+        if (prev == null || dtMs <= 0L || cur < prev) return "0 B/s"
+        return notificationFormatBytes((cur - prev) * 1000L / dtMs) + "/s"
+    }
+
+    private fun notificationFormatBytes(bytes: Long): String {
+        if (bytes < 0) return "-"
+        if (bytes < 1024L) return "$bytes B"
+        if (bytes < 1024L * 1024L) return String.format(Locale.US, "%.1f KB", bytes / 1024f)
+        return String.format(Locale.US, "%.2f MB", bytes / (1024f * 1024f))
     }
 
     private fun createNotificationChannel() {
@@ -658,6 +750,7 @@ class LumineVpnService : VpnService() {
         const val EXTRA_REQUEST_VPN_PERMISSION = "REQUEST_VPN_PERMISSION"
         private const val NOTIFICATION_CHANNEL_ID = "lumine_vpn"
         private const val NOTIFICATION_ID = 1001
+        private const val NOTIFICATION_POLL_MS = 2000L
         private const val WATCHDOG_INTERVAL_MS = 5_000L
         private const val WATCHDOG_START_GRACE_MS = 15_000L
 
