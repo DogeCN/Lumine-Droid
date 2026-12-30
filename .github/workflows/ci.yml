@@ -312,7 +312,9 @@ jobs:
             status=$?
             cat app/build/reports/device-log/gradle.txt
             adb logcat -d > app/build/reports/device-log/logcat.txt || true
-            adb pull /sdcard/Android/data/com.moi.lumine.custom/files/screenshots app/build/reports/device-log/screenshots || true
+            mkdir -p app/build/reports/device-log/screenshots
+            adb pull /sdcard/Android/data/com.moi.lumine.custom/files/screenshots/ app/build/reports/device-log/screenshots/ || true
+            ls -la app/build/reports/device-log/screenshots/ || true
             exit $status
       - name: Annotate instrumentation failures
         if: always()
@@ -370,13 +372,26 @@ jobs:
         run: |
           set -euo pipefail
           shots_dir="android/app/build/reports/device-log/screenshots"
-          if [[ ! -d "$shots_dir" ]] || ! compgen -G "$shots_dir/*.png" > /dev/null; then
-            echo "No screenshots to publish"
-            exit 0
-          fi
           work="$RUNNER_TEMP/shotpub"
           mkdir -p "$work"
-          cp "$shots_dir"/*.png "$work/"
+          {
+            echo "run $GITHUB_RUN_ID commit $GITHUB_SHA"
+            echo "--- device-log tree ---"
+            find android/app/build/reports/device-log -type f -exec ls -la {} + 2>/dev/null | head -100
+            echo "--- png search under android/app/build ---"
+            find android/app/build -name '*.png' 2>/dev/null | head -50
+          } > "$work/diagnostics.txt"
+          cat "$work/diagnostics.txt"
+          found=0
+          if [[ -d "$shots_dir" ]]; then
+            while IFS= read -r png; do
+              cp "$png" "$work/$(basename "$png")"
+              found=1
+            done < <(find "$shots_dir" -name '*.png' 2>/dev/null)
+          fi
+          if [[ "$found" == "0" ]]; then
+            echo "No screenshots found; publishing diagnostics only"
+          fi
           cd "$work"
           git init -q -b main
           git config user.name "github-actions[bot]"
@@ -386,8 +401,9 @@ jobs:
             echo "Run: $GITHUB_RUN_ID"
             echo "Commit: $GITHUB_SHA"
             echo "View: https://github.com/${GITHUB_REPOSITORY}/actions/runs/$GITHUB_RUN_ID"
+            echo "diagnostics.txt lists what the device-log contained."
           } > README.md
           git add .
           git commit -qm "screenshots run $GITHUB_RUN_ID"
           git push -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:refs/heads/screenshot-lab
-          echo "Published screenshots to screenshot-lab branch"
+          echo "Published to screenshot-lab branch"
