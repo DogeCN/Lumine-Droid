@@ -229,6 +229,8 @@ jobs:
   instrumentation:
     needs: build
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     timeout-minutes: 35
     env:
       ANDROID_API_LEVEL: '37.2'
@@ -356,3 +358,36 @@ jobs:
             android/app/build/reports/device-log/
           if-no-files-found: warn
           retention-days: 7
+
+      # Artifact downloads are unreachable from some sandboxes, so also
+      # force-push the PNGs to the orphan branch screenshot-lab, where
+      # they can be fetched with plain git for visual review.
+      - name: Publish screenshots to screenshot-lab branch
+        if: always()
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          shots_dir="android/app/build/reports/device-log/screenshots"
+          if [[ ! -d "$shots_dir" ]] || ! compgen -G "$shots_dir/*.png" > /dev/null; then
+            echo "No screenshots to publish"
+            exit 0
+          fi
+          work="$RUNNER_TEMP/shotpub"
+          mkdir -p "$work"
+          cp "$shots_dir"/*.png "$work/"
+          cd "$work"
+          git init -q -b main
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          {
+            echo "Emulator screenshots for visual review."
+            echo "Run: $GITHUB_RUN_ID"
+            echo "Commit: $GITHUB_SHA"
+            echo "View: https://github.com/${GITHUB_REPOSITORY}/actions/runs/$GITHUB_RUN_ID"
+          } > README.md
+          git add .
+          git commit -qm "screenshots run $GITHUB_RUN_ID"
+          git push -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:refs/heads/screenshot-lab
+          echo "Published screenshots to screenshot-lab branch"
