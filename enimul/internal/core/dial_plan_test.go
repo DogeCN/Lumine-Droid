@@ -122,6 +122,43 @@ func TestPlanRequestAppliesPlainFallbackForUnlistedDomain(t *testing.T) {
 	}
 }
 
+// RuleMatched is the learning gate: a user-rule hit must set it,
+// the GFW-list fallback synthesis must not (even though the
+// fallback also flips MatchedDomain), and plain fallback neither.
+func TestPlanRequestRuleMatched(t *testing.T) {
+	withDialPlanFixtures(t)
+	domainMatcher.Load().Add("rule.example", &Policy{Mode: ModeDirect, Host: unsetString, MapTo: unsetString, Port: unsetInt})
+	gfwDomainMatcher.Load().Add("*blocked.example", struct{}{})
+	stubDNSExchangeA(net.IPv4(203, 0, 113, 60))
+
+	plan, err := PlanRequest(RequestContext{Host: "rule.example", Port: 443}, testLogger)
+	if err != nil {
+		t.Fatalf("PlanRequest(rule.example) returned error: %v", err)
+	}
+	if !plan.RuleMatched {
+		t.Error("user domain rule hit must set RuleMatched")
+	}
+
+	plan, err = PlanRequest(RequestContext{Host: "blocked.example", Port: 443}, testLogger)
+	if err != nil {
+		t.Fatalf("PlanRequest(blocked.example) returned error: %v", err)
+	}
+	if !plan.MatchedDomain {
+		t.Error("GFW fallback should still count as MatchedDomain")
+	}
+	if plan.RuleMatched {
+		t.Error("GFW fallback synthesis must not set RuleMatched")
+	}
+
+	plan, err = PlanRequest(RequestContext{Host: "plain.example", Port: 443}, testLogger)
+	if err != nil {
+		t.Fatalf("PlanRequest(plain.example) returned error: %v", err)
+	}
+	if plan.RuleMatched {
+		t.Error("unmatched domain must not set RuleMatched")
+	}
+}
+
 func TestPlanRequestExplicitDomainRuleSkipsFallback(t *testing.T) {
 	withDialPlanFixtures(t)
 	domainMatcher.Load().Add("rule.example", &Policy{Mode: ModeDirect, Host: unsetString, MapTo: unsetString, Port: unsetInt})

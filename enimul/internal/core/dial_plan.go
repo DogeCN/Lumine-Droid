@@ -38,8 +38,14 @@ type DialPlan struct {
 	RecoveredDomain string
 	MatchedDomain   bool
 	MatchedIP       bool
-	TargetHost      string
-	TargetPort      int
+	// RuleMatched reports that a user rule (domain_policies or
+	// ip_policies) matched this flow. It differs from
+	// MatchedDomain, which the GFW-list fallback also sets: the
+	// fallback is engine synthesis, not a user decision, so
+	// learning still applies below it.
+	RuleMatched bool
+	TargetHost  string
+	TargetPort  int
 	// TargetCandidates lists full host:port dial targets in failover order
 	// (NAT64 pool); empty for non-NAT64 plans. NAT64Prefixes is the parallel
 	// list of pool prefixes for TargetCandidates, for failure reporting.
@@ -138,6 +144,7 @@ func PlanRequest(req RequestContext, logger log.Logger) (DialPlan, error) {
 	} else {
 		_, matchedDomain = findDomainPolicy(planningHost)
 	}
+	ruleMatched := matchedDomain || matchedIP
 
 	returnWhenDomainNotFound := req.DomainTargetMode == PreserveDomainTarget
 	dstHost, policy, failed, blocked, domainNotFound := genPolicy(logger, planningHost, isIP, returnWhenDomainNotFound)
@@ -152,6 +159,7 @@ func PlanRequest(req RequestContext, logger log.Logger) (DialPlan, error) {
 			RecoveredDomain: recoveredDomain,
 			MatchedDomain:   matchedDomain,
 			MatchedIP:       matchedIP,
+			RuleMatched:     ruleMatched,
 			Blocked:         true,
 		}, nil
 	}
@@ -178,6 +186,7 @@ func PlanRequest(req RequestContext, logger log.Logger) (DialPlan, error) {
 			matchedIP = true
 		}
 	}
+	ruleMatched = ruleMatched || matchedIP
 
 	targetPort := req.Port
 	if policy.Port > 0 {
@@ -208,6 +217,7 @@ func PlanRequest(req RequestContext, logger log.Logger) (DialPlan, error) {
 		RecoveredDomain:  recoveredDomain,
 		MatchedDomain:    matchedDomain,
 		MatchedIP:        matchedIP,
+		RuleMatched:      ruleMatched,
 		TargetHost:       dstHost,
 		TargetPort:       targetPort,
 		TargetCandidates: targetCandidates,

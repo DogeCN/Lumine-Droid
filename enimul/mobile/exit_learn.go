@@ -30,8 +30,9 @@ import (
 // (learnMaxSeq) and downgrade probes become due after a few flows
 // actually used the entry, so a day of learning survives a night in
 // a pocket untouched. Entries persist across restarts in the
-// working dir (exit_learn.json); learning never overrides explicit
-// policy (block / warp mode / direct marks win first).
+// working dir (exit_learn.json). Learning only fills in where no
+// user rule matched (plan.RuleMatched): a matched rule ends the
+// discussion, including its explicit NAT64 marks.
 type exitLevel int
 
 const (
