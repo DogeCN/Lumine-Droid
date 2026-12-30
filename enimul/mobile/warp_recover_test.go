@@ -5,16 +5,16 @@ import "testing"
 // A panic in a background WARP goroutine must be recovered and
 // logged, never propagate and kill the process. This was the
 // observed "tap Stop -> app vanishes to the launcher" failure:
-// stopWarpRoute spawned client.Stop() in an unguarded goroutine.
+// background cleanup goroutines must never be unguarded.
 func TestRecoverPanicLogSwallowsPanic(t *testing.T) {
 	func() {
 		defer recoverPanicLog("test background goroutine")
-		panic("simulated warp-sdk teardown panic")
+		panic("simulated masque teardown panic")
 	}()
 }
 
-func TestStopWarpClientQuietlyNilSafe(t *testing.T) {
-	stopWarpClientQuietly(nil) // must not panic
+func TestStopMasqueServerQuietlyNilSafe(t *testing.T) {
+	stopMasqueServerQuietly(nil) // must not panic
 }
 
 // The status badge must not flip to failed on a handful of probe
