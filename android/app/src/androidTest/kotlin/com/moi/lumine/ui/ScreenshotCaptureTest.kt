@@ -37,6 +37,9 @@ import org.junit.runner.RunWith
  * android-instrumentation-results artifact for human/agent review.
  * These are not golden-image assertions — capture failures are the
  * only way this test goes red.
+ *
+ * One scene per @Test: the compose rule allows a single setContent
+ * per activity instance, so captures cannot share one test method.
  */
 @RunWith(AndroidJUnit4::class)
 class ScreenshotCaptureTest {
@@ -76,7 +79,7 @@ class ScreenshotCaptureTest {
     }
 
     @Test
-    fun captureComponents() {
+    fun captureRuleCardEnabled() {
         capture("rule_card_enabled") {
             RuleCard(
                 ruleKey = "*.example.com",
@@ -86,6 +89,10 @@ class ScreenshotCaptureTest {
                 onLongClick = {}
             )
         }
+    }
+
+    @Test
+    fun captureRuleCardDisabledSelected() {
         capture("rule_card_disabled_selected") {
             RuleCard(
                 ruleKey = "very.long.domain.name.that.keeps.going.example.com",
@@ -95,6 +102,10 @@ class ScreenshotCaptureTest {
                 onLongClick = {}
             )
         }
+    }
+
+    @Test
+    fun captureDnsCardOk() {
         capture("dns_card_ok") {
             DnsNodeCard(
                 upstream = DnsUpstream("https", "https://dns.example.com/dns-query"),
@@ -105,6 +116,10 @@ class ScreenshotCaptureTest {
                 onDelete = {}
             )
         }
+    }
+
+    @Test
+    fun captureDnsCardFail() {
         capture("dns_card_fail") {
             DnsNodeCard(
                 upstream = DnsUpstream("udp", "203.0.113.1:53"),
@@ -115,6 +130,10 @@ class ScreenshotCaptureTest {
                 onDelete = {}
             )
         }
+    }
+
+    @Test
+    fun captureNat64Card() {
         capture("nat64_card") {
             Nat64ProfileCard(
                 profile = Nat64Profile("1", "主网关", "64:ff9b:1::/48"),
@@ -125,6 +144,10 @@ class ScreenshotCaptureTest {
                 onDelete = {}
             )
         }
+    }
+
+    @Test
+    fun captureEditorSample() {
         capture("editor_sample") {
             SettingsCard {
                 Column(modifier = Modifier.padding(16.dp)) {
@@ -146,6 +169,10 @@ class ScreenshotCaptureTest {
                 }
             }
         }
+    }
+
+    @Test
+    fun captureDnsCardFullWidth() {
         capture("dns_card_full_width") {
             Column(modifier = Modifier.fillMaxWidth()) {
                 DnsNodeCard(
