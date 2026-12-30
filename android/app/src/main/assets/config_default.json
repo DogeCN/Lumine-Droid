@@ -93,7 +93,7 @@
       "dns_mode": "prefer_ipv4"
     },
     "*.ai.dev;*.android.com;*.blogblog.com;*.blogger.com;*.blogspot.com;*.chrome.com;*.chromium.org;*.ggpht.com;*.gmail.com;*.golang.org;*.goo.gl;*.google;*.google.com;*.google.com.hk;*.google.dev;*.googleapis.com;*.googlesource.com;*.googleusercontent.com;*.gstatic.com;*.gvt1.com;*.translate.goog;*.withgoogle.com;*.youtu.be;*.youtube-nocookie.com;*.youtube.com;*.ytimg.com;ai.dev;android.com": {
-      "host": "8.137.102.117",
+      "host": "8.137.102.117,47.102.115.14",
       "http_status": 302,
       "tls13_only": true
     },
@@ -147,7 +147,7 @@
       "mode": "tls-rf"
     },
     "*.clients6.google.com;clients6.google.com": {
-      "host": "47.102.115.14",
+      "host": "47.102.115.14,8.137.102.117",
       "mode": "tls-rf"
     },
     "*.cms-assets.xboxservices.com;cms-assets.xboxservices.com": {
@@ -354,7 +354,7 @@
       "mode": "tls-rf"
     },
     "blogblog.com;blogger.com;blogspot.com;chrome.com;chromium.org;gmail.com;golang.org;goo.gl;google.com;google.com.hk;google.dev;googleapis.com;googlesource.com;googleusercontent.com;gstatic.com;gvt1.com;translate.goog;withgoogle.com;youtu.be;youtube-nocookie.com;youtube.com": {
-      "host": "8.137.102.117",
+      "host": "8.137.102.117,47.102.115.14",
       "http_status": 302,
       "tls13_only": true
     },

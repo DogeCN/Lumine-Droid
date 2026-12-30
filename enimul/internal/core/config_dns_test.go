@@ -73,7 +73,7 @@ func TestDefaultDNSUpstreamsAndMicroGDomainPolicy(t *testing.T) {
 	if !ok {
 		t.Fatal("www.google.com has no domain policy")
 	}
-	if googlePolicy.Host != "8.137.102.117" {
+	if googlePolicy.Host != "8.137.102.117,47.102.115.14" {
 		t.Errorf("www.google.com pinned host = %q, want the relay host", googlePolicy.Host)
 	}
 	if !googlePolicy.TLS13Only.IsTrue() {

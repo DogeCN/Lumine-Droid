@@ -2,6 +2,7 @@ package core
 
 import (
 	"net"
+	"strings"
 
 	E "github.com/lzpls/enimul/internal/errors"
 	F "github.com/lzpls/enimul/internal/fmt"
@@ -207,6 +208,24 @@ func PlanRequest(req RequestContext, logger log.Logger) (DialPlan, error) {
 		nat64Prefixes = prefixes
 		for _, m := range mapped {
 			targetCandidates = append(targetCandidates, net.JoinHostPort(m, F.Int(targetPort)))
+		}
+	} else if !isIP {
+		// Pinned-host failover list ("ip1,ip2,..." in the rule's host
+		// field): genPolicy already selected the first entry as the
+		// plan target; expose the whole list as dial candidates in
+		// order so a dead relay falls through to the next entry,
+		// mirroring NAT64 pool failover. The first-entry equality
+		// guard ensures the pin really came from this rule as-is
+		// (not hosts-file fallback, resolve/pool forms, or an
+		// ip_policies remap, which rewrite dstHost).
+		pinHost := policy.Host
+		if strings.HasPrefix(pinHost, noRedirectPrefix) {
+			pinHost = pinHost[1:]
+		}
+		if entries := splitHostList(pinHost); len(entries) > 1 && entries[0] == dstHost {
+			for _, entry := range entries {
+				targetCandidates = append(targetCandidates, net.JoinHostPort(entry, F.Int(targetPort)))
+			}
 		}
 	}
 

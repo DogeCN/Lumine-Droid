@@ -216,11 +216,11 @@ type Policy struct {
 	NAT64             TriBool
 	// Enabled is the rule's own on/off state: BoolFalse keeps the
 	// rule in the config file for editing but out of every matcher.
-	Enabled TriBool
-	Port              int
-	HttpStatus        int
-	TLS13Only         TriBool
-	Mode              Mode
+	Enabled    TriBool
+	Port       int
+	HttpStatus int
+	TLS13Only  TriBool
+	Mode       Mode
 
 	NumRecords   int
 	NumSegments  int
@@ -720,7 +720,7 @@ func genDoHDialFuncFor(dohURL string) (func(ctx context.Context, network, addres
 			}
 		case strings.HasPrefix(selectedHost, resolvePrefix):
 		default:
-			host = selectedHost
+			host = firstHostEntry(selectedHost)
 		}
 	}
 	if net.ParseIP(host) == nil {
@@ -747,6 +747,33 @@ func genDoHDialFuncFor(dohURL string) (func(ctx context.Context, network, addres
 		}
 		return nil, err
 	}, nil
+}
+
+// splitHostList splits a comma-separated host pin list ("ip1,ip2,..."):
+// entries are trimmed and empties dropped. A value without commas
+// returns a single-entry list, preserving prior behavior exactly.
+func splitHostList(s string) []string {
+	if !strings.Contains(s, ",") {
+		return []string{s}
+	}
+	parts := strings.Split(s, ",")
+	out := make([]string, 0, len(parts))
+	for _, part := range parts {
+		if part = strings.TrimSpace(part); part != "" {
+			out = append(out, part)
+		}
+	}
+	return out
+}
+
+// firstHostEntry returns the first entry of a host pin list, i.e.
+// the primary target legacy single-value consumers dial.
+func firstHostEntry(s string) string {
+	list := splitHostList(s)
+	if len(list) == 0 {
+		return s
+	}
+	return list[0]
 }
 
 func genPolicy(logger log.Logger, originHost string, isIP, returnWhenDomainNotFound bool) (dstHost string, p *Policy, failed, blocked, domainNotFound bool) {
@@ -849,7 +876,7 @@ func genPolicy(logger log.Logger, originHost string, isIP, returnWhenDomainNotFo
 				}
 				logger.Info(logPrefix, selectedHost, " -> ", dstHost)
 			default:
-				dstHost = selectedHost
+				dstHost = firstHostEntry(selectedHost)
 				logger.Info(logPrefix, dstHost)
 			}
 		}

@@ -198,6 +198,8 @@ func (p *LumineProxy) DialContext(ctx context.Context, m *metadata.Metadata) (re
 			if i < len(plan.NAT64Prefixes) {
 				lumine.ReportNAT64DialResult(plan.NAT64Prefixes[i], false)
 				logger.Info("NAT64 node failed, trying next: ", plan.NAT64Prefixes[i], ": ", err)
+			} else if len(targets) > 1 && i+1 < len(targets) {
+				logger.Info("pinned host failed, trying next: ", cand, ": ", err)
 			}
 		}
 		return nil, target, lastErr
