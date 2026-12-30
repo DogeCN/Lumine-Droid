@@ -286,7 +286,7 @@ fun DnsScreen(navController: NavController, viewModel: ConfigViewModel) {
 }
 
 @Composable
-private fun DnsNodeCard(
+internal fun DnsNodeCard(
     upstream: DnsUpstream,
     typeLabel: String,
     result: String?,

@@ -260,7 +260,7 @@ private fun CreateRuleDialog(
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun RuleCard(
+internal fun RuleCard(
     ruleKey: String,
     enabled: Boolean,
     selected: Boolean,

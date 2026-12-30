@@ -458,7 +458,7 @@ fun RuleEditorScreen(navController: NavController, viewModel: ConfigViewModel, t
 }
 
 @Composable
-private fun SectionCaption(text: String) {
+internal fun SectionCaption(text: String) {
     Text(
         text = text,
         style = MaterialTheme.typography.labelMedium,
@@ -468,7 +468,7 @@ private fun SectionCaption(text: String) {
 }
 
 @Composable
-private fun ValueRow(label: String, value: String?, onClick: () -> Unit) {
+internal fun ValueRow(label: String, value: String?, onClick: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -531,7 +531,7 @@ private fun TextEditDialog(
 }
 
 @Composable
-private fun SettingsCard(content: @Composable () -> Unit) {
+internal fun SettingsCard(content: @Composable () -> Unit) {
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.extraLarge,
@@ -546,7 +546,7 @@ private fun SettingsCard(content: @Composable () -> Unit) {
 }
 
 @Composable
-private fun SwitchRow(
+internal fun SwitchRow(
     title: String,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit
@@ -569,7 +569,7 @@ private fun SwitchRow(
 
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
-private fun OptionChips(
+internal fun OptionChips(
     options: List<Pair<String, String>>,
     selected: String,
     onSelect: (String) -> Unit,

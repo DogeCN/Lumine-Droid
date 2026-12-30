@@ -73,7 +73,7 @@ import org.json.JSONObject
 private const val PREFS_NAME = "lumine_profiles"
 private const val KEY_NAT64 = "nat64_profiles"
 
-private data class Nat64Profile(val id: String, val name: String, val prefix: String)
+internal data class Nat64Profile(val id: String, val name: String, val prefix: String)
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
@@ -296,7 +296,7 @@ fun ProxiesScreen(navController: NavController, viewModel: ConfigViewModel) {
 }
 
 @Composable
-private fun Nat64ProfileCard(
+internal fun Nat64ProfileCard(
     profile: Nat64Profile,
     resultLabel: String?,
     testing: Boolean,
