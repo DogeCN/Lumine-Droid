@@ -280,11 +280,25 @@ func (p *LumineProxy) DialContext(ctx context.Context, m *metadata.Metadata) (re
 		wt := warpTargetOf()
 		logger.Info("Affinity route: WARP (learned) ->", wt)
 		wconn, werr := dialWarpTCP(ctx, wt)
-		if werr != nil {
-			logger.Error("Connection failed:", werr)
+		if werr == nil {
+			return finish(wconn, levelWarp, true, wt)
+		}
+		// Learned affinity is a preference, not a commitment: a
+		// down/paused WARP route must not stall this flow until
+		// the dial timeout while the plan's own targets would
+		// work. Fall through to them (a win there also records
+		// the downgrade immediately).
+		logger.Error("Learned WARP failed:", werr, " (falling back to plan targets for ", domainKey, ")")
+		conn, addr, derr := dialPlanTargets(ctx)
+		if derr != nil {
+			logger.Error("Connection failed:", derr)
 			return nil, werr
 		}
-		return finish(wconn, levelWarp, true, wt)
+		used := levelDirect
+		if len(plan.NAT64Prefixes) > 0 {
+			used = levelNAT64
+		}
+		return finish(conn, used, false, addr)
 	case levelNAT64:
 		conn, addr, serr := dialSynth(ctx)
 		if serr == nil {

@@ -8,10 +8,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -22,6 +20,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DragHandle
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material3.AlertDialog
@@ -324,14 +323,11 @@ private fun Nat64ProfileCard(
                     .then(dragHandleModifier),
                 contentAlignment = Alignment.Center
             ) {
-                Box(
-                    Modifier
-                        .width(4.dp)
-                        .height(36.dp)
-                        .background(
-                            scheme.onSurfaceVariant.copy(alpha = 0.6f),
-                            CircleShape
-                        )
+                Icon(
+                    imageVector = Icons.Default.DragHandle,
+                    contentDescription = "拖动排序",
+                    tint = scheme.onSurfaceVariant.copy(alpha = 0.65f),
+                    modifier = Modifier.size(20.dp)
                 )
             }
             Column(

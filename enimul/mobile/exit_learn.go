@@ -65,7 +65,25 @@ var learnState = struct {
 	loaded  bool
 	seq     int64
 	entries map[string]learnEntry
+	// graceUntilUnix is set by learnEngineStarted at every engine
+	// start: fails recorded in the first seconds are mostly local
+	// startup congestion (DNS bootstrap, WARP not yet ready), and
+	// learning from them pins healthy destinations to the wrong
+	// egress within seconds of boot.
+	graceUntilUnix int64
 }{entries: make(map[string]learnEntry)}
+
+// learnEngineStarted opens the post-start grace window during
+// which failure evidence is not recorded. Wins still record.
+func learnEngineStarted() {
+	learnState.Lock()
+	defer learnState.Unlock()
+	learnState.graceUntilUnix = time.Now().Add(15 * time.Second).Unix()
+}
+
+func learnInGraceLocked() bool {
+	return learnState.graceUntilUnix > 0 && time.Now().Unix() < learnState.graceUntilUnix
+}
 
 // learnKeysOf derives the evidence keys for a plan. The IP key is
 // only meaningful for a real (non-fake, non-synthesized) target.
@@ -201,6 +219,9 @@ func recordStrongFail(domainKey, ipKey string) {
 	learnState.Lock()
 	defer learnState.Unlock()
 	learnLoadLocked()
+	if learnInGraceLocked() {
+		return
+	}
 	for _, key := range []string{domainKey, ipKey} {
 		if key == "" {
 			continue
@@ -225,6 +246,9 @@ func recordWeakFail(domainKey string) {
 	learnState.Lock()
 	defer learnState.Unlock()
 	learnLoadLocked()
+	if learnInGraceLocked() {
+		return
+	}
 	e := learnTouchEntryLocked(domainKey)
 	e.FailStreak++
 	if e.FailStreak >= 2 {
@@ -301,6 +325,9 @@ func recordModeFail(domainKey string) {
 	learnState.Lock()
 	defer learnState.Unlock()
 	learnLoadLocked()
+	if learnInGraceLocked() {
+		return
+	}
 	e := learnTouchEntryLocked(domainKey)
 	e.ModeFail++
 	if e.ModeFail >= 2 && !e.ModeShift {

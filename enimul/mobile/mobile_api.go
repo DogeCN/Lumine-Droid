@@ -184,6 +184,7 @@ func StartLumine(fd int, configName string) (ret string) {
 		return fmt.Sprintf("engine start error: %v", err)
 	}
 	isRunning = true
+	learnEngineStarted()
 	startWarpRoute(getWorkingDir())
 
 	return ""

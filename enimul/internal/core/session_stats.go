@@ -20,8 +20,10 @@ type sessionStatsState struct {
 	tcpConns atomic.Uint64
 	udpConns atomic.Uint64
 	// Live gauges: incremented when a session conn is wrapped,
-	// decremented once when it is closed. ResetStats zeroes them
-	// because a core restart drops every live conn with it.
+	// decremented once when it is closed, floored at zero —
+	// ResetStats zeroes them at core (re)start while the previous
+	// engine's conns may still close asynchronously afterwards,
+	// which used to drive the gauge negative.
 	tcpActive atomic.Int64
 	udpActive atomic.Int64
 	started   atomic.Int64
@@ -95,8 +97,8 @@ func SnapshotStats() StatsSnapshot {
 		Blocked:               sessionStats.blocked.Load(),
 		TCPConns:              sessionStats.tcpConns.Load(),
 		UDPConns:              sessionStats.udpConns.Load(),
-		TCPActive:             sessionStats.tcpActive.Load(),
-		UDPActive:             sessionStats.udpActive.Load(),
+		TCPActive:             clampNonNegative(sessionStats.tcpActive.Load()),
+		UDPActive:             clampNonNegative(sessionStats.udpActive.Load()),
 		UptimeMs:              uptime,
 		DNSCacheHits:          dnsCache.Hits,
 		DNSCacheStale:         dnsCache.StaleHits,
@@ -133,9 +135,28 @@ type sessionConn struct {
 
 // Close decrements the live-TCP gauge exactly once; tun2socks may
 // close through several paths.
+func decActiveGauge(g *atomic.Int64) {
+	for {
+		v := g.Load()
+		if v <= 0 {
+			return
+		}
+		if g.CompareAndSwap(v, v-1) {
+			return
+		}
+	}
+}
+
+func clampNonNegative(v int64) int64 {
+	if v < 0 {
+		return 0
+	}
+	return v
+}
+
 func (c *sessionConn) Close() error {
 	err := c.Conn.Close()
-	c.closeOnce.Do(func() { sessionStats.tcpActive.Add(-1) })
+	c.closeOnce.Do(func() { decActiveGauge(&sessionStats.tcpActive) })
 	return err
 }
 
@@ -209,7 +230,7 @@ type sessionPacketConn struct {
 // Close decrements the live-UDP gauge exactly once.
 func (c *sessionPacketConn) Close() error {
 	err := c.PacketConn.Close()
-	c.closeOnce.Do(func() { sessionStats.udpActive.Add(-1) })
+	c.closeOnce.Do(func() { decActiveGauge(&sessionStats.udpActive) })
 	return err
 }
 

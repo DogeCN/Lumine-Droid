@@ -192,6 +192,7 @@ func startWarpRoute(dataDir string) {
 		defer recoverPanicLog("warp route probe loop")
 		ticker := time.NewTicker(1500 * time.Millisecond)
 		defer ticker.Stop()
+		var lastProbeOK time.Time
 		for {
 			select {
 			case <-ctx.Done():
@@ -205,6 +206,7 @@ func startWarpRoute(dataDir string) {
 				ip, probeErr := current.EgressIP(probeCtx)
 				probeCancel()
 				if probeErr == nil {
+					lastProbeOK = time.Now()
 					state.everReady.Store(true)
 					warpRouteFailed.Store(false)
 					state.probeFailures.Store(0)
@@ -228,7 +230,11 @@ func startWarpRoute(dataDir string) {
 				// route — every new WARP-routed dial hard-fails while
 				// ready=false. Only repeated failures pause it.
 				failures := state.probeFailures.Add(1)
-				if failures == 1 || failures%10 == 0 {
+				// A flap (success resets the counter) would log
+				// "#1" on every single dropped probe; only log
+				// the first failure when the route has not had a
+				// successful probe recently.
+				if failures%10 == 0 || (failures == 1 && (lastProbeOK.IsZero() || time.Since(lastProbeOK) > 30*time.Second)) {
 					mainLogger.Error("WARP egress probe failed #", failures, ": ", probeErr)
 				}
 				if failures >= 3 && state.ready.Swap(false) {
