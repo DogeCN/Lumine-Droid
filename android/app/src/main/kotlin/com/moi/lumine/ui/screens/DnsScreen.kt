@@ -302,7 +302,7 @@ internal fun DnsNodeCard(
             .clickable { onClick() },
         shape = MaterialTheme.shapes.extraLarge,
         colors = CardDefaults.cardColors(
-            containerColor = scheme.surfaceContainerLow
+            containerColor = scheme.surfaceContainer
         ),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
     ) {

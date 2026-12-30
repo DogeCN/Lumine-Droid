@@ -20,6 +20,7 @@ import com.moi.lumine.ui.screens.Nat64Profile
 import com.moi.lumine.ui.screens.Nat64ProfileCard
 import com.moi.lumine.ui.screens.OptionChips
 import com.moi.lumine.ui.screens.RuleCard
+import com.moi.lumine.ui.screens.StatusCard
 import com.moi.lumine.ui.screens.SectionCaption
 import com.moi.lumine.ui.screens.SettingsCard
 import com.moi.lumine.ui.screens.SwitchRow
@@ -46,10 +47,10 @@ class ScreenshotCaptureTest {
     @get:Rule
     val composeRule = createAndroidComposeRule<ComponentActivity>()
 
-    private fun capture(name: String, content: @Composable () -> Unit) {
+    private fun capture(name: String, dark: Boolean = false, content: @Composable () -> Unit) {
         val activity = composeRule.activity
         composeRule.setContent {
-            LumineTheme(dynamicColor = false) {
+            LumineTheme(darkTheme = dark, dynamicColor = false) {
                 Surface(
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background
@@ -183,6 +184,44 @@ class ScreenshotCaptureTest {
                     ValueRow(label = "端口", value = null) {}
                 }
             }
+        }
+    }
+
+    @Test
+    fun captureStatusCardConnected() {
+        capture("status_card_connected") {
+            StatusCard(
+                isConnected = true,
+                statusMessage = "代理运行中",
+                isBusy = false,
+                onClick = {}
+            )
+        }
+    }
+
+    @Test
+    fun captureStatusCardIdle() {
+        capture("status_card_idle") {
+            StatusCard(
+                isConnected = false,
+                statusMessage = "点此启动服务",
+                isBusy = false,
+                onClick = {}
+            )
+        }
+    }
+
+    @Test
+    fun captureDnsCardDark() {
+        capture("dns_card_dark", dark = true) {
+            DnsNodeCard(
+                upstream = DnsUpstream("https", "https://dns.example.com/dns-query"),
+                typeLabel = "Cloudflare DoH",
+                result = "12 ms",
+                dragHandleModifier = Modifier,
+                onClick = {},
+                onDelete = {}
+            )
         }
     }
 
