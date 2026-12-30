@@ -313,8 +313,12 @@ jobs:
             cat app/build/reports/device-log/gradle.txt
             adb logcat -d > app/build/reports/device-log/logcat.txt || true
             mkdir -p app/build/reports/device-log/screenshots
+            adb shell "ls -la /sdcard/Android/data/com.moi.lumine.custom/files/ 2>&1; echo ---; ls -la /sdcard/Android/data/com.moi.lumine.custom/files/screenshots/ 2>&1; echo ---; ls -la /sdcard/Android/data/ 2>&1 | head -20" > app/build/reports/device-log/device-listing.txt || true
             adb pull /sdcard/Android/data/com.moi.lumine.custom/files/screenshots/ app/build/reports/device-log/screenshots/ || true
-            ls -la app/build/reports/device-log/screenshots/ || true
+            ls -la app/build/reports/device-log/screenshots/ >> app/build/reports/device-log/device-listing.txt || true
+            adb shell "run-as com.moi.lumine.custom tar -cf /data/local/tmp/shots.tar files/screenshots 2>&1" >> app/build/reports/device-log/device-listing.txt || true
+            adb pull /data/local/tmp/shots.tar app/build/reports/device-log/shots.tar || true
+            ls -la app/build/reports/device-log/ >> app/build/reports/device-log/device-listing.txt || true
             exit $status
       - name: Annotate instrumentation failures
         if: always()
@@ -383,11 +387,22 @@ jobs:
           } > "$work/diagnostics.txt"
           cat "$work/diagnostics.txt"
           found=0
-          if [[ -d "$shots_dir" ]]; then
+          gather() {
             while IFS= read -r png; do
               cp "$png" "$work/$(basename "$png")"
               found=1
-            done < <(find "$shots_dir" -name '*.png' 2>/dev/null)
+            done < <(find "$1" -name '*.png' 2>/dev/null)
+          }
+          if [[ -d "$shots_dir" ]]; then
+            gather "$shots_dir"
+          fi
+          if [[ -f android/app/build/reports/device-log/shots.tar ]]; then
+            mkdir -p "$work/extracted"
+            tar -xf android/app/build/reports/device-log/shots.tar -C "$work/extracted" 2>/dev/null || true
+            gather "$work/extracted"
+          fi
+          if [[ -f android/app/build/reports/device-log/device-listing.txt ]]; then
+            cp android/app/build/reports/device-log/device-listing.txt "$work/"
           fi
           if [[ "$found" == "0" ]]; then
             echo "No screenshots found; publishing diagnostics only"

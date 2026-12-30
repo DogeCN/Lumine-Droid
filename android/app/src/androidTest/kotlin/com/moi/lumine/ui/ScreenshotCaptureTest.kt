@@ -68,11 +68,26 @@ class ScreenshotCaptureTest {
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         try {
             decor.draw(Canvas(bitmap))
-            val dir = File(activity.getExternalFilesDir(null), "screenshots")
-            dir.mkdirs()
-            File(dir, "$name.png").outputStream().use { out ->
-                check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) { "PNG compress failed" }
+            // Internal files dir is the reliable channel (pullable via
+            // run-as on debuggable builds regardless of sdcard path
+            // quirks); mirror to external files dir best-effort.
+            val dirs = listOfNotNull(
+                activity.filesDir?.let { File(it, "screenshots") },
+                activity.getExternalFilesDir(null)?.let { File(it, "screenshots") }
+            )
+            var wrote = false
+            for (dir in dirs) {
+                runCatching {
+                    dir.mkdirs()
+                    File(dir, "$name.png").outputStream().use { out ->
+                        check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) {
+                            "PNG compress failed"
+                        }
+                    }
+                    wrote = true
+                }
             }
+            check(wrote) { "no writable screenshots dir" }
         } finally {
             bitmap.recycle()
         }
