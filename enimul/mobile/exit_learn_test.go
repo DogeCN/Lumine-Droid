@@ -21,14 +21,34 @@ func TestLearnStrongFailEscalatesAndWinsDecay(t *testing.T) {
 	if lvl, _ := learnedLevel("example.com", "93.184.216.34"); lvl != levelNAT64 {
 		t.Fatalf("after strong fail level=%d want %d", lvl, levelNAT64)
 	}
+	// Back-to-back strong fails are one outage (cooldown): no
+	// second escalation until the window passes.
+	recordStrongFail("example.com", "93.184.216.34")
+	if lvl, _ := learnedLevel("example.com", "93.184.216.34"); lvl != levelNAT64 {
+		t.Fatalf("after cooled-down second strong fail level=%d want %d", lvl, levelNAT64)
+	}
+	learnState.Lock()
+	for _, k := range []string{"example.com", "93.184.216.34"} {
+		e := learnState.entries[k]
+		e.LastStrongAt = time.Now().Add(-time.Minute).Unix()
+		learnState.entries[k] = e
+	}
+	learnState.Unlock()
 	recordStrongFail("example.com", "93.184.216.34")
 	if lvl, _ := learnedLevel("example.com", "93.184.216.34"); lvl != levelWarp {
-		t.Fatalf("after second strong fail level=%d want %d", lvl, levelWarp)
+		t.Fatalf("after post-cooldown strong fail level=%d want %d", lvl, levelWarp)
 	}
 	recordWin("example.com", "93.184.216.34", levelDirect)
 	if lvl, _ := learnedLevel("example.com", "93.184.216.34"); lvl != levelDirect {
 		t.Fatalf("after light win level=%d want %d", lvl, levelDirect)
 	}
+	learnState.Lock()
+	for _, k := range []string{"example.com", "93.184.216.34"} {
+		e := learnState.entries[k]
+		e.LastStrongAt = time.Now().Add(-time.Minute).Unix()
+		learnState.entries[k] = e
+	}
+	learnState.Unlock()
 	recordStrongFail("example.com", "93.184.216.34")
 	for i := 0; i < 3; i++ {
 		recordWin("example.com", "93.184.216.34", levelNAT64)

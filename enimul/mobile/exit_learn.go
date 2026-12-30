@@ -58,6 +58,11 @@ type learnEntry struct {
 	Uses       int       `json:"uses"`
 	Seq        int64     `json:"seq"`
 	UpdatedAt  int64     `json:"updated_at"` // unix seconds (legacy backstop)
+	// LastStrongAt gates recordStrongFail: parallel flows to the
+	// same target failing together are one outage, not independent
+	// evidence — without the cooldown two concurrent flows jump
+	// DIRECT->WARP in 200ms.
+	LastStrongAt int64 `json:"last_strong_at,omitempty"`
 }
 
 var learnState = struct {
@@ -222,11 +227,16 @@ func recordStrongFail(domainKey, ipKey string) {
 	if learnInGraceLocked() {
 		return
 	}
+	now := time.Now().Unix()
 	for _, key := range []string{domainKey, ipKey} {
 		if key == "" {
 			continue
 		}
 		e := learnTouchEntryLocked(key)
+		if e.LastStrongAt > 0 && now-e.LastStrongAt < 3 {
+			continue
+		}
+		e.LastStrongAt = now
 		if e.Level < levelWarp {
 			e.Level++
 		}

@@ -233,6 +233,18 @@ func (p *LumineProxy) DialContext(ctx context.Context, m *metadata.Metadata) (re
 		return c, wt, err
 	}
 
+	// stageCtx gives an escalation retry its own dial budget. The
+	// caller's ctx typically carries one deadline for the whole
+	// flow, which the first dial consumes entirely — retries then
+	// fail instantly on the expired ctx without ever dialing
+	// (observed: synth+warp retries failing in the same ms).
+	stageCtx := func() (context.Context, context.CancelFunc) {
+		return context.WithTimeout(
+			context.WithoutCancel(ctx),
+			lumine.DefaultDialTimeout(plan.Policy),
+		)
+	}
+
 	// Explicit warp mode wins over learning.
 	if plan.Policy.Mode == lumine.ModeWarp {
 		wt := warpTargetOf()
@@ -289,7 +301,9 @@ func (p *LumineProxy) DialContext(ctx context.Context, m *metadata.Metadata) (re
 		// work. Fall through to them (a win there also records
 		// the downgrade immediately).
 		logger.Error("Learned WARP failed:", werr, " (falling back to plan targets for ", domainKey, ")")
-		conn, addr, derr := dialPlanTargets(ctx)
+		fctx, fcancel := stageCtx()
+		conn, addr, derr := dialPlanTargets(fctx)
+		fcancel()
 		if derr != nil {
 			logger.Error("Connection failed:", derr)
 			return nil, werr
@@ -307,12 +321,14 @@ func (p *LumineProxy) DialContext(ctx context.Context, m *metadata.Metadata) (re
 		logger.Error("Learned NAT64 failed:", serr, " (escalating to WARP for ", domainKey, ")")
 		recordStrongFail(domainKey, ipKey)
 		wt := warpTargetOf()
-		if wconn, werr := dialWarpTCP(ctx, wt); werr == nil {
+		fctx, fcancel := stageCtx()
+		wconn, werr := dialWarpTCP(fctx, wt)
+		fcancel()
+		if werr == nil {
 			return finish(wconn, levelWarp, true, wt)
-		} else {
-			logger.Error("WARP fallback failed:", werr)
-			return nil, serr
 		}
+		logger.Error("WARP fallback failed:", werr)
+		return nil, serr
 	default:
 		conn, addr, derr := dialPlanTargets(ctx)
 		if derr == nil {
@@ -325,15 +341,20 @@ func (p *LumineProxy) DialContext(ctx context.Context, m *metadata.Metadata) (re
 		if isDialBlockError(derr) && !ruleMatched {
 			recordStrongFail(domainKey, ipKey)
 			logger.Error("Connection failed:", derr, " (dial-blocked for ", domainKey, "; escalating)")
-			if conn2, addr2, err2 := dialSynth(ctx); err2 == nil {
+			sctx, scancel := stageCtx()
+			conn2, addr2, err2 := dialSynth(sctx)
+			scancel()
+			if err2 == nil {
 				return finish(conn2, levelNAT64, false, addr2)
 			}
 			wt := warpTargetOf()
-			if wconn, werr := dialWarpTCP(ctx, wt); werr == nil {
+			fctx, fcancel := stageCtx()
+			wconn, werr := dialWarpTCP(fctx, wt)
+			fcancel()
+			if werr == nil {
 				return finish(wconn, levelWarp, true, wt)
-			} else {
-				logger.Error("WARP fallback failed:", werr)
 			}
+			logger.Error("WARP fallback failed:", werr)
 		}
 		logger.Error("Connection failed:", derr)
 		return nil, derr
