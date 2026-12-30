@@ -308,7 +308,7 @@ jobs:
           script: |
             mkdir -p app/build/reports/device-log
             chmod +x gradlew
-            ./gradlew -PABI_FILTER=x86_64 connectedDebugAndroidTest --stacktrace > app/build/reports/device-log/gradle.txt 2>&1
+            ./gradlew -PABI_FILTER=x86_64 -Pandroid.injected.androidTest.leaveApksInstalledAfterRun=true connectedDebugAndroidTest --stacktrace > app/build/reports/device-log/gradle.txt 2>&1
             status=$?
             cat app/build/reports/device-log/gradle.txt
             adb logcat -d > app/build/reports/device-log/logcat.txt || true
