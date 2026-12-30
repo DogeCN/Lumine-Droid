@@ -213,12 +213,24 @@ func startWarpRoute(dataDir string) {
 					}
 					continue
 				}
+				if strings.Contains(probeErr.Error(), "client not started") {
+					// Initial connect failed (e.g. no network at
+					// startup) and the runner exited; the route
+					// stays down until a manual retry. Expected
+					// state, not a failure — log once, don't count.
+					if state.probeFailures.Load() == 0 {
+						mainLogger.Error("WARP egress probe: client not started (WARP route down; tap the WARP badge to retry)")
+					}
+					continue
+				}
 				// Debounce: a single failed egress probe (the HTTPS echo
 				// check is fragile on lossy paths) must not pause the
 				// route — every new WARP-routed dial hard-fails while
 				// ready=false. Only repeated failures pause it.
 				failures := state.probeFailures.Add(1)
-				mainLogger.Error("WARP egress probe failed #", failures, ": ", probeErr)
+				if failures == 1 || failures%10 == 0 {
+					mainLogger.Error("WARP egress probe failed #", failures, ": ", probeErr)
+				}
 				if failures >= 3 && state.ready.Swap(false) {
 					mainLogger.Error("WARP egress probe failed repeatedly; WARP traffic is paused")
 				}

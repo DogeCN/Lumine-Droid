@@ -7,7 +7,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -50,7 +49,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
-import com.moi.lumine.model.Policy
 import com.moi.lumine.ui.ConfigViewModel
 import com.moi.lumine.ui.Screen
 
@@ -163,17 +161,10 @@ fun RuleListScreen(navController: NavController, viewModel: ConfigViewModel) {
                     verticalItemSpacing = 8.dp
                 ) {
                     items(currentRules, key = { "$tab:$it" }) { key ->
-                        val policy = if (tab == "domain") {
-                            config.domainPolicies[key] ?: Policy()
-                        } else {
-                            config.ipPolicies[key] ?: Policy()
-                        }
                         val composite = "$tab:$key"
                         val isSel = sel?.contains(composite) == true
                         RuleCard(
                             ruleKey = key,
-                            policy = policy,
-                            defaultPolicy = config.defaultPolicy,
                             enabled = key !in disabledRules,
                             selected = isSel,
                             onClick = {
@@ -263,37 +254,16 @@ private fun CreateRuleDialog(
     )
 }
 
-@Composable
-private fun PolicyBadge(label: String, accent: Boolean = false) {
-    val scheme = MaterialTheme.colorScheme
-    Surface(
-        shape = MaterialTheme.shapes.small,
-        color = if (accent) scheme.primaryContainer else scheme.tertiaryContainer
-    ) {
-        Text(
-            text = label,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-            style = MaterialTheme.typography.labelSmall,
-            color = if (accent) scheme.onPrimaryContainer else scheme.onTertiaryContainer,
-            maxLines = 1
-        )
-    }
-}
-
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun RuleCard(
     ruleKey: String,
-    policy: Policy,
-    defaultPolicy: Policy,
     enabled: Boolean,
     selected: Boolean,
     onClick: () -> Unit,
     onLongClick: () -> Unit
 ) {
     val scheme = MaterialTheme.colorScheme
-    val effectiveNat64 = policy.nat64 ?: defaultPolicy.nat64 ?: false
-    val effectiveMode = policy.mode ?: defaultPolicy.mode
     Card(
         modifier = Modifier
             .fillMaxWidth()
@@ -319,17 +289,6 @@ private fun RuleCard(
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
-            if (effectiveNat64 || effectiveMode == "tls-rf" || effectiveMode == "warp") {
-                Spacer(modifier = Modifier.height(8.dp))
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    if (effectiveNat64) PolicyBadge("NAT64")
-                    if (effectiveMode == "tls-rf") PolicyBadge("TLS-RF")
-                    if (effectiveMode == "warp") PolicyBadge("WARP", accent = true)
-                }
-            }
         }
     }
 }

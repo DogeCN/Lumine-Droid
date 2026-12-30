@@ -216,6 +216,7 @@ fun LogScreen(navController: NavController, viewModel: ConfigViewModel) {
                 onValueChange = { query = it },
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true,
+                shape = MaterialTheme.shapes.large,
                 placeholder = { Text("搜索") },
                 leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                 trailingIcon = {

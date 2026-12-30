@@ -15,20 +15,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 
-// MD3 list section header: labelLarge role, primary color (spec list-header style).
-@Composable
-fun SectionHeader(
-    text: String,
-    modifier: Modifier = Modifier
-) {
-    Text(
-        text = text,
-        style = MaterialTheme.typography.labelLarge,
-        color = MaterialTheme.colorScheme.primary,
-        modifier = modifier
-    )
-}
-
 // MD3 selectable radio option row. The whole row is the selection target;
 // the RadioButton is visual-only (onClick = null) to avoid duplicate handlers.
 @Composable

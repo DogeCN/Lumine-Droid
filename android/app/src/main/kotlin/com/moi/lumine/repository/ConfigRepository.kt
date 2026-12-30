@@ -23,6 +23,7 @@ import java.util.Locale
 import okio.buffer
 import okio.source
 import com.moi.lumine.model.DnsConfig
+import com.moi.lumine.model.DnsUpstream
 
 class ConfigRepository(private val context: Context) {
 
@@ -126,6 +127,60 @@ class ConfigRepository(private val context: Context) {
             else config.copy(domainPolicies = domains)
     }
 
+    /** Fold the legacy per-package lists into the unified app_routing
+        dict (warp wins over direct, mirroring the UI tri-state;
+        manual entries survive at default routing) and clear the
+        legacy fields so saves never write them back. Applied on
+        both load and save; idempotent once normalized. */
+    private fun unifyAppRouting(config: LumineConfig): LumineConfig {
+        if (config.appRoutingPackages == null && config.warpRoutingPackages == null &&
+            config.manualPackages == null
+        ) {
+            return config
+        }
+        val merged = LinkedHashMap<String, String>()
+        merged.putAll(config.appRouting)
+        config.appRoutingPackages?.forEach { pkg ->
+            if (pkg.isNotBlank() && merged[pkg] != "warp") merged[pkg] = "direct"
+        }
+        config.warpRoutingPackages?.forEach { pkg ->
+            if (pkg.isNotBlank()) merged[pkg] = "warp"
+        }
+        config.manualPackages?.forEach { pkg ->
+            if (pkg.isNotBlank() && pkg !in merged) merged[pkg] = "manual"
+        }
+        return config.copy(
+            appRouting = merged,
+            appRoutingPackages = null,
+            warpRoutingPackages = null,
+            manualPackages = null
+        )
+    }
+
+    /** Materialize legacy dns type/addr/resolvers into upstreams (when
+        no structured nodes exist yet) and clear the legacy fields.
+        Applied on both load and save; idempotent once normalized. */
+    private fun unifyDnsFields(dns: DnsConfig): DnsConfig {
+        val needsNodes = dns.upstreams.isNullOrEmpty() && !dns.addr.isNullOrBlank()
+        val withNodes = if (needsNodes) {
+            val legacyType = dns.type ?: "https"
+            dns.copy(
+                upstreams = listOf(DnsUpstream(legacyType, dns.addr!!)) +
+                    (dns.resolvers ?: emptyList()).map { DnsUpstream(legacyType, it) }
+            )
+        } else {
+            dns
+        }
+        return if (withNodes.type == null && withNodes.addr == null && withNodes.resolvers == null) {
+            withNodes
+        } else {
+            withNodes.copy(type = null, addr = null, resolvers = null)
+        }
+    }
+
+    private fun normalizeLegacy(config: LumineConfig): LumineConfig =
+        unifyAppRouting(config.copy(dns = unifyDnsFields(config.dns)))
+
     /** bootstrap_ip is removed: legacy values parse for tolerance but
         are stripped on save so files never carry them again. */
     private fun stripBootstrap(config: LumineConfig): LumineConfig {
@@ -179,7 +234,9 @@ class ConfigRepository(private val context: Context) {
                 val dnsAdapter = moshi.adapter(DnsConfig::class.java)
                 reader.beginObject()
                 while (reader.hasNext()) {
-                    if (reader.nextName() == "dns") return@withContext dnsAdapter.fromJson(reader)
+                    if (reader.nextName() == "dns") {
+                        return@withContext dnsAdapter.fromJson(reader)?.let { unifyDnsFields(it) }
+                    }
                     reader.skipValue()
                 }
                 reader.endObject()
@@ -222,14 +279,14 @@ class ConfigRepository(private val context: Context) {
                     }
                     val config = migrateIfNeeded("config", seeded)
                     saveConfigLocked("config", config)
-                    return withDisabledMerged(config).also { liveConfigCache = it; liveConfigName = name }
+                    return withDisabledMerged(normalizeLegacy(config)).also { liveConfigCache = it; liveConfigName = name }
                 }
                 return null
             }
             val raw = AtomicFile(file).openRead().bufferedReader().use { it.readText() }
             val parsed = adapter.fromJson(raw) ?: return null
             val migrated = migrateIfNeeded(name, parsed)
-            return withDisabledMerged(migrated).also { liveConfigCache = it; liveConfigName = name }
+            return withDisabledMerged(normalizeLegacy(migrated)).also { liveConfigCache = it; liveConfigName = name }
         } catch (e: Exception) {
             e.printStackTrace()
             return null
@@ -253,7 +310,7 @@ class ConfigRepository(private val context: Context) {
             // changed outside this repository since the model was loaded.
             adapter.fromJson(existing) ?: throw java.io.IOException("原配置无法解析，已拒绝覆盖")
         }
-        writeTextAtomic(file, adapter.toJson(stripBootstrap(splitDisabled(config))))
+        writeTextAtomic(file, adapter.toJson(normalizeLegacy(stripBootstrap(splitDisabled(config)))))
     }
 
     private fun writeTextAtomic(file: File, content: String) {
@@ -439,7 +496,8 @@ class ConfigRepository(private val context: Context) {
         val now = Date()
         val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(now)
         val safeName = name.replace(Regex("[^A-Za-z0-9_-]+"), "_")
-        val fileName = "lumine-config-$safeName-$stamp.json"
+        val fileName = if (safeName == "config") "lumine-config-$stamp.json"
+            else "lumine-config-$safeName-$stamp.json"
         val file = File(exportDir, fileName)
         file.writeText(adapter.toJson(config))
 

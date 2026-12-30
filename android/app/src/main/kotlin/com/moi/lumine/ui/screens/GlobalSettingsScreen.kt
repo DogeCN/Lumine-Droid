@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -48,7 +49,6 @@ import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
 import com.moi.lumine.keepalive.KeepAliveSection
 import com.moi.lumine.ui.ConfigViewModel
-import com.moi.lumine.ui.components.SectionHeader
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -85,10 +85,6 @@ fun GlobalSettingsScreen(navController: NavController, viewModel: ConfigViewMode
                 Spacer(modifier = Modifier.height(8.dp))
             }
 
-            SectionHeader(
-                text = "核心",
-                modifier = Modifier.padding(top = 8.dp, bottom = 8.dp)
-            )
             SettingsCard {
                 SettingRow(icon = Icons.Default.Security, title = "阻断 UDP/443") {
                     Switch(
@@ -100,13 +96,7 @@ fun GlobalSettingsScreen(navController: NavController, viewModel: ConfigViewMode
                         }
                     )
                 }
-            }
-
-            SectionHeader(
-                text = "默认策略",
-                modifier = Modifier.padding(top = 20.dp, bottom = 8.dp)
-            )
-            SettingsCard {
+                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
                 OptionChips(
                     options = listOf("tls-rf", "direct", "warp", "raw", "ttl-d", "block"),
                     selected = config.defaultPolicy.mode ?: "tls-rf",
@@ -118,13 +108,11 @@ fun GlobalSettingsScreen(navController: NavController, viewModel: ConfigViewMode
                     },
                     mono = true
                 )
+                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+                Box(modifier = Modifier.padding(16.dp)) {
+                    KeepAliveSection()
+                }
             }
-
-            SectionHeader(
-                text = "保活",
-                modifier = Modifier.padding(top = 20.dp, bottom = 8.dp)
-            )
-            KeepAliveSection()
 
             Spacer(modifier = Modifier.height(24.dp))
         }

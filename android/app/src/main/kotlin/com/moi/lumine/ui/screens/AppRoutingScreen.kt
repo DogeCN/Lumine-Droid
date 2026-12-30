@@ -21,11 +21,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.ArrowForward
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Cloud
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
@@ -48,11 +50,15 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.changedToUp
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -66,35 +72,14 @@ private data class RoutingAppInfo(val label: String, val packageName: String)
 
 private enum class AppExitState { DIRECT, FOLLOW, WARP }
 
-/**
- * One storage model for all three routing modes: a package is either in
- * the WARP set (forced WARP exit), in the mode list (meaning depends on
- * mode: whitelist = in-tunnel, bypass/all = direct), or in neither.
- * The UI presents exactly one tri-state per app derived from that.
- */
-private fun exitStateOf(
-    pkg: String,
-    listed: Set<String>,
-    warp: Set<String>
-): AppExitState = when {
-    pkg in warp -> AppExitState.WARP
-    pkg in listed -> AppExitState.DIRECT
-    else -> AppExitState.FOLLOW
-}
-
-private fun applyExitState(
-    pkg: String,
-    state: AppExitState,
-    listed: Set<String>,
-    warp: Set<String>
-): Pair<Set<String>, Set<String>> {
-    val nextWarp = if (state == AppExitState.WARP) warp + pkg else warp - pkg
-    val nextListed = when (state) {
-        AppExitState.DIRECT -> listed + pkg
-        else -> listed - pkg
+/** One storage dict for all routing states, keyed by package name;
+ * the UI presents exactly one tri-state per app derived from it. */
+private fun exitStateOf(pkg: String, routing: Map<String, String>): AppExitState =
+    when (routing[pkg]) {
+        "warp" -> AppExitState.WARP
+        "direct" -> AppExitState.DIRECT
+        else -> AppExitState.FOLLOW
     }
-    return nextListed to nextWarp
-}
 
 private fun nextState(state: AppExitState): AppExitState = when (state) {
     AppExitState.FOLLOW -> AppExitState.DIRECT
@@ -124,14 +109,11 @@ fun AppRoutingScreen(navController: NavController, viewModel: ConfigViewModel) {
     val context = LocalContext.current
     val config by viewModel.currentConfig.collectAsState()
 
-    var listed by remember { mutableStateOf(config.appRoutingPackages.toSet()) }
-    var warpSet by remember { mutableStateOf(config.warpRoutingPackages.toSet()) }
-    LaunchedEffect(config.appRoutingPackages, config.warpRoutingPackages) {
-        listed = config.appRoutingPackages.toSet()
-        warpSet = config.warpRoutingPackages.toSet()
-    }
+    var routing by remember { mutableStateOf(config.appRouting) }
+    LaunchedEffect(config.appRouting) { routing = config.appRouting }
     var query by remember { mutableStateOf("") }
     var selected by remember { mutableStateOf<Set<String>?>(null) }
+    val listState = rememberLazyListState()
 
     var appList by remember { mutableStateOf<List<RoutingAppInfo>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
@@ -151,27 +133,22 @@ fun AppRoutingScreen(navController: NavController, viewModel: ConfigViewModel) {
             }
         }
     }
-    fun commit(nextListed: Set<String>, nextWarp: Set<String>) {
-        listed = nextListed
-        warpSet = nextWarp
-        viewModel.updateConfig(
-            config.copy(
-                appRoutingPackages = nextListed.toList(),
-                warpRoutingPackages = nextWarp.toList(),
-            )
-        )
+    fun commit(nextRouting: Map<String, String>) {
+        routing = nextRouting
+        viewModel.updateConfig(config.copy(appRouting = nextRouting))
         viewModel.saveConfig()
     }
 
     fun setExitStates(pkgs: Collection<String>, state: AppExitState) {
-        var l = listed
-        var w = warpSet
+        var m = routing
         pkgs.forEach { pkg ->
-            val (nl, nw) = applyExitState(pkg, state, l, w)
-            l = nl
-            w = nw
+            m = when (state) {
+                AppExitState.FOLLOW -> m - pkg
+                AppExitState.DIRECT -> m + (pkg to "direct")
+                AppExitState.WARP -> m + (pkg to "warp")
+            }
         }
-        commit(l, w)
+        commit(m)
     }
 
     Scaffold(
@@ -226,8 +203,10 @@ fun AppRoutingScreen(navController: NavController, viewModel: ConfigViewModel) {
                 value = query,
                 onValueChange = { query = it },
                 modifier = Modifier.fillMaxWidth(),
-                label = { Text("搜索应用") },
-                singleLine = true
+                placeholder = { Text("搜索应用") },
+                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                singleLine = true,
+                shape = MaterialTheme.shapes.large
             )
 
             val sel = selected
@@ -240,20 +219,67 @@ fun AppRoutingScreen(navController: NavController, viewModel: ConfigViewModel) {
                     CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
                 }
             } else {
+                // Drag-to-paint batch selection (Gmail-style): while
+                // multi-select is active, dragging across rows adds
+                // every row it passes to the selection. Observed in
+                // the Initial pass so painting claims the gesture
+                // before row clicks and list scrolling react; a
+                // plain tap still toggles through the row click.
+                val currentFiltered by rememberUpdatedState(filtered)
+                val currentSelected by rememberUpdatedState(selected)
+                val dragSelectModifier = Modifier.pointerInput(selected != null) {
+                    if (selected == null) return@pointerInput
+                    awaitPointerEventScope {
+                        while (true) {
+                            val downEvent = awaitPointerEvent(PointerEventPass.Initial)
+                            val down = downEvent.changes.firstOrNull() ?: continue
+                            if (!down.pressed) continue
+                            var painting = false
+                            var finished = false
+                            while (!finished) {
+                                val ev = awaitPointerEvent(PointerEventPass.Initial)
+                                val ch = ev.changes.firstOrNull() ?: break
+                                if (ch.changedToUp()) {
+                                    finished = true
+                                    break
+                                }
+                                if (!painting &&
+                                    (ch.position - down.position).getDistance() > viewConfiguration.touchSlop
+                                ) {
+                                    painting = true
+                                }
+                                if (painting) {
+                                    ch.consume()
+                                    val y = ch.position.y.toInt()
+                                    val info = listState.layoutInfo.visibleItemsInfo
+                                        .firstOrNull { y >= it.offset && y < it.offset + it.size }
+                                    val pkg = info?.let {
+                                        currentFiltered.getOrNull(it.index)?.packageName
+                                    }
+                                    val selNow = currentSelected
+                                    if (pkg != null && selNow != null && pkg !in selNow) {
+                                        selected = selNow + pkg
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 LazyColumn(
-                    modifier = Modifier.weight(1f).padding(top = 10.dp),
+                    state = listState,
+                    modifier = Modifier.weight(1f).then(dragSelectModifier).padding(top = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     contentPadding = PaddingValues(bottom = 16.dp)
                 ) {
                     items(items = filtered, key = { it.packageName }) { app ->
                         RoutingAppRow(
                             app = app,
-                            state = exitStateOf(app.packageName, listed, warpSet),
+                            state = exitStateOf(app.packageName, routing),
                             selected = sel?.contains(app.packageName) == true,
                             onCycle = {
                                 setExitStates(
                                     listOf(app.packageName),
-                                    nextState(exitStateOf(app.packageName, listed, warpSet))
+                                    nextState(exitStateOf(app.packageName, routing))
                                 )
                             },
                             onClick = {
@@ -264,7 +290,7 @@ fun AppRoutingScreen(navController: NavController, viewModel: ConfigViewModel) {
                                 } else {
                                     setExitStates(
                                         listOf(app.packageName),
-                                        nextState(exitStateOf(app.packageName, listed, warpSet))
+                                        nextState(exitStateOf(app.packageName, routing))
                                     )
                                 }
                             },

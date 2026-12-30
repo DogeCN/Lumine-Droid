@@ -55,7 +55,12 @@ import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
 import com.moi.lumine.model.DnsUpstream
 import com.moi.lumine.ui.ConfigViewModel
-import com.moi.lumine.ui.components.ReorderableLazyColumn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import sh.calvin.reorderable.rememberReorderableLazyListState
+import sh.calvin.reorderable.ReorderableItem
+import sh.calvin.reorderable.draggableHandle
 import mobile.Mobile
 import org.json.JSONObject
 import kotlinx.coroutines.Dispatchers
@@ -187,30 +192,35 @@ fun DnsScreen(navController: NavController, viewModel: ConfigViewModel) {
                     modifier = Modifier.padding(top = 12.dp, bottom = 8.dp)
                 )
             } else {
-                ReorderableLazyColumn(
-                    items = entries,
-                    key = { it.id },
-                    onMove = { from, to ->
-                        val list = entries.toMutableList()
-                        val v = list.removeAt(from)
-                        list.add(to, v)
-                        entries = list
-                        results = emptyMap()
-                    },
-                    onDragEnd = { persist(entries.map { it.upstream }) },
+                val lazyListState = rememberLazyListState()
+                val reorderableState = rememberReorderableLazyListState(lazyListState) { from, to ->
+                    val list = entries.toMutableList()
+                    val v = list.removeAt(from.index)
+                    list.add(to.index, v)
+                    entries = list
+                    results = emptyMap()
+                }
+                LazyColumn(
+                    state = lazyListState,
                     modifier = Modifier.weight(1f).padding(top = 12.dp),
                     contentPadding = PaddingValues(bottom = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) { entry, index, handleModifier ->
-                    val upstream = entry.upstream
-                    DnsNodeCard(
-                        upstream = upstream,
-                        typeLabel = DNS_TYPE_OPTIONS.firstOrNull { it.first == upstream.type }?.second ?: upstream.type,
-                        result = results[index],
-                        dragHandleModifier = handleModifier,
-                        onClick = { editingIdx = index },
-                        onDelete = { deletingIdx = index }
-                    )
+                ) {
+                    itemsIndexed(entries, key = { _, e -> e.id }) { index, entry ->
+                        ReorderableItem(reorderableState, key = entry.id) {
+                            val upstream = entry.upstream
+                            DnsNodeCard(
+                                upstream = upstream,
+                                typeLabel = DNS_TYPE_OPTIONS.firstOrNull { it.first == upstream.type }?.second ?: upstream.type,
+                                result = results[index],
+                                dragHandleModifier = Modifier.draggableHandle(
+                                    onDragStopped = { persist(entries.map { it.upstream }) }
+                                ),
+                                onClick = { editingIdx = index },
+                                onDelete = { deletingIdx = index }
+                            )
+                        }
+                    }
                 }
             }
             if (notice != null) {

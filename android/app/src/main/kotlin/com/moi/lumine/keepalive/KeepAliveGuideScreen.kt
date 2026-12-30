@@ -122,7 +122,7 @@ private fun KeepAliveMiniCard(
     Card(
         modifier = modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(
-            containerColor = scheme.surfaceContainerLow,
+            containerColor = scheme.surfaceContainerHigh,
             contentColor = scheme.onSurface
         ),
         shape = MaterialTheme.shapes.extraLarge,

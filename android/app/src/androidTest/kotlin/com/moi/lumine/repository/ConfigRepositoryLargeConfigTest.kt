@@ -5,6 +5,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import android.content.Context
 import com.moi.lumine.model.DisabledRule
 import com.moi.lumine.model.DnsConfig
+import com.moi.lumine.model.DnsUpstream
 import com.moi.lumine.model.LumineConfig
 import com.moi.lumine.model.Policy
 import kotlinx.coroutines.runBlocking
@@ -54,7 +55,11 @@ class ConfigRepositoryLargeConfigTest {
             domainPolicies = (0 until 5000).associate { "host$it.example" to Policy(mode = "direct") }
         )
         repository.saveConfig(name, config)
-        assertEquals(config.dns, repository.loadDnsConfig(name))
+        // Legacy dns type/addr materialize into upstreams on save.
+        assertEquals(
+            DnsConfig(upstreams = listOf(DnsUpstream("udp", "127.0.0.1:53"))),
+            repository.loadDnsConfig(name)
+        )
         assertEquals(config.domainPolicies, repository.loadConfig(name)?.domainPolicies)
         assertNull(repository.loadDnsConfig("missing_test_config"))
         File(context.filesDir, "$name.json").writeText("{\"domain_policies\":{}}")

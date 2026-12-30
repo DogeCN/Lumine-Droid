@@ -207,26 +207,38 @@ fun HomeScreen(
 @Composable
 private fun SessionBadges(active: Boolean) {
     val networkStatus by NetworkMonitor.status.collectAsState()
-    var down by remember { mutableStateOf("0 B") }
-    var up by remember { mutableStateOf("0 B") }
+    var down by remember { mutableStateOf("0 B/s") }
+    var up by remember { mutableStateOf("0 B/s") }
     var tcp by remember { mutableStateOf("0") }
     var udp by remember { mutableStateOf("0") }
     var warpState by remember { mutableStateOf("off") }
+    // Realtime badges: rates are derived from cumulative-counter
+    // deltas between polls; TCP/UDP show live connection counts.
+    var prevDown by remember { mutableStateOf<Long?>(null) }
+    var prevUp by remember { mutableStateOf<Long?>(null) }
+    var prevAtMs by remember { mutableStateOf(0L) }
     LaunchedEffect(active) {
+        prevDown = null; prevUp = null; prevAtMs = 0L
         while (isActive) {
             warpState = runCatching { mobile.Mobile.warpRouteStatus() }.getOrDefault("off")
             if (active) {
                 runCatching {
                     val json = JSONObject(mobile.Mobile.getStats())
-                    down = formatBytes(json.optLong("down", 0L))
-                    up = formatBytes(json.optLong("up", 0L))
-                    tcp = json.optLong("tcp_conns", 0L).toString()
-                    udp = json.optLong("udp_conns", 0L).toString()
+                    val nowMs = System.currentTimeMillis()
+                    val curDown = json.optLong("down", 0L)
+                    val curUp = json.optLong("up", 0L)
+                    val dtMs = nowMs - prevAtMs
+                    down = rateText(prevDown, curDown, dtMs)
+                    up = rateText(prevUp, curUp, dtMs)
+                    prevDown = curDown; prevUp = curUp; prevAtMs = nowMs
+                    tcp = json.optLong("tcp_active", json.optLong("tcp_conns", 0L)).toString()
+                    udp = json.optLong("udp_active", json.optLong("udp_conns", 0L)).toString()
                 }
             } else {
-                down = "0 B"; up = "0 B"; tcp = "0"; udp = "0"
+                down = "0 B/s"; up = "0 B/s"; tcp = "0"; udp = "0"
+                prevDown = null; prevUp = null; prevAtMs = 0L
             }
-            delay(2000L)
+            delay(1000L)
         }
     }
     Row(
@@ -354,6 +366,11 @@ private fun Ipv6Badge(available: Boolean?) {
             )
         }
     }
+}
+
+private fun rateText(prev: Long?, cur: Long, dtMs: Long): String {
+    if (prev == null || dtMs <= 0L || cur < prev) return "0 B/s"
+    return formatBytes((cur - prev) * 1000L / dtMs) + "/s"
 }
 
 private fun formatBytes(homeBytes: Long): String {

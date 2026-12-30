@@ -30,6 +30,8 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import mobile.AppRouteResolver // This will be available after gomobile bind
 import mobile.Mobile
 
@@ -56,6 +58,14 @@ class LumineVpnService : VpnService() {
     @Volatile private var isStarting = false
     @Volatile private var isStopping = false
     @Volatile private var coreStarted = false
+    @Volatile private var coreStartedAtMs = 0L
+    // Dedicated thread for the blocking Go stop call so the shutdown
+    // path can bound its wait (the lifecycle executor is single-
+    // threaded and also backs serviceScope, so reusing it would
+    // deadlock the wait).
+    private val coreStopExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "lumine-core-stop").apply { isDaemon = true }
+    }
     @Volatile private var coreOwnsTunFd = false
     @Volatile private var pendingStopRequested = false
     @Volatile private var coreStopIssued = false
@@ -66,8 +76,8 @@ class LumineVpnService : VpnService() {
         serviceScope.launch {
             repository.savedConfigFlow.collect { cfg ->
                 runCatching {
-                    liveWarpPackages = cfg.warpRoutingPackages.toSet()
-                    liveDirectPackages = cfg.appRoutingPackages
+                    liveWarpPackages = cfg.warpPackages()
+                    liveDirectPackages = cfg.directPackages()
                     // The WARP tunnel itself always runs with the
                     // engine now; only per-app routing reads these sets.
                 }.onFailure {
@@ -156,7 +166,6 @@ class LumineVpnService : VpnService() {
         }
 
         try {
-            VpnRuntimeState.clearLogs()
             VpnRuntimeState.setActive(false)
             VpnRuntimeState.setStatus("starting", "正在建立 VPN")
             startForeground(NOTIFICATION_ID, buildNotification("正在启动代理"))
@@ -172,8 +181,8 @@ class LumineVpnService : VpnService() {
 
             // Keep the app's own sockets out of the VPN to avoid proxy self-loops.
             val startConfig = repository.liveConfigForStart(configName)
-            liveDirectPackages = startConfig?.appRoutingPackages ?: emptyList()
-            liveWarpPackages = startConfig?.warpRoutingPackages?.toSet() ?: emptySet()
+            liveDirectPackages = startConfig?.directPackages() ?: emptyList()
+            liveWarpPackages = startConfig?.warpPackages() ?: emptySet()
 
             applyAppRouting(builder)
 
@@ -261,6 +270,7 @@ class LumineVpnService : VpnService() {
                             stopVpn()
                         } else {
                             coreStarted = true
+                            coreStartedAtMs = SystemClock.elapsedRealtime()
                             Log.i("LumineVpn", "Lumine started successfully")
                             FdDiag.dump(filesDir, "start", "original_fd=$fd engine=pfd-direct")
                             VpnRuntimeState.setActive(true)
@@ -475,15 +485,33 @@ class LumineVpnService : VpnService() {
             return
         }
         watchdogJob = serviceScope.launch {
+            var misses = 0
             while (isActive) {
                 delay(WATCHDOG_INTERVAL_MS)
 
                 if (!repository.shouldVpnBeRunning() || isStarting || isStopping || pendingStopRequested) {
+                    misses = 0
                     continue
                 }
 
                 val coreRunning = runCatching { Mobile.isRunning() }.getOrDefault(false)
                 if (coreRunning) {
+                    misses = 0
+                    continue
+                }
+
+                // Grace period right after start (the core may still
+                // be coming up, especially with no network), then
+                // require two consecutive misses before declaring
+                // the core dead — a single transient false must
+                // never tear down a just-started session.
+                if (coreStartedAtMs > 0L &&
+                    SystemClock.elapsedRealtime() - coreStartedAtMs < WATCHDOG_START_GRACE_MS
+                ) {
+                    continue
+                }
+                misses++
+                if (misses < 2) {
                     continue
                 }
 
@@ -547,7 +575,16 @@ class LumineVpnService : VpnService() {
 
         if (shouldStopCore) {
             FdDiag.dump(filesDir, "core_stop_before", "coreStarted=$coreStarted coreOwnsTunFd=$coreOwnsTunFd")
-            runCatching { Mobile.stopLumine() }
+            // Bound the wait: Go's stop self-limits (~5s), but a JNI
+            // call must never hold shutdown (and the UI's stopping
+            // state) hostage if the core wedges — proceed and let
+            // the daemon thread finish in the background.
+            val stopFuture = coreStopExecutor.submit { runCatching { Mobile.stopLumine() } }
+            try {
+                stopFuture.get(10, TimeUnit.SECONDS)
+            } catch (e: TimeoutException) {
+                Log.w("LumineVpn", "Go core stop exceeded 10s; proceeding with shutdown")
+            }
             closePendingTunFd()
             FdDiag.dump(filesDir, "core_stop_after", "Go stop returned")
         } else {
@@ -622,6 +659,7 @@ class LumineVpnService : VpnService() {
         private const val NOTIFICATION_CHANNEL_ID = "lumine_vpn"
         private const val NOTIFICATION_ID = 1001
         private const val WATCHDOG_INTERVAL_MS = 5_000L
+        private const val WATCHDOG_START_GRACE_MS = 15_000L
 
         @Volatile
         var isServiceRunning = false

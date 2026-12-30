@@ -216,6 +216,13 @@ func StopLumine() {
 	// timeout the engine goroutine may still be finishing while the
 	// next start proceeds — rare, and far better than a dead stop.
 	stopWarpRoute()
+	// Clear the proxy override while _engineMu is still free: after
+	// the timeout below, the draining engine stop holds that mutex
+	// until its netstack empties, so clearing there would block for
+	// as long as the drain takes (observed ~117s during a network
+	// outage). In-flight dials during the drain fall back to the
+	// default dialer, which is fine while shutting down.
+	engine.ClearCustomProxy()
 	engineStopped := make(chan struct{})
 	pendingEngineStop = engineStopped
 	go func() {
@@ -234,7 +241,6 @@ func StopLumine() {
 	case <-time.After(5 * time.Second):
 		mainLogger.Error("engine stop did not finish within 5s; proceeding with shutdown")
 	}
-	engine.ClearCustomProxy()
 	SetAppRouteResolver(nil)
 	lumine.StopIPPools()
 	dial.StopLocalAddrMonitor()

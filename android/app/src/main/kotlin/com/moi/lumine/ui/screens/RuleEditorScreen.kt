@@ -22,6 +22,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -46,18 +47,21 @@ import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
 import com.moi.lumine.model.Policy
 import com.moi.lumine.ui.ConfigViewModel
-import com.moi.lumine.ui.components.SectionHeader
 
 
 
-// App-layer marks only. Network-layer behavior (desync mode, exit
-// selection, pins) is learned at runtime; an unset mode follows the
-// default policy and the learned escalation ladder.
+// Exit strategy: mirrors the system-settings default-policy options
+// verbatim (same ids, same labels), preceded by follow-default. An
+// explicit per-rule mode is honored as-is; follow-default inherits
+// the default policy and runtime learning below it.
 private val MODE_OPTIONS = listOf(
     "" to "跟随默认",
-    "warp" to "WARP 出口",
-    "direct" to "直连",
-    "block" to "阻断"
+    "tls-rf" to "TLS-RF",
+    "direct" to "DIRECT",
+    "warp" to "WARP",
+    "raw" to "RAW",
+    "ttl-d" to "TTL-D",
+    "block" to "BLOCK"
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -91,7 +95,7 @@ fun RuleEditorScreen(navController: NavController, viewModel: ConfigViewModel, t
 
     var enabled by remember(ruleKey) { mutableStateOf(ruleKey !in disabledRules) }
     var mode by remember(ruleKey, initialPolicy) {
-        mutableStateOf(initialPolicy.mode?.takeIf { it == "warp" || it == "direct" || it == "block" } ?: "")
+        mutableStateOf(initialPolicy.mode?.takeIf { m -> MODE_OPTIONS.any { it.first == m } } ?: "")
     }
     var nat64Enabled by remember(ruleKey, initialPolicy) {
         // The switch shows the effective value: this rule's own choice
@@ -173,17 +177,7 @@ fun RuleEditorScreen(navController: NavController, viewModel: ConfigViewModel, t
                             checked = enabled,
                             onCheckedChange = { enabled = it }
                         )
-                    }
-                }
-            }
-
-
-            item {
-                SectionHeader(text = "出口")
-            }
-            item {
-                SettingsCard {
-                    Column(modifier = Modifier.padding(16.dp)) {
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp))
                         OptionChips(
                             options = MODE_OPTIONS,
                             selected = mode,

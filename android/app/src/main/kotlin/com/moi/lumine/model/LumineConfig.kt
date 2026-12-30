@@ -27,17 +27,27 @@ data class LumineConfig(
     @Json(name = "nat64_nodes") val nat64Nodes: List<Nat64Node> = emptyList(),
     /** Global switch: silently drop all UDP/443 packets so apps fall back to TCP. Null = omit (core default off). */
     @Json(name = "block_udp_443") val blockUdp443: Boolean? = null,
-    /** Packages bypassing the tunnel at VPN layer (disallowed applications). */
-    @Json(name = "app_routing_packages") val appRoutingPackages: List<String> = emptyList(),
-    /** Packages whose connections exit via WARP (per-connection owner routing). */
-    @Json(name = "warp_routing_packages") val warpRoutingPackages: List<String> = emptyList(),
-    /** Packages added by hand (may not resolve to a launcher entry);
-        remembered so they stay visible in the manual section. */
-    @Json(name = "manual_packages") val manualPackages: List<String> = emptyList(),
+    /** Per-package routing, keyed by package name: "direct" bypasses
+        the tunnel at VPN layer, "warp" exits via WARP per-connection,
+        "manual" remembers a hand-added package at default routing.
+        Absent = default routing. */
+    @Json(name = "app_routing") val appRouting: Map<String, String> = emptyMap(),
+    // Legacy three-list shapes, parse-only for old files/exports;
+    // ConfigRepository folds them into appRouting on load and never
+    // writes them back.
+    @Json(name = "app_routing_packages") val appRoutingPackages: List<String>? = null,
+    @Json(name = "warp_routing_packages") val warpRoutingPackages: List<String>? = null,
+    @Json(name = "manual_packages") val manualPackages: List<String>? = null,
     /** Disabled rules kept out of the engine's policy maps; merged back
         into the maps on load for editing. See ConfigRepository. */
     @Json(name = "disabled_rules") val disabledRules: Map<String, DisabledRule> = emptyMap()
-)
+) {
+    fun directPackages(): List<String> =
+        appRouting.filterValues { it == "direct" }.keys.toList()
+
+    fun warpPackages(): Set<String> =
+        appRouting.filterValues { it == "warp" }.keys
+}
 
 /** A disabled rule: "t" is "d" (domain) or "i" (ip); "p" is its full policy. */
 @JsonClass(generateAdapter = true)
@@ -93,8 +103,12 @@ data class Nat64Node(
 
 @JsonClass(generateAdapter = true)
 data class DnsConfig(
-    @Json(name = "type") val type: String = "https",
-    @Json(name = "addr") val addr: String = "https://xwfpeb16ii.cloudflare-gateway.com/dns-query",
+    // Legacy single-server shape (pre-upstreams): type/addr named one
+    // server, resolvers listed same-type extras. Parse-only compat —
+    // ConfigRepository materializes them into upstreams on load and
+    // never writes them back.
+    @Json(name = "type") val type: String? = null,
+    @Json(name = "addr") val addr: String? = null,
     @Json(name = "resolvers") val resolvers: List<String>? = null,
     @Json(name = "upstreams") val upstreams: List<DnsUpstream>? = null,
     @Json(name = "cache_min_ttl") val cacheMinTtl: String = "30s",
@@ -112,21 +126,20 @@ data class DnsConfig(
     @Json(name = "nat64_enabled") val nat64Enabled: Boolean? = null,
     @Json(name = "nat64_load_balance") val nat64LoadBalance: Boolean? = null
 ) {
-    /** New structured nodes take precedence; legacy configs inherit the old global type. */
-    fun effectiveUpstreams(): List<DnsUpstream> = upstreams?.takeIf { it.isNotEmpty() }
-        ?: (listOf(DnsUpstream(type, addr)) + (resolvers ?: emptyList()).map { DnsUpstream(type, it) })
+    /** Structured nodes take precedence; legacy type/addr/resolvers
+        synthesize the equivalent node list for not-yet-migrated
+        in-memory configs. */
+    fun effectiveUpstreams(): List<DnsUpstream> {
+        upstreams?.takeIf { it.isNotEmpty() }?.let { return it }
+        val legacyAddr = addr?.takeIf { it.isNotBlank() } ?: return emptyList()
+        val legacyType = type ?: "https"
+        return listOf(DnsUpstream(legacyType, legacyAddr)) +
+            (resolvers ?: emptyList()).map { DnsUpstream(legacyType, it) }
+    }
 
-    /** Keep old clients working with a homogeneous subset while new clients use upstreams. */
     fun withUpstreams(nodes: List<DnsUpstream>): DnsConfig {
         val cleaned = nodes.filter { it.addr.isNotBlank() }.map { it.copy(bootstrapIp = null) }
-        if (cleaned.isEmpty()) return copy(upstreams = emptyList(), resolvers = null)
-        val primary = cleaned.first()
-        return copy(
-            type = primary.type,
-            addr = primary.addr,
-            resolvers = cleaned.drop(1).filter { it.type == primary.type }.map { it.addr }.ifEmpty { null },
-            upstreams = cleaned
-        )
+        return copy(type = null, addr = null, resolvers = null, upstreams = cleaned)
     }
 }
 

@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -18,7 +19,12 @@ type sessionStatsState struct {
 	blocked  atomic.Uint64
 	tcpConns atomic.Uint64
 	udpConns atomic.Uint64
-	started  atomic.Int64
+	// Live gauges: incremented when a session conn is wrapped,
+	// decremented once when it is closed. ResetStats zeroes them
+	// because a core restart drops every live conn with it.
+	tcpActive atomic.Int64
+	udpActive atomic.Int64
+	started   atomic.Int64
 }
 
 var sessionStats sessionStatsState
@@ -29,6 +35,8 @@ type StatsSnapshot struct {
 	Blocked               uint64 `json:"blocked"`
 	TCPConns              uint64 `json:"tcp_conns"`
 	UDPConns              uint64 `json:"udp_conns"`
+	TCPActive             int64  `json:"tcp_active"`
+	UDPActive             int64  `json:"udp_active"`
 	UptimeMs              int64  `json:"uptime_ms"`
 	DNSCacheHits          uint64 `json:"dns_cache_hits"`
 	DNSCacheStale         uint64 `json:"dns_cache_stale_hits"`
@@ -44,6 +52,8 @@ func ResetStats() {
 	sessionStats.blocked.Store(0)
 	sessionStats.tcpConns.Store(0)
 	sessionStats.udpConns.Store(0)
+	sessionStats.tcpActive.Store(0)
+	sessionStats.udpActive.Store(0)
 	resetDNSCacheStats()
 	sessionStats.started.Store(time.Now().UnixMilli())
 }
@@ -85,6 +95,8 @@ func SnapshotStats() StatsSnapshot {
 		Blocked:               sessionStats.blocked.Load(),
 		TCPConns:              sessionStats.tcpConns.Load(),
 		UDPConns:              sessionStats.udpConns.Load(),
+		TCPActive:             sessionStats.tcpActive.Load(),
+		UDPActive:             sessionStats.udpActive.Load(),
 		UptimeMs:              uptime,
 		DNSCacheHits:          dnsCache.Hits,
 		DNSCacheStale:         dnsCache.StaleHits,
@@ -116,6 +128,20 @@ type sessionConn struct {
 	onErr     func(error)
 	onWin     func()
 	winLogged atomic.Bool
+	closeOnce sync.Once
+}
+
+// Close decrements the live-TCP gauge exactly once; tun2socks may
+// close through several paths.
+func (c *sessionConn) Close() error {
+	err := c.Conn.Close()
+	c.closeOnce.Do(func() { sessionStats.tcpActive.Add(-1) })
+	return err
+}
+
+func wrapSessionConn(c *sessionConn) net.Conn {
+	sessionStats.tcpActive.Add(1)
+	return c
 }
 
 func (c *sessionConn) noteErr(op string, err error) {
@@ -153,30 +179,38 @@ func (c *sessionConn) Write(p []byte) (int, error) {
 }
 
 func NewSessionConn(conn net.Conn) net.Conn {
-	return &sessionConn{Conn: conn}
+	return wrapSessionConn(&sessionConn{Conn: conn})
 }
 
 // NewSessionConnLogged is NewSessionConn plus one-time mid-transfer
 // error logging under the given session logger.
 func NewSessionConnLogged(conn net.Conn, logger log.Logger, target string) net.Conn {
-	return &sessionConn{Conn: conn, errLog: logger, target: target}
+	return wrapSessionConn(&sessionConn{Conn: conn, errLog: logger, target: target})
 }
 
 // NewSessionConnLoggedOnErr additionally invokes onErr with the first
 // mid-transfer transport error (after it has been logged), letting
 // the caller learn from it (e.g. record a route affinity).
 func NewSessionConnLoggedOnErr(conn net.Conn, logger log.Logger, target string, onErr func(error)) net.Conn {
-	return &sessionConn{Conn: conn, errLog: logger, target: target, onErr: onErr}
+	return wrapSessionConn(&sessionConn{Conn: conn, errLog: logger, target: target, onErr: onErr})
 }
 
 // NewSessionConnFull is NewSessionConnLoggedOnErr plus onWin, invoked
 // once with no arguments when the first response bytes arrive.
 func NewSessionConnFull(conn net.Conn, logger log.Logger, target string, onErr func(error), onWin func()) net.Conn {
-	return &sessionConn{Conn: conn, errLog: logger, target: target, onErr: onErr, onWin: onWin}
+	return wrapSessionConn(&sessionConn{Conn: conn, errLog: logger, target: target, onErr: onErr, onWin: onWin})
 }
 
 type sessionPacketConn struct {
 	net.PacketConn
+	closeOnce sync.Once
+}
+
+// Close decrements the live-UDP gauge exactly once.
+func (c *sessionPacketConn) Close() error {
+	err := c.PacketConn.Close()
+	c.closeOnce.Do(func() { sessionStats.udpActive.Add(-1) })
+	return err
 }
 
 func (c *sessionPacketConn) ReadFrom(p []byte) (int, net.Addr, error) {
@@ -192,5 +226,6 @@ func (c *sessionPacketConn) WriteTo(p []byte, addr net.Addr) (int, error) {
 }
 
 func NewSessionPacketConn(pc net.PacketConn) net.PacketConn {
+	sessionStats.udpActive.Add(1)
 	return &sessionPacketConn{PacketConn: pc}
 }

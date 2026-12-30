@@ -29,7 +29,6 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -56,7 +55,12 @@ import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
 import com.moi.lumine.network.NetworkMonitor
 import com.moi.lumine.ui.ConfigViewModel
-import com.moi.lumine.ui.components.ReorderableLazyColumn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import sh.calvin.reorderable.rememberReorderableLazyListState
+import sh.calvin.reorderable.ReorderableItem
+import sh.calvin.reorderable.draggableHandle
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
@@ -181,7 +185,6 @@ fun ProxiesScreen(navController: NavController, viewModel: ConfigViewModel) {
                             onCheckedChange = { setFailover(it) }
                         )
                     }
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     Row(
                         modifier = Modifier.padding(vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -217,28 +220,33 @@ fun ProxiesScreen(navController: NavController, viewModel: ConfigViewModel) {
                     )
                 }
             } else {
-                ReorderableLazyColumn(
-                    items = profiles,
-                    key = { it.id },
-                    onMove = { from, to ->
-                        val list = profiles.toMutableList()
-                        val v = list.removeAt(from)
-                        list.add(to, v)
-                        profiles = list
-                    },
-                    onDragEnd = { save(profiles) },
+                val lazyListState = rememberLazyListState()
+                val reorderableState = rememberReorderableLazyListState(lazyListState) { from, to ->
+                    val list = profiles.toMutableList()
+                    val v = list.removeAt(from.index)
+                    list.add(to.index, v)
+                    profiles = list
+                }
+                LazyColumn(
+                    state = lazyListState,
                     modifier = Modifier.weight(1f).padding(top = 12.dp),
                     contentPadding = PaddingValues(bottom = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) { profile, _, handleModifier ->
-                    Nat64ProfileCard(
-                        profile = profile,
-                        resultLabel = testResults[profile.id],
-                        testing = profile.id in testingIds,
-                        dragHandleModifier = handleModifier,
-                        onClick = { if (ipv6Ok) editing = profile },
-                        onDelete = { deleting = profile }
-                    )
+                ) {
+                    items(profiles, key = { it.id }) { profile ->
+                        ReorderableItem(reorderableState, key = profile.id) {
+                            Nat64ProfileCard(
+                                profile = profile,
+                                resultLabel = testResults[profile.id],
+                                testing = profile.id in testingIds,
+                                dragHandleModifier = Modifier.draggableHandle(
+                                    onDragStopped = { save(profiles) }
+                                ),
+                                onClick = { if (ipv6Ok) editing = profile },
+                                onDelete = { deleting = profile }
+                            )
+                        }
+                    }
                 }
             }
             if (notice != null) {
@@ -347,25 +355,14 @@ private fun Nat64ProfileCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                if (testing) {
+                if (!testing && resultLabel != null) {
                     Text(
-                        "测试中",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = scheme.onSurfaceVariant
+                        resultLabel,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (resultLabel.startsWith("连接失败")) scheme.error else scheme.onSurfaceVariant,
+                        maxLines = 2,
+                        modifier = Modifier.padding(top = 4.dp)
                     )
-                } else if (resultLabel != null) {
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Surface(
-                        shape = MaterialTheme.shapes.small,
-                        color = scheme.surfaceContainerHigh
-                    ) {
-                        Text(
-                            resultLabel,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = if (resultLabel == "连接失败") scheme.error else scheme.primary,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                        )
-                    }
                 }
             }
             IconButton(onClick = onDelete) {
