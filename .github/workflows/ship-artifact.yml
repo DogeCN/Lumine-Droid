@@ -83,12 +83,9 @@ jobs:
             exit 0
           fi
           notes="$(cat <<EOF
-          设备测试包 · 满优化 release（R8 + 资源收缩）· 源 CI run ${SHIP_RUN} · 提交 ${GITHUB_SHA}
+          设备测试包 · 源 CI run ${SHIP_RUN} · 提交 ${GITHUB_SHA}
 
-          **相对 arena-test-77-1 的增量**：
-          - 应用层拒绝标记补回（本版核心）：77-1 的种子把网络层规则清空的同时也漏掉了应用层规则——原种子里带 NAT64 标记（目标在 HTTP 层拒绝大陆 IP、TCP 通也看不到学习信号）的三组恢复进种子：AI 服务组（ChatGPT/Claude/Grok 等）、Meta 组（Facebook/fbcdn 等）、微软登录组（login.microsoftonline/live 等，保留 direct+nat64 原样）。另新增 Pixiv 组（pixiv.net/pximg.net）。已装 77-1 的存量配置靠一次性补漏迁移自动补齐这些标记（被你禁用的组不碰）；77-1 迁移时微软组丢 nat64 的优先级 bug 一并修复。
-          - DNS/NAT64 页拖柄修复：去掉柄下方整条色块（此前柄下露出一块白色矩形），只剩柄本体，卡片外观恢复统一。
-          - 拖拽触发提速：排序长按从系统默认（约 400ms+）改为按住 200ms 即触发，带震动反馈；滑动仍是滚动列表。
+          相对上一测试包的增量见该提交的 commit 信息。
           **安装注意**：本包为 release 构建，签名与历史 debug 测试包不同——若提示签名不一致，请先卸载旧包再装（应用数据会被清除）。日志保持 DEBUG 全量，测试反馈请附完整日志。
           EOF
           )"
