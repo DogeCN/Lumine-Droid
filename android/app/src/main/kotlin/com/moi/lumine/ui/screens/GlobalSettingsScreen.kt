@@ -20,8 +20,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Security
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -93,6 +91,7 @@ fun GlobalSettingsScreen(navController: NavController, viewModel: ConfigViewMode
             val defaultDesync = desyncOf(config.defaultPolicy.mode).ifEmpty { "tls-rf" }
 
             SettingsCard {
+                Column {
                 SettingRow(icon = Icons.Default.Security, title = "阻断 UDP/443") {
                     Switch(
                         checked = config.blockUdp443 == true,
@@ -148,25 +147,11 @@ fun GlobalSettingsScreen(navController: NavController, viewModel: ConfigViewMode
                 Box(modifier = Modifier.padding(16.dp)) {
                     KeepAliveSection()
                 }
+                }
             }
 
             Spacer(modifier = Modifier.height(24.dp))
         }
-    }
-}
-
-@Composable
-private fun SettingsCard(content: @Composable () -> Unit) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.extraLarge,
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-            contentColor = MaterialTheme.colorScheme.onSurface
-        ),
-        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
-    ) {
-        Column { content() }
     }
 }
 
