@@ -27,15 +27,28 @@ import kotlin.math.sin
  * visual thickness near the corners. Falls back to a plain rect
  * at zero radius and clamps to half the smaller dimension.
  */
-class ContinuousRoundedCornerShape(private val radius: androidx.compose.ui.unit.Dp) : Shape {
+// Extends CornerBasedShape because Material3's Shapes() only
+// accepts CornerBasedShape instances for its slots.
+class ContinuousRoundedCornerShape(
+    private val cornerSize: CornerSize
+) : CornerBasedShape(cornerSize, cornerSize, cornerSize, cornerSize) {
+    constructor(radius: androidx.compose.ui.unit.Dp) : this(CornerSize(radius))
+
     override fun createOutline(
         size: Size,
         layoutDirection: LayoutDirection,
         density: Density
     ): Outline {
-        val r = with(density) { radius.toPx() }
+        val r = cornerSize.toPx(size, density)
         return Outline.Generic(continuousRoundedRectPath(size, r))
     }
+
+    override fun copy(
+        topStart: CornerSize,
+        topEnd: CornerSize,
+        bottomEnd: CornerSize,
+        bottomStart: CornerSize
+    ): Shape = ContinuousRoundedCornerShape(topStart)
 }
 
 private fun continuousRoundedRectPath(size: Size, cornerRadius: Float): Path {
