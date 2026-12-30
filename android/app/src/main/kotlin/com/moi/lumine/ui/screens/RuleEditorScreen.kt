@@ -313,7 +313,7 @@ fun RuleEditorScreen(navController: NavController, viewModel: ConfigViewModel, t
                         HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp))
                         SectionCaption("钉与映射")
                         ValueRow(label = "钉住主机", value = policy.host) {
-                            textRow("钉住主机", policy.host, "例如 cdn.example.com") { v ->
+                            textRow("钉住主机", policy.host, "例如 cdn.example.com；多个中继用逗号分隔，依次尝试") { v ->
                                 apply(policy.copy(host = v?.let { sanitizeHost(it).ifEmpty { null } }))
                             }
                         }
