@@ -169,12 +169,14 @@ object NetworkMonitor {
 
     private suspend fun detectNat64Prefix(dnsConfig: DnsConfig): String? = withContext(Dispatchers.IO) {
         // K12: skip NAT64 probe for non-DoH DNS types
-        val dnsType = dnsConfig.type.lowercase()
+        val primary = dnsConfig.effectiveUpstreams().firstOrNull()
+            ?: return@withContext null
+        val dnsType = primary.type.lowercase()
         if (dnsType != "https" && dnsType != "doh") {
             Log.d(TAG, "detectNat64Prefix: skipping non-DoH DNS type=$dnsType")
             return@withContext null
         }
-        val dohUrl = dnsConfig.addr
+        val dohUrl = primary.addr
         if (dohUrl.isBlank()) return@withContext null
         val url = try {
             val sb = java.lang.StringBuilder(dohUrl)
