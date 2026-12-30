@@ -35,7 +35,18 @@ type warpRouteState struct {
 	everReady     atomic.Bool
 	probeFailures atomic.Int32
 	recovering    atomic.Bool
-	socks         string
+	// runnerDead is set when runWarpClient exits for good (tunnel
+	// bring-up failed even after the endpoint-scan retry). A dead
+	// runner leaves the client unstarted forever: probe-only
+	// recovery (endpoint rotation) cannot revive it, the whole
+	// route must be restarted with a fresh client.
+	runnerDead atomic.Bool
+	// downLogged rate-limits the "client not started" probe error
+	// to once per outage.
+	downLogged atomic.Bool
+	// restarting single-flights the automatic route restart.
+	restarting atomic.Bool
+	socks      string
 }
 
 func (s *warpRouteState) snapshot() (*warp.Client, string) {
@@ -110,7 +121,8 @@ func WarpRouteStatus() string {
 	if warpRouteFailed.Load() {
 		return "failed"
 	}
-	if state != nil && state.everReady.Load() && state.probeFailures.Load() >= 3 {
+	if state != nil && state.everReady.Load() &&
+		(state.probeFailures.Load() >= warpProbePauseFailures || state.runnerDead.Load()) {
 		return "failed"
 	}
 	if state != nil {
@@ -121,20 +133,35 @@ func WarpRouteStatus() string {
 
 // RetryWarpRoute is the explicit, user-triggered recovery path: the
 // UI shows the route as failed (red badge) and the user taps to
-// retry. Endpoint scanning used to run automatically on probe
-// failures; it now only runs from here (or a fresh start when
-// tunnel initialization itself failed and no state exists).
+// retry. Endpoint scanning also runs automatically when probes
+// fail sustainedly (see the probe loop); this tap is the manual
+// shortcut. A dead runner (client never started) cannot be fixed
+// by endpoint rotation — restart the whole route instead.
 func RetryWarpRoute() {
 	warpRouteMu.RLock()
 	state := warpRoute
 	warpRouteMu.RUnlock()
 	if state != nil {
+		if state.runnerDead.Load() {
+			mainLogger.Info("WARP route retry requested by user: restarting tunnel client")
+			restartWarpRoute()
+			return
+		}
 		if state.recovering.CompareAndSwap(false, true) {
 			mainLogger.Info("WARP route retry requested by user")
 			go recoverWarpEndpoint(context.Background(), state)
 		}
 		return
 	}
+	startWarpRoute(getWorkingDir())
+}
+
+// restartWarpRoute tears the current route down and brings it up
+// fresh (new client, endpoint scan on failure). Used when the
+// runner died and neither the probe loop nor endpoint recovery
+// can revive an unstarted client.
+func restartWarpRoute() {
+	stopWarpRoute()
 	startWarpRoute(getWorkingDir())
 }
 
@@ -154,10 +181,12 @@ func startWarpRoute(dataDir string) {
 	warpRouteMu.RLock()
 	existing := warpRoute
 	warpRouteMu.RUnlock()
-	if existing != nil {
+	if existing != nil && !existing.runnerDead.Load() {
 		// A tunnel is already up (e.g. mid-session ensure after a
 		// selection change while running): keep it instead of
-		// churning a fresh client on every settings tweak.
+		// churning a fresh client on every settings tweak. A dead
+		// runner is the exception: fall through and replace the
+		// corpse with a fresh client below.
 		return
 	}
 
@@ -183,14 +212,16 @@ func startWarpRoute(dataDir string) {
 	if old != nil {
 		old.cancel()
 		oldClient, _ := old.snapshot()
-		stopWarpClientQuietly(oldClient)
+		// Async: client.Stop drains live SOCKS connections for up
+		// to ten seconds; route (re)starts must not wait for it.
+		go stopWarpClientQuietly(oldClient)
 	}
 
 	mainLogger.Info("WARP route starting (WireGuard UDP; first connection may take several seconds)")
 	go runWarpClient(ctx, state, client, dataDir, addr)
 	go func() {
 		defer recoverPanicLog("warp route probe loop")
-		ticker := time.NewTicker(1500 * time.Millisecond)
+		ticker := time.NewTicker(warpProbeInterval)
 		defer ticker.Stop()
 		var lastProbeOK time.Time
 		for {
@@ -208,6 +239,7 @@ func startWarpRoute(dataDir string) {
 				if probeErr == nil {
 					lastProbeOK = time.Now()
 					state.everReady.Store(true)
+					state.downLogged.Store(false)
 					warpRouteFailed.Store(false)
 					state.probeFailures.Store(0)
 					if state.ready.CompareAndSwap(false, true) {
@@ -216,19 +248,29 @@ func startWarpRoute(dataDir string) {
 					continue
 				}
 				if strings.Contains(probeErr.Error(), "client not started") {
-					// Initial connect failed (e.g. no network at
-					// startup) and the runner exited; the route
-					// stays down until a manual retry. Expected
-					// state, not a failure — log once, don't count.
-					if state.probeFailures.Load() == 0 {
-						mainLogger.Error("WARP egress probe: client not started (WARP route down; tap the WARP badge to retry)")
+					// The client is not started: either the first
+					// bring-up is still running (handshake, then
+					// endpoint scan — takes seconds; wait) or the
+					// runner already gave up for good. A dead
+					// runner never recovers on its own and neither
+					// endpoint rotation nor EnsureWarpRoute can
+					// revive an unstarted client, so restart the
+					// whole route. Log once per outage, don't
+					// count toward the pause threshold.
+					if state.downLogged.CompareAndSwap(false, true) {
+						mainLogger.Error("WARP egress probe: client not started (WARP route down)")
+					}
+					if state.runnerDead.Load() && state.restarting.CompareAndSwap(false, true) {
+						mainLogger.Info("WARP client runner is dead; restarting WARP route")
+						go restartWarpRoute()
 					}
 					continue
 				}
-				// Debounce: a single failed egress probe (the HTTPS echo
+				// Debounce: a few failed egress probes (the HTTPS echo
 				// check is fragile on lossy paths) must not pause the
 				// route — every new WARP-routed dial hard-fails while
-				// ready=false. Only repeated failures pause it.
+				// ready=false. Only sustained failure pauses it (and
+				// then triggers endpoint rotation, see below).
 				failures := state.probeFailures.Add(1)
 				// A flap (success resets the counter) would log
 				// "#1" on every single dropped probe; only log
@@ -237,8 +279,16 @@ func startWarpRoute(dataDir string) {
 				if failures%10 == 0 || (failures == 1 && (lastProbeOK.IsZero() || time.Since(lastProbeOK) > 30*time.Second)) {
 					mainLogger.Error("WARP egress probe failed #", failures, ": ", probeErr)
 				}
-				if failures >= 3 && state.ready.Swap(false) {
-					mainLogger.Error("WARP egress probe failed repeatedly; WARP traffic is paused")
+				if failures >= warpProbePauseFailures && state.ready.Swap(false) {
+					mainLogger.Error("WARP egress probe failed repeatedly; WARP traffic is paused, rotating endpoint")
+					// A paused route on the same endpoint stays
+					// paused until that endpoint revives by luck.
+					// Rotate to a scanned alternate in the
+					// background; probes keep running meanwhile
+					// and re-enable the route on first success.
+					if state.recovering.CompareAndSwap(false, true) {
+						go recoverWarpEndpoint(ctx, state)
+					}
 				}
 			}
 		}
@@ -299,6 +349,7 @@ func recoverWarpEndpoint(ctx context.Context, state *warpRouteState) {
 
 func runWarpClient(ctx context.Context, state *warpRouteState, client *warp.Client, dataDir string, socks netip.AddrPort) {
 	defer recoverPanicLog("warp client runner")
+	defer state.runnerDead.Store(true)
 	fallbackAttempted := false
 	for {
 		err := client.Start(ctx)
@@ -429,6 +480,20 @@ func currentWarpRoute() (*warpRouteState, error) {
 // warpReadyWait bounds how long a dial waits for the route to become
 // ready instead of failing instantly during a transient probe gap.
 const warpReadyWait = 2 * time.Second
+
+// warpProbeInterval is the health-check cadence. The probe itself
+// can take up to its 6s context on a failing path, so this is a
+// floor on the effective period, not an exact rate.
+const warpProbeInterval = 3 * time.Second
+
+// warpProbePauseFailures is the sustained-failure count that pauses
+// the route (ready=false) and triggers automatic endpoint rotation.
+// At the probe cadence above this is roughly half a minute of
+// consecutive failure — long enough to ride out trace-endpoint
+// flakes that killed the route every few minutes at a threshold
+// of 3, short enough to fast-fail rather than hang dials on a
+// genuinely dead endpoint.
+const warpProbePauseFailures = 6
 
 func currentWarpRouteWait(ctx context.Context) (*warpRouteState, error) {
 	if ctx == nil {
