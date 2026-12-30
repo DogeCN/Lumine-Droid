@@ -42,7 +42,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.input.KeyboardOptions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
@@ -398,7 +398,7 @@ fun RuleEditorScreen(navController: NavController, viewModel: ConfigViewModel, t
                         }
                         ValueRow(label = "连接超时", value = policy.connectTimeout) {
                             textRow("连接超时", policy.connectTimeout, "例如 10s，留空跟随默认") { v ->
-                                apply(policy.copy/connectTimeout = v))
+                                apply(policy.copy(connectTimeout = v))
                             }
                         }
                         ValueRow(label = "DNS 缓存", value = policy.dnsCacheTtl) {
