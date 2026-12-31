@@ -5,7 +5,6 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerInputChange
-import androidx.compose.ui.input.pointer.consume
 import androidx.compose.ui.input.pointer.pointerInput
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -62,7 +61,7 @@ internal class BrushController<T>(
  * brush mode and consumes the rest of the stroke.
  */
 @Composable
-fun Modifier.selectionBrush(
+internal fun Modifier.selectionBrush(
     controller: BrushController<*>,
     indexAt: (Float, Float) -> Int?
 ): Modifier {

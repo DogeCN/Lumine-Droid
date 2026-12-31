@@ -272,7 +272,7 @@ fun AppRoutingScreen(navController: NavController, viewModel: ConfigViewModel) {
                         .padding(top = 10.dp)
                         .selectionBrush(brush) { x, y -> gridIndexAt(x, y) },
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalItemSpacing = 8.dp,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                     contentPadding = PaddingValues(bottom = 16.dp)
                 ) {
                     items(items = filtered, key = { it.packageName }) { app ->
@@ -297,8 +297,6 @@ fun AppRoutingScreen(navController: NavController, viewModel: ConfigViewModel) {
                             },
                             onLongClick = { selected = setOf(app.packageName) }
                         )
-                    }
-                }
                     }
                 }
             }
