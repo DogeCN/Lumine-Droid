@@ -59,6 +59,10 @@ class ConfigRepository(private val context: Context) {
             result = restoreAppLayerNat64(result)
             prefs.edit().putBoolean(KEY_NAT64_RESTORE, true).apply()
         }
+        if (!prefs.getBoolean(KEY_STALE_PIN_DROP, false)) {
+            result = dropStaleSeedPins(result)
+            prefs.edit().putBoolean(KEY_STALE_PIN_DROP, true).apply()
+        }
         if (result != parsed) saveConfigLocked(name, result)
         return result
     }
@@ -82,6 +86,26 @@ class ConfigRepository(private val context: Context) {
                 cur.nat64 == true -> domains
                 else -> domains + (key to cur.copy(nat64 = true))
             }
+        }
+        return if (domains == config.domainPolicies) config
+            else config.copy(domainPolicies = domains)
+    }
+
+    /** One-time cleanup of stale seed pins (see STALE_PIN_HOSTS):
+        groups pinned to dead origin IPs are dropped; Pixiv coverage
+        is kept via the NAT64-marked group (restore top-up or seed
+        key, whichever is present). */
+    private fun dropStaleSeedPins(config: LumineConfig): LumineConfig {
+        fun stalePinned(host: String?): Boolean =
+            host?.split(',')?.any { it.trim().trimStart('^') in STALE_PIN_HOSTS } == true
+
+        var domains = config.domainPolicies
+        val before = domains
+        domains = domains.filterValues { !stalePinned(it.host) }
+        if (domains != before &&
+            PIXIV_SEED_KEY !in domains && PIXIV_RESTORE_KEY !in domains
+        ) {
+            domains = domains + (PIXIV_SEED_KEY to Policy(nat64 = true))
         }
         return if (domains == config.domainPolicies) config
             else config.copy(domainPolicies = domains)
@@ -505,6 +529,21 @@ class ConfigRepository(private val context: Context) {
         private const val KEY_CRASH_COUNTER = "crash_restart_counter"
         private const val KEY_CRASH_WINDOW_START = "crash_restart_window_start"
         private const val KEY_NAT64_RESTORE = "nat64_refusal_restore_v1"
+        private const val KEY_STALE_PIN_DROP = "stale_seed_pin_drop_v1"
+
+        // Pixiv's origin moved behind Cloudflare; the seed's pinned
+        // 210.140.139.x hosts no longer answer, stranding installs
+        // that carry them. The seed now marks Pixiv NAT64 without a
+        // pin (real DNS). The pornhub pin is likewise dead. Match by
+        // exact stale host so user-customized groups survive.
+        private val STALE_PIN_HOSTS = setOf(
+            "210.140.139.183", "210.140.139.152",
+            "210.140.139.135", "210.140.139.185",
+            "66.254.114.41"
+        )
+        private const val PIXIV_SEED_KEY =
+            "*.pixiv.net;pixiv.net;*.pximg.net;pximg.net;a.pixiv.org;d.pixiv.org"
+        private const val PIXIV_RESTORE_KEY = "*.pixiv.net;pixiv.net;*.pximg.net;pximg.net"
 
         // Groups carrying the app-layer refusal nat64 mark in the seed
         // config (see restoreAppLayerNat64). Keys must match the seed
