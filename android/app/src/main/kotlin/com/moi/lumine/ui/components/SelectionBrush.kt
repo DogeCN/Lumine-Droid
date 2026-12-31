@@ -43,7 +43,7 @@ internal class BrushController<T>(
         val list = rects()
         val hit = list.firstOrNull { (_, r) ->
             pos.x >= r.left && pos.x < r.right && pos.y >= r.top && pos.y < r.bottom
-        } ?: return
+        } ?: return 0
         anchored = true
         anchor = pos
         base = selected() ?: emptySet()
