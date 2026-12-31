@@ -38,6 +38,7 @@ import java.util.concurrent.TimeoutException
 import mobile.AppRouteResolver // This will be available after gomobile bind
 import mobile.Mobile
 import org.json.JSONObject
+import android.content.res.Configuration
 
 class LumineVpnService : VpnService() {
 
@@ -744,6 +745,32 @@ class LumineVpnService : VpnService() {
                     expandedViews.setTextViewText(R.id.notif_udp, udp.toString())
                     expandedViews.setTextViewText(R.id.notif_ipv6, ipv6Text)
                     expandedViews.setTextViewText(R.id.notif_warp, warpText)
+                    if (Build.VERSION.SDK_INT >= 31) {
+                        // RemoteViews day/night color resources resolve
+                        // inverted under SystemUI inflation; set the
+                        // text color deterministically from this
+                        // process's uiMode instead (XML colors are the
+                        // pre-31 fallback).
+                        val nightMode = (resources.configuration.uiMode and
+                            Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+                        val textColor = resources.getColor(
+                            if (nightMode) android.R.color.primary_text_light
+                            else android.R.color.primary_text_dark,
+                            theme
+                        )
+                        listOf(
+                            R.id.notif_down_label, R.id.notif_down,
+                            R.id.notif_up_label, R.id.notif_up
+                        ).forEach { collapsedViews.setTextColor(it, textColor) }
+                        listOf(
+                            R.id.notif_down_label, R.id.notif_down,
+                            R.id.notif_up_label, R.id.notif_up,
+                            R.id.notif_tcp_label, R.id.notif_tcp,
+                            R.id.notif_udp_label, R.id.notif_udp,
+                            R.id.notif_ipv6_label, R.id.notif_ipv6,
+                            R.id.notif_warp_label, R.id.notif_warp
+                        ).forEach { expandedViews.setTextColor(it, textColor) }
+                    }
                     Triple(collapsed, expanded, collapsedViews to expandedViews)
                 }.getOrNull() ?: continue
                 if (snapshot.second != lastShown) {

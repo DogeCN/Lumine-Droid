@@ -11,6 +11,8 @@ import androidx.compose.ui.input.pointer.pointerInput
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.max
 import kotlin.math.min
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 
 /**
  * Geometric drag-brush multi-selection: after a long-press, the
@@ -90,6 +92,7 @@ internal class BrushController<T>(
 @Composable
 internal fun Modifier.selectionBrush(controller: BrushController<*>): Modifier {
     val currentController = rememberUpdatedState(controller)
+    val haptic = LocalHapticFeedback.current
     return pointerInput(Unit) {
         awaitPointerEventScope {
             while (true) {
@@ -133,6 +136,7 @@ internal fun Modifier.selectionBrush(controller: BrushController<*>): Modifier {
 
                 // Long-press reached: enter brush mode, claim the
                 // rest of the stroke.
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                 currentController.value.start(down.position)
                 last.consume()
                 while (true) {
