@@ -17,9 +17,13 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.border
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DragHandle
 import androidx.compose.material.icons.filled.Language
@@ -58,6 +62,9 @@ import com.moi.lumine.ui.ConfigViewModel
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.pointer.pointerInput
+import com.moi.lumine.ui.components.BrushController
 import sh.calvin.reorderable.rememberReorderableLazyListState
 import sh.calvin.reorderable.ReorderableItem
 import java.net.InetAddress
@@ -87,7 +94,8 @@ fun ProxiesScreen(navController: NavController, viewModel: ConfigViewModel) {
     var profiles by remember { mutableStateOf(loadProfiles(context)) }
     var editing by remember { mutableStateOf<Nat64Profile?>(null) }
     var showAdd by remember { mutableStateOf(false) }
-    var deleting by remember { mutableStateOf<Nat64Profile?>(null) }
+    var selectedIds by remember { mutableStateOf<Set<String>?>(null) }
+    var showDeleteSelected by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf<String?>(null) }
     var testResults by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var testingIds by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -111,14 +119,30 @@ fun ProxiesScreen(navController: NavController, viewModel: ConfigViewModel) {
 
     Scaffold(
         topBar = {
+            val sel = selectedIds
             TopAppBar(
-                title = { Text("NAT64 设置") },
+                title = { Text(if (sel != null) "已选 ${sel.size} 项" else "NAT64 设置") },
                 navigationIcon = {
-                    IconButton(onClick = { navController.popBackStack() }) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
+                    if (sel != null) {
+                        IconButton(onClick = { selectedIds = null }) {
+                            Icon(Icons.Default.Close, contentDescription = "退出选择")
+                        }
+                    } else {
+                        IconButton(onClick = { navController.popBackStack() }) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
+                        }
                     }
                 },
                 actions = {
+                    if (sel != null) {
+                        IconButton(onClick = { showDeleteSelected = true }) {
+                            Icon(
+                                Icons.Default.Delete,
+                                contentDescription = "删除选中",
+                                tint = MaterialTheme.colorScheme.error
+                            )
+                        }
+                    } else {
                     if (testingIds.isNotEmpty()) {
                         Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
                             CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
@@ -146,6 +170,7 @@ fun ProxiesScreen(navController: NavController, viewModel: ConfigViewModel) {
                     }
                     IconButton(onClick = { showAdd = true }, enabled = ipv6Ok) {
                         Icon(Icons.Default.Add, contentDescription = "添加")
+                    }
                     }
                 }
             )
@@ -226,9 +251,38 @@ fun ProxiesScreen(navController: NavController, viewModel: ConfigViewModel) {
                     list.add(to.index, v)
                     profiles = list
                 }
+                fun toggleSelected(id: String) {
+                    val sel = selectedIds
+                    if (sel == null) {
+                        selectedIds = setOf(id)
+                        return
+                    }
+                    val next = if (id in sel) sel - id else sel + id
+                    selectedIds = next.takeIf { it.isNotEmpty() }
+                }
+                val brush = BrushController(
+                    ids = { profiles.map { it.id } },
+                    selected = { selectedIds },
+                    onChange = { selectedIds = it }
+                )
+                fun indexAt(posY: Float): Int? =
+                    lazyListState.layoutInfo.visibleItemsInfo.firstOrNull {
+                        posY >= it.offset && posY < it.offset + it.size
+                    }?.index
                 LazyColumn(
                     state = lazyListState,
-                    modifier = Modifier.weight(1f).padding(top = 12.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(top = 12.dp)
+                        .pointerInput(lazyListState) {
+                            detectDragGesturesAfterLongPress(
+                                onDragStart = { off -> indexAt(off.y)?.let { brush.start(it) } },
+                                onDrag = { change, _ ->
+                                    change.consume()
+                                    indexAt(change.position.y)?.let { brush.dragTo(it) }
+                                }
+                            )
+                        },
                     contentPadding = PaddingValues(bottom = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
@@ -241,8 +295,12 @@ fun ProxiesScreen(navController: NavController, viewModel: ConfigViewModel) {
                                 dragHandleModifier = Modifier.draggableHandle(
                                     onDragStopped = { save(profiles) }
                                 ),
-                                onClick = { if (ipv6Ok) editing = profile },
-                                onDelete = { deleting = profile }
+                                selected = selectedIds?.contains(profile.id) == true,
+                                onClick = {
+                                    if (selectedIds != null) toggleSelected(profile.id)
+                                    else if (ipv6Ok) editing = profile
+                                },
+                                onLongClick = { toggleSelected(profile.id) }
                             )
                         }
                     }
@@ -280,36 +338,48 @@ fun ProxiesScreen(navController: NavController, viewModel: ConfigViewModel) {
             }
         )
     }
-    deleting?.let { p ->
+    if (showDeleteSelected) {
+        val sel = selectedIds ?: emptySet()
         AlertDialog(
-            onDismissRequest = { deleting = null },
-            title = { Text("删除") },
-            text = { Text("删除该配置？") },
+            onDismissRequest = { showDeleteSelected = false },
+            title = { Text("删除配置") },
+            text = { Text("删除选中的 ${sel.size} 个配置？") },
             confirmButton = {
                 TextButton(onClick = {
-                    save(profiles.filter { it.id != p.id })
-                    deleting = null
-                }) { Text("确定") }
+                    save(profiles.filter { it.id !in sel })
+                    selectedIds = null
+                    showDeleteSelected = false
+                }) { Text("删除", color = MaterialTheme.colorScheme.error) }
             },
-            dismissButton = { TextButton(onClick = { deleting = null }) { Text("取消") } }
+            dismissButton = { TextButton(onClick = { showDeleteSelected = false }) { Text("取消") } }
         )
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun Nat64ProfileCard(
     profile: Nat64Profile,
     resultLabel: String?,
     testing: Boolean,
     dragHandleModifier: Modifier,
+    selected: Boolean = false,
     onClick: () -> Unit,
-    onDelete: () -> Unit
+    onLongClick: () -> Unit = {}
 ) {
     val scheme = MaterialTheme.colorScheme
     Card(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable { onClick() },
+            .then(
+                if (selected) {
+                    Modifier.border(1.5.dp, scheme.primary, MaterialTheme.shapes.extraLarge)
+                } else {
+                    Modifier
+                }
+            )
+            .clip(MaterialTheme.shapes.extraLarge)
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick),
         shape = MaterialTheme.shapes.extraLarge,
         colors = CardDefaults.cardColors(
             containerColor = scheme.surfaceContainer
@@ -337,7 +407,7 @@ internal fun Nat64ProfileCard(
             Column(
                 modifier = Modifier
                     .weight(1f)
-                    .padding(start = 16.dp, top = 12.dp, bottom = 12.dp, end = 4.dp)
+                    .padding(start = 16.dp, end = 12.dp, top = 12.dp, bottom = 12.dp)
             ) {
                 Text(
                     profile.name,
@@ -363,13 +433,6 @@ internal fun Nat64ProfileCard(
                         modifier = Modifier.padding(top = 4.dp)
                     )
                 }
-            }
-            IconButton(onClick = onDelete) {
-                Icon(
-                    Icons.Default.Delete,
-                    contentDescription = "删除",
-                    tint = scheme.error
-                )
             }
         }
     }

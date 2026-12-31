@@ -1,7 +1,10 @@
 package com.moi.lumine.ui.screens
 
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,6 +22,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DragHandle
 import androidx.compose.material.icons.filled.Speed
@@ -58,6 +62,9 @@ import com.moi.lumine.ui.ConfigViewModel
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.pointer.pointerInput
+import com.moi.lumine.ui.components.BrushController
 import sh.calvin.reorderable.rememberReorderableLazyListState
 import sh.calvin.reorderable.ReorderableItem
 import mobile.Mobile
@@ -91,7 +98,8 @@ fun DnsScreen(navController: NavController, viewModel: ConfigViewModel) {
     var nextId by remember { mutableStateOf(entries.size) }
     var editingIdx by remember { mutableStateOf<Int?>(null) }
     var showAdd by remember { mutableStateOf(false) }
-    var deletingIdx by remember { mutableStateOf<Int?>(null) }
+    var selectedIds by remember { mutableStateOf<Set<Int>?>(null) }
+    var showDeleteSelected by remember { mutableStateOf(false) }
     var testing by remember { mutableStateOf(false) }
     var results by remember { mutableStateOf<Map<Int, String>>(emptyMap()) }
     var notice by remember { mutableStateOf<String?>(null) }
@@ -153,25 +161,42 @@ fun DnsScreen(navController: NavController, viewModel: ConfigViewModel) {
 
     Scaffold(
         topBar = {
+            val sel = selectedIds
             TopAppBar(
-                title = { Text("DNS 设置") },
+                title = { Text(if (sel != null) "已选 ${sel.size} 项" else "DNS 设置") },
                 navigationIcon = {
-                    IconButton(onClick = { navController.popBackStack() }) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
+                    if (sel != null) {
+                        IconButton(onClick = { selectedIds = null }) {
+                            Icon(Icons.Default.Close, contentDescription = "退出选择")
+                        }
+                    } else {
+                        IconButton(onClick = { navController.popBackStack() }) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
+                        }
                     }
                 },
                 actions = {
-                    if (testing) {
-                        Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
-                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                    if (sel != null) {
+                        IconButton(onClick = { showDeleteSelected = true }) {
+                            Icon(
+                                Icons.Default.Delete,
+                                contentDescription = "删除选中",
+                                tint = MaterialTheme.colorScheme.error
+                            )
                         }
                     } else {
-                        IconButton(onClick = { testAll(nodes) }, enabled = nodes.isNotEmpty()) {
-                            Icon(Icons.Default.Speed, contentDescription = "全部测试")
+                        if (testing) {
+                            Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                            }
+                        } else {
+                            IconButton(onClick = { testAll(nodes) }, enabled = nodes.isNotEmpty()) {
+                                Icon(Icons.Default.Speed, contentDescription = "全部测试")
+                            }
                         }
-                    }
-                    IconButton(onClick = { showAdd = true }) {
-                        Icon(Icons.Default.Add, contentDescription = "添加节点")
+                        IconButton(onClick = { showAdd = true }) {
+                            Icon(Icons.Default.Add, contentDescription = "添加节点")
+                        }
                     }
                 }
             )
@@ -199,9 +224,38 @@ fun DnsScreen(navController: NavController, viewModel: ConfigViewModel) {
                     entries = list
                     results = emptyMap()
                 }
+                fun toggleSelected(id: Int) {
+                    val sel = selectedIds
+                    if (sel == null) {
+                        selectedIds = setOf(id)
+                        return
+                    }
+                    val next = if (id in sel) sel - id else sel + id
+                    selectedIds = next.takeIf { it.isNotEmpty() }
+                }
+                val brush = BrushController(
+                    ids = { entries.map { it.id } },
+                    selected = { selectedIds },
+                    onChange = { selectedIds = it }
+                )
+                fun indexAt(posY: Float): Int? =
+                    lazyListState.layoutInfo.visibleItemsInfo.firstOrNull {
+                        posY >= it.offset && posY < it.offset + it.size
+                    }?.index
                 LazyColumn(
                     state = lazyListState,
-                    modifier = Modifier.weight(1f).padding(top = 12.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(top = 12.dp)
+                        .pointerInput(lazyListState) {
+                            detectDragGesturesAfterLongPress(
+                                onDragStart = { off -> indexAt(off.y)?.let { brush.start(it) } },
+                                onDrag = { change, _ ->
+                                    change.consume()
+                                    indexAt(change.position.y)?.let { brush.dragTo(it) }
+                                }
+                            )
+                        },
                     contentPadding = PaddingValues(bottom = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
@@ -215,8 +269,11 @@ fun DnsScreen(navController: NavController, viewModel: ConfigViewModel) {
                                 dragHandleModifier = Modifier.draggableHandle(
                                     onDragStopped = { persist(entries.map { it.upstream }) }
                                 ),
-                                onClick = { editingIdx = index },
-                                onDelete = { deletingIdx = index }
+                                selected = selectedIds?.contains(entry.id) == true,
+                                onClick = {
+                                    if (selectedIds != null) toggleSelected(entry.id) else editingIdx = index
+                                },
+                                onLongClick = { toggleSelected(entry.id) }
                             )
                         }
                     }
@@ -264,42 +321,54 @@ fun DnsScreen(navController: NavController, viewModel: ConfigViewModel) {
             }
         )
     }
-    deletingIdx?.let { idx ->
+    if (showDeleteSelected) {
+        val sel = selectedIds ?: emptySet()
         AlertDialog(
-            onDismissRequest = { deletingIdx = null },
+            onDismissRequest = { showDeleteSelected = false },
             title = { Text("删除 DNS 节点") },
-            text = { Text("删除该节点？") },
+            text = { Text("删除选中的 ${sel.size} 个节点？") },
             confirmButton = {
                 TextButton(onClick = {
-                    val list = entries.filterIndexed { i, _ -> i != idx }
+                    val list = entries.filter { it.id !in sel }
                     if (list.isEmpty()) {
                         notice = "至少需要保留一个 DNS 节点"
                     } else {
                         entries = list
                         persist(list.map { it.upstream })
                     }
-                    deletingIdx = null
-                }) { Text("确定") }
+                    selectedIds = null
+                    showDeleteSelected = false
+                }) { Text("删除", color = MaterialTheme.colorScheme.error) }
             },
-            dismissButton = { TextButton(onClick = { deletingIdx = null }) { Text("取消") } }
+            dismissButton = { TextButton(onClick = { showDeleteSelected = false }) { Text("取消") } }
         )
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun DnsNodeCard(
     upstream: DnsUpstream,
     typeLabel: String,
     result: String?,
     dragHandleModifier: Modifier,
+    selected: Boolean = false,
     onClick: () -> Unit,
-    onDelete: () -> Unit
+    onLongClick: () -> Unit = {}
 ) {
     val scheme = MaterialTheme.colorScheme
     Card(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable { onClick() },
+            .then(
+                if (selected) {
+                    Modifier.border(1.5.dp, scheme.primary, MaterialTheme.shapes.extraLarge)
+                } else {
+                    Modifier
+                }
+            )
+            .clip(MaterialTheme.shapes.extraLarge)
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick),
         shape = MaterialTheme.shapes.extraLarge,
         colors = CardDefaults.cardColors(
             containerColor = scheme.surfaceContainer
@@ -327,7 +396,7 @@ internal fun DnsNodeCard(
             Column(
                 modifier = Modifier
                     .weight(1f)
-                    .padding(start = 16.dp, top = 12.dp, bottom = 12.dp)
+                    .padding(start = 16.dp, end = 12.dp, top = 12.dp, bottom = 12.dp)
             ) {
                 Text(
                     upstream.addr,
@@ -370,13 +439,6 @@ internal fun DnsNodeCard(
                         modifier = Modifier.padding(top = 4.dp)
                     )
                 }
-            }
-            IconButton(onClick = onDelete) {
-                Icon(
-                    Icons.Default.Delete,
-                    contentDescription = "删除",
-                    tint = scheme.error
-                )
             }
         }
     }
