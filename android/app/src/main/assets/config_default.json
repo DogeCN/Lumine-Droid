@@ -188,8 +188,7 @@
       "mode": "tls-rf"
     },
     "*.facebook.com;*.facebook.net;*.fb.com;*.fbcdn.net;*.fbsbx.com;*.meta.ai;*.meta.com;facebook.com;facebook.net;fb.com;fbcdn.net;fbsbx.com;meta.ai;meta.com": {
-      "mode": "tls-rf",
-      "nat64": true
+      "mode": "tls-rf"
     },
     "*.files.mastodon.social;files.mastodon.social": {
       "host": "151.101.129.91",
