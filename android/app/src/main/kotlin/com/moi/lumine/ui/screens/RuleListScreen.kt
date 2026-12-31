@@ -20,7 +20,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
@@ -75,8 +74,6 @@ import com.moi.lumine.ui.ConfigViewModel
 import com.moi.lumine.ui.Screen
 import com.moi.lumine.ui.components.BrushController
 import com.moi.lumine.ui.components.selectionBrush
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.runtime.withFrameNanos
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
@@ -90,16 +87,6 @@ fun RuleListScreen(navController: NavController, viewModel: ConfigViewModel) {
     LaunchedEffect(pagerState.currentPage) { viewModel.ruleListPage = pagerState.currentPage }
     val tab = if (pagerState.currentPage == 0) "domain" else "ip"
     var selected by remember { mutableStateOf<Set<String>?>(null) }
-    // Defer the pager's first composition by one frame after the
-    // rule lists are ready so the heavy staggered-grid measure
-    // does not land on the navigation transition frame.
-    var pagerReady by remember { mutableStateOf(false) }
-    LaunchedEffect(ruleList.ready) {
-        if (ruleList.ready) {
-            withFrameNanos { }
-            pagerReady = true
-        }
-    }
 
     val domainRules = ruleList.domainRules
     val ipRules = ruleList.ipRules
@@ -180,20 +167,10 @@ fun RuleListScreen(navController: NavController, viewModel: ConfigViewModel) {
                 ipCount = ipRules.size
             )
 
-            if (!ruleList.ready || !pagerReady) {
-                Box(
-                    modifier = Modifier.weight(1f).fillMaxWidth(),
-                    contentAlignment = Alignment.Center
-                ) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(24.dp),
-                        strokeWidth = 2.dp
-                    )
-                }
-            } else HorizontalPager(
+            HorizontalPager(
                 state = pagerState,
                 modifier = Modifier.weight(1f),
-                beyondViewportPageCount = 0,
+                beyondViewportPageCount = 1,
                 userScrollEnabled = selected == null,
                 flingBehavior = PagerDefaults.flingBehavior(
                     state = pagerState,

@@ -544,11 +544,11 @@ private fun mapNat64ForTest(ip: String, prefix: String): String {
 private suspend fun nat64ProbeLabel(prefix: String): String {
     // Staged test, so a failure says where the translated path
     // dies: TCP connect to the synthesized address vs TLS
-    // handshake over it. Device logs show real Go dials of NAT64
-    // candidates timing out at connect (i/o timeout before any
-    // TLS or fragmentation), and this probe shares that physical
-    // IPv6 path (the app's own UID bypasses the tunnel), so it
-    // isolates the gateway leg from the tunnel entirely.
+    // handshake over it, with and without SNI. Device evidence:
+    // connect succeeds, the SNI-bearing handshake is reset, and
+    // curl to the same synthesized address with an IP-literal
+    // URL (no SNI) completes a full TLS session — so the
+    // synthesized leg is being reset on SNI detection.
     return withContext(Dispatchers.IO) {
         val targets = listOf(
             Triple("1.1.1.1", 443, "one.one.one.one"),
@@ -557,10 +557,38 @@ private suspend fun nat64ProbeLabel(prefix: String): String {
         )
         val factory = SSLSocketFactory.getDefault() as SSLSocketFactory
         var connectOK = 0
-        var tlsOK = 0
-        var best: Long? = null
+        var tlsWithSni = 0
+        var tlsAny = 0
+        var bestWith: Long? = null
+        var bestAny: Long? = null
         var hsCause: String? = null
         var sawUnreachable = false
+
+        fun handshake(mapped: String, port: Int, sni: String?): Throwable? {
+            return runCatching {
+                Socket().use { raw ->
+                    raw.connect(InetSocketAddress(mapped, port), 3000)
+                    val ssl = factory.createSocket(raw, mapped, port, true) as SSLSocket
+                    ssl.soTimeout = 3000
+                    ssl.sslParameters = ssl.sslParameters.apply {
+                        serverNames = if (sni == null) emptyList() else listOf(SNIHostName(sni))
+                    }
+                    ssl.startHandshake()
+                    ssl.close()
+                }
+                true
+            }.exceptionOrNull()
+        }
+
+        fun noteBest(ms: Long, withSni: Boolean) {
+            val curAny = bestAny
+            if (curAny == null || ms < curAny) bestAny = ms
+            if (withSni) {
+                val curWith = bestWith
+                if (curWith == null || ms < curWith) bestWith = ms
+            }
+        }
+
         for ((ip, port, sni) in targets) {
             val mapped = mapNat64ForTest(ip, prefix)
             if (!mapped.contains(':')) continue
@@ -576,21 +604,15 @@ private suspend fun nat64ProbeLabel(prefix: String): String {
                 continue
             }
             connectOK++
-            val hsError = runCatching {
-                Socket().use { raw ->
-                    raw.connect(InetSocketAddress(mapped, port), 3000)
-                    val ssl = factory.createSocket(raw, mapped, port, true) as SSLSocket
-                    ssl.soTimeout = 3000
-                    ssl.sslParameters = ssl.sslParameters.apply {
-                        serverNames = listOf(SNIHostName(sni))
-                    }
-                    ssl.startHandshake()
-                    ssl.close()
-                }
-                true
-            }.exceptionOrNull()
-            if (hsError != null && hsCause == null) {
-                val m = hsError.message.orEmpty().lowercase()
+            val err1 = handshake(mapped, port, sni)
+            if (err1 == null) {
+                tlsWithSni++
+                tlsAny++
+                noteBest((System.nanoTime() - start) / 1_000_000, withSni = true)
+                continue
+            }
+            if (hsCause == null) {
+                val m = err1.message.orEmpty().lowercase()
                 hsCause = when {
                     "timed out" in m || "timeout" in m -> "超时"
                     "reset" in m || "broken pipe" in m -> "重置"
@@ -598,16 +620,14 @@ private suspend fun nat64ProbeLabel(prefix: String): String {
                     else -> "其他"
                 }
             }
-            val ok = hsError == null
-            if (ok) {
-                tlsOK++
-                val ms = (System.nanoTime() - start) / 1_000_000
-                val cur = best
-                if (cur == null || ms < cur) best = ms
+            if (handshake(mapped, port, null) == null) {
+                tlsAny++
+                noteBest((System.nanoTime() - start) / 1_000_000, withSni = false)
             }
         }
         when {
-            tlsOK >= 2 -> "${best}ms"
+            tlsWithSni >= 2 -> "${bestWith}ms"
+            tlsAny >= 2 -> "${bestAny}ms·无SNI"
             connectOK > 0 -> "握手失败·${hsCause ?: "未知"}"
             sawUnreachable -> "无IPv6路由"
             else -> "连接失败"

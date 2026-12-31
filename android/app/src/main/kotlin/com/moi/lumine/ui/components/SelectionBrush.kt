@@ -33,11 +33,14 @@ internal class BrushController<T>(
     private var anchor = Offset.Zero
     private var base: Set<T> = emptySet()
     private var value = true
+    private var anchorItem: T? = null
 
     /** True when [pos] lands inside any known item rectangle. */
     fun covers(pos: Offset): Boolean = rects().any { (_, r) ->
         pos.x >= r.left && pos.x < r.right && pos.y >= r.top && pos.y < r.bottom
     }
+
+    fun selectedCount(): Int = selected()?.size ?: 0
 
     fun start(pos: Offset): Int {
         val list = rects()
@@ -45,18 +48,20 @@ internal class BrushController<T>(
             pos.x >= r.left && pos.x < r.right && pos.y >= r.top && pos.y < r.bottom
         } ?: return 0
         anchored = true
+        anchorItem = hit.first
         anchor = pos
         base = selected() ?: emptySet()
         value = hit.first !in base
         return paint(pos)
     }
 
-    fun dragTo(pos: Offset) {
-        if (anchored) paint(pos)
+    fun dragTo(pos: Offset): Int {
+        return if (anchored) paint(pos) else 0
     }
 
     fun end() {
         anchored = false
+        anchorItem = null
     }
 
     private fun paint(pos: Offset): Int {
@@ -68,8 +73,25 @@ internal class BrushController<T>(
             max(anchor.x, pos.x),
             max(anchor.y, pos.y)
         ).inflate(2f)
+        // Always include the anchor item's current rect: layout
+        // shifts mid-gesture must not drop the anchor out of the
+        // painted set (observed: entry painted then immediately
+        // unpainted itself after a shift above the grid).
+        val anchorRect = anchorItem?.let { key ->
+            rects().firstOrNull { it.first == key }?.second
+        }
+        val effBox = if (anchorRect != null) {
+            Rect(
+                min(box.left, anchorRect.left),
+                min(box.top, anchorRect.top),
+                max(box.right, anchorRect.right),
+                max(box.bottom, anchorRect.bottom)
+            )
+        } else {
+            box
+        }
         val hit = rects()
-            .filter { it.second.overlaps(box) }
+            .filter { it.second.overlaps(effBox) }
             .map { it.first }
         val next = if (value) base + hit else base - hit.toSet()
         onChange(next.takeIf { it.isNotEmpty() })
@@ -156,8 +178,10 @@ internal fun Modifier.selectionBrush(
                     val ch = ev.changes.firstOrNull() ?: break
                     ch.consume()
                     if (!ch.pressed) break
-                    currentController.value.dragTo(ch.position)
+                    val n = currentController.value.dragTo(ch.position)
+                    onDebug?.invoke("框选拖动中，命中 $n 项")
                 }
+                onDebug?.invoke("抬手结束，当前已选 ${currentController.value.selectedCount()} 项")
                 currentController.value.end()
             }
         }

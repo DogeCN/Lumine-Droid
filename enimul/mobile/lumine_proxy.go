@@ -195,15 +195,23 @@ func (p *LumineProxy) DialContext(ctx context.Context, m *metadata.Metadata) (re
 		if viaWarp {
 			return sc, nil
 		}
-		switch plan.Policy.Mode {
+		wrapPlan := plan
+		if usedLevel == levelNAT64 && wrapPlan.Policy.Mode != lumine.ModeTLSRF {
+			// Translated legs get reset on an unfragmented,
+			// SNI-bearing ClientHello (probe: handshake reset
+			// with SNI, success without); force record
+			// fragmentation on every NAT64 connection.
+			wrapPlan.Policy.Mode = lumine.ModeTLSRF
+		}
+		switch wrapPlan.Policy.Mode {
 		case lumine.ModeTTLD:
 			if !learnedMode {
 				logger.Info("Downgrading ttl-d to raw in direct bridge for stability")
 				return sc, nil
 			}
-			return lumine.WrapTCPConn(sc, plan, logger), nil
+			return lumine.WrapTCPConn(sc, wrapPlan, logger), nil
 		default:
-			return lumine.WrapTCPConn(sc, plan, logger), nil
+			return lumine.WrapTCPConn(sc, wrapPlan, logger), nil
 		}
 	}
 

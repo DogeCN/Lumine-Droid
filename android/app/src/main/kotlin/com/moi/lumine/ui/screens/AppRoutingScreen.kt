@@ -243,14 +243,12 @@ fun AppRoutingScreen(navController: NavController, viewModel: ConfigViewModel) {
                 shape = MaterialTheme.shapes.large
             )
 
-            if (brushDebug.isNotEmpty()) {
-                Text(
-                    text = "框选诊断：$brushDebug",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 6.dp)
-                )
-            }
+            Text(
+                text = if (brushDebug.isEmpty()) "" else "框选诊断：$brushDebug",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 6.dp).height(20.dp)
+            )
 
             val sel = selected
 

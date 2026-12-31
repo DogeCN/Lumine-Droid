@@ -747,16 +747,17 @@ class LumineVpnService : VpnService() {
                     expandedViews.setTextViewText(R.id.notif_warp, warpText)
                     runCatching {
                     if (Build.VERSION.SDK_INT >= 31) {
-                        // RemoteViews day/night color resources resolve
-                        // inverted under SystemUI inflation; set the
-                        // text color deterministically from this
-                        // process's uiMode instead (XML colors are the
-                        // pre-31 fallback).
+                        // Device-verified: both the XML day/night
+                        // resources and this uiMode read resolve
+                        // inverted for notification custom views
+                        // (dark panel renders dark text and vice
+                        // versa), so the mapping is flipped here
+                        // and in the XML colors to land correctly.
                         val nightMode = (resources.configuration.uiMode and
                             Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
                         val textColor = resources.getColor(
-                            if (nightMode) android.R.color.primary_text_light
-                            else android.R.color.primary_text_dark,
+                            if (nightMode) android.R.color.primary_text_dark
+                            else android.R.color.primary_text_light,
                             theme
                         )
                         listOf(
