@@ -83,11 +83,10 @@ jobs:
             exit 0
           fi
           notes="$(cat <<EOF
-          Lumine Android test APK · built by CI run ${SHIP_RUN}; release metadata commit \`${GITHUB_SHA}\`.
+          设备测试包 · 源 CI run ${SHIP_RUN} · 提交 ${GITHUB_SHA}
 
-          **Validation:** Go tests and race checks, Android debug APK build and unit tests, APK package/signature/ABI checks, and Android emulator instrumentation tests (6 cases, 0 failures).
-
-          This is a prerelease test build. Configuration edits apply to the running VPN core when supported; NAT64 defaults are configured on the Network tab, and individual rules inherit by default or can override/disable NAT64.
+          相对上一测试包的增量见该提交的 commit 信息。
+          **安装注意**：本包为 release 构建，签名与历史 debug 测试包不同——若提示签名不一致，请先卸载旧包再装（应用数据会被清除）。日志保持 DEBUG 全量，测试反馈请附完整日志。
           EOF
           )"
           assets=("$apk")

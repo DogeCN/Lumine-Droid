@@ -59,14 +59,28 @@
   "domain_policies": {
     "arena.ai": {
       "mode": "tls-rf",
-      "nat64_prefix": "2001:67c:2960:6464::"
+      "nat64": true
     },
     "*.arena.ai": {
       "mode": "tls-rf",
-      "nat64_prefix": "2001:67c:2960:6464::"
+      "nat64": true
     },
     "xwfpeb16ii.cloudflare-gateway.com": {
       "host": "cdn.rpnet.cc"
     }
-  }
+  },
+  "nat64_nodes": [
+    {
+      "name": "level66",
+      "prefix": "2001:67c:2960:6464::"
+    },
+    {
+      "name": "nat64.net",
+      "prefix": "2a01:4f9:c010:3f02:64::"
+    },
+    {
+      "name": "ZTVI",
+      "prefix": "2602:fc59:11:64::"
+    }
+  ]
 }

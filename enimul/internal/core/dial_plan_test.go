@@ -12,35 +12,35 @@ var testLogger = newLogger("[test] ")
 
 func withDialPlanFixtures(t *testing.T) {
 	t.Helper()
-	origDomainMatcher := domainMatcher
-	origHostsMatcher := hostsMatcher
-	origIPMatcher := ipMatcher
-	origIPv6Matcher := ipv6Matcher
+	origDomainMatcher := domainMatcher.Load()
+	origHostsMatcher := hostsMatcher.Load()
+	origIPMatcher := ipMatcher.Load()
+	origIPv6Matcher := ipv6Matcher.Load()
 	origDefaultPolicy := defaultPolicy
-	origGFWMatcher := gfwDomainMatcher
-	origGFWBypass := gfwBypassMatcher
+	origGFWMatcher := gfwDomainMatcher.Load()
+	origGFWBypass := gfwBypassMatcher.Load()
 	origV4 := defaultFakeIPv4Store
 	origV6 := defaultFakeIPv6Store
 	origExchange := dnsExchange
 	t.Cleanup(func() {
-		domainMatcher = origDomainMatcher
-		hostsMatcher = origHostsMatcher
-		ipMatcher = origIPMatcher
-		ipv6Matcher = origIPv6Matcher
+		domainMatcher.Store(origDomainMatcher)
+		hostsMatcher.Store(origHostsMatcher)
+		ipMatcher.Store(origIPMatcher)
+		ipv6Matcher.Store(origIPv6Matcher)
 		defaultPolicy = origDefaultPolicy
-		gfwDomainMatcher = origGFWMatcher
-		gfwBypassMatcher = origGFWBypass
+		gfwDomainMatcher.Store(origGFWMatcher)
+		gfwBypassMatcher.Store(origGFWBypass)
 		defaultFakeIPv4Store = origV4
 		defaultFakeIPv6Store = origV6
 		dnsExchange = origExchange
 	})
 
-	domainMatcher = addrtrie.NewDomainMatcher[*Policy]()
-	hostsMatcher = addrtrie.NewDomainMatcher[string]()
-	ipMatcher = addrtrie.NewIPv4Trie[*Policy]()
-	ipv6Matcher = addrtrie.NewIPv6Trie[*Policy]()
-	gfwDomainMatcher = addrtrie.NewDomainMatcher[struct{}]()
-	gfwBypassMatcher = addrtrie.NewDomainMatcher[struct{}]()
+	domainMatcher.Store(addrtrie.NewDomainMatcher[*Policy]())
+	hostsMatcher.Store(addrtrie.NewDomainMatcher[string]())
+	ipMatcher.Store(addrtrie.NewIPv4Trie[*Policy]())
+	ipv6Matcher.Store(addrtrie.NewIPv6Trie[*Policy]())
+	gfwDomainMatcher.Store(addrtrie.NewDomainMatcher[struct{}]())
+	gfwBypassMatcher.Store(addrtrie.NewDomainMatcher[struct{}]())
 	defaultFakeIPv4Store = mustNewFakeIPStore(fakeIPv4CIDR)
 	defaultFakeIPv6Store = mustNewFakeIPStore(fakeIPv6CIDR)
 	defaultPolicy = Policy{Mode: ModeDirect, DNSMode: DNSModeDefault, Host: unsetString, MapTo: unsetString, Port: unsetInt}
@@ -91,7 +91,7 @@ func TestPlanRequestPreserveDomainTargetWithoutHostsEntry(t *testing.T) {
 
 func TestPlanRequestAppliesGFWFallbackForUnmatchedListedDomain(t *testing.T) {
 	withDialPlanFixtures(t)
-	gfwDomainMatcher.Add("*blocked.example", struct{}{})
+	gfwDomainMatcher.Load().Add("*blocked.example", struct{}{})
 	stubDNSExchangeA(net.IPv4(203, 0, 113, 50))
 
 	plan, err := PlanRequest(RequestContext{Host: "blocked.example", Port: 443}, testLogger)
@@ -122,10 +122,47 @@ func TestPlanRequestAppliesPlainFallbackForUnlistedDomain(t *testing.T) {
 	}
 }
 
+// RuleMatched is the learning gate: a user-rule hit must set it,
+// the GFW-list fallback synthesis must not (even though the
+// fallback also flips MatchedDomain), and plain fallback neither.
+func TestPlanRequestRuleMatched(t *testing.T) {
+	withDialPlanFixtures(t)
+	domainMatcher.Load().Add("rule.example", &Policy{Mode: ModeDirect, Host: unsetString, MapTo: unsetString, Port: unsetInt})
+	gfwDomainMatcher.Load().Add("*blocked.example", struct{}{})
+	stubDNSExchangeA(net.IPv4(203, 0, 113, 60))
+
+	plan, err := PlanRequest(RequestContext{Host: "rule.example", Port: 443}, testLogger)
+	if err != nil {
+		t.Fatalf("PlanRequest(rule.example) returned error: %v", err)
+	}
+	if !plan.RuleMatched {
+		t.Error("user domain rule hit must set RuleMatched")
+	}
+
+	plan, err = PlanRequest(RequestContext{Host: "blocked.example", Port: 443}, testLogger)
+	if err != nil {
+		t.Fatalf("PlanRequest(blocked.example) returned error: %v", err)
+	}
+	if !plan.MatchedDomain {
+		t.Error("GFW fallback should still count as MatchedDomain")
+	}
+	if plan.RuleMatched {
+		t.Error("GFW fallback synthesis must not set RuleMatched")
+	}
+
+	plan, err = PlanRequest(RequestContext{Host: "plain.example", Port: 443}, testLogger)
+	if err != nil {
+		t.Fatalf("PlanRequest(plain.example) returned error: %v", err)
+	}
+	if plan.RuleMatched {
+		t.Error("unmatched domain must not set RuleMatched")
+	}
+}
+
 func TestPlanRequestExplicitDomainRuleSkipsFallback(t *testing.T) {
 	withDialPlanFixtures(t)
-	domainMatcher.Add("rule.example", &Policy{Mode: ModeDirect, Host: unsetString, MapTo: unsetString, Port: unsetInt})
-	gfwDomainMatcher.Add("*rule.example", struct{}{}) // also GFW-listed; explicit rule must win
+	domainMatcher.Load().Add("rule.example", &Policy{Mode: ModeDirect, Host: unsetString, MapTo: unsetString, Port: unsetInt})
+	gfwDomainMatcher.Load().Add("*rule.example", struct{}{}) // also GFW-listed; explicit rule must win
 	stubDNSExchangeA(net.IPv4(203, 0, 113, 52))
 
 	plan, err := PlanRequest(RequestContext{Host: "rule.example", Port: 443}, testLogger)
@@ -146,7 +183,7 @@ func TestPlanRequestExplicitDomainRuleSkipsFallback(t *testing.T) {
 // would crash the mobile proxy on every single blocked connection.
 func TestPlanRequestBlockedDomainDoesNotPanic(t *testing.T) {
 	withDialPlanFixtures(t)
-	domainMatcher.Add("blocked-rule.example", &Policy{Mode: ModeBlock, Host: unsetString, MapTo: unsetString, Port: unsetInt})
+	domainMatcher.Load().Add("blocked-rule.example", &Policy{Mode: ModeBlock, Host: unsetString, MapTo: unsetString, Port: unsetInt})
 
 	plan, err := PlanRequest(RequestContext{Host: "blocked-rule.example", Port: 443}, testLogger)
 	if err != nil {
@@ -159,7 +196,7 @@ func TestPlanRequestBlockedDomainDoesNotPanic(t *testing.T) {
 
 func TestPlanRequestDirectIPTargetMatchesIPPolicy(t *testing.T) {
 	withDialPlanFixtures(t)
-	ipMatcher.Insert("203.0.113.0/24", &Policy{Mode: ModeDirect, Host: unsetString, MapTo: unsetString, Port: unsetInt})
+	ipMatcher.Load().Insert("203.0.113.0/24", &Policy{Mode: ModeDirect, Host: unsetString, MapTo: unsetString, Port: unsetInt})
 
 	plan, err := PlanRequest(RequestContext{Host: "203.0.113.9", Port: 443}, testLogger)
 	if err != nil {
@@ -175,7 +212,7 @@ func TestPlanRequestDirectIPTargetMatchesIPPolicy(t *testing.T) {
 
 func TestPlanRequestRecoversFakeIPToDomain(t *testing.T) {
 	withDialPlanFixtures(t)
-	domainMatcher.Add("app.example", &Policy{Mode: ModeDirect, Host: unsetString, MapTo: unsetString, Port: unsetInt})
+	domainMatcher.Load().Add("app.example", &Policy{Mode: ModeDirect, Host: unsetString, MapTo: unsetString, Port: unsetInt})
 	stubDNSExchangeA(net.IPv4(203, 0, 113, 60))
 
 	fakeIP, err := defaultFakeIPv4Store.Allocate("app.example", 0)
@@ -209,5 +246,67 @@ func TestPlanAddressIsShorthandForPlanRequest(t *testing.T) {
 	}
 	if plan.OriginHost != "plain.example" {
 		t.Fatalf("unexpected origin host: %s", plan.OriginHost)
+	}
+}
+
+// A comma-separated host pin ("ip1,ip2") is a failover list: the plan
+// target stays the first entry (legacy single-value consumers dial
+// it), and TargetCandidates carries the whole list in order for the
+// dial loop, mirroring NAT64 pool failover.
+func TestPlanRequestPinnedHostListCandidates(t *testing.T) {
+	withDialPlanFixtures(t)
+	domainMatcher.Load().Add("relay.example", &Policy{
+		Mode: ModeDirect, Host: "203.0.113.1,203.0.113.2", MapTo: unsetString, Port: unsetInt,
+	})
+
+	plan, err := PlanRequest(RequestContext{
+		Source: RequestSourceMobile,
+		Host:   "relay.example",
+		Port:   443,
+	}, testLogger)
+	if err != nil {
+		t.Fatalf("PlanRequest returned error: %v", err)
+	}
+	if !plan.RuleMatched {
+		t.Error("RuleMatched = false, want true for an explicit pinned rule")
+	}
+	if plan.TargetHost != "203.0.113.1" {
+		t.Errorf("TargetHost = %q, want first pin entry 203.0.113.1", plan.TargetHost)
+	}
+	want := []string{"203.0.113.1:443", "203.0.113.2:443"}
+	if len(plan.TargetCandidates) != len(want) {
+		t.Fatalf("TargetCandidates = %v, want %v", plan.TargetCandidates, want)
+	}
+	for i := range want {
+		if plan.TargetCandidates[i] != want[i] {
+			t.Errorf("TargetCandidates[%d] = %q, want %q", i, plan.TargetCandidates[i], want[i])
+		}
+	}
+}
+
+func TestSplitHostList(t *testing.T) {
+	cases := []struct {
+		in   string
+		want []string
+	}{
+		{"8.137.102.117", []string{"8.137.102.117"}},
+		{"8.137.102.117,47.102.115.14", []string{"8.137.102.117", "47.102.115.14"}},
+		{"8.137.102.117, 47.102.115.14 ", []string{"8.137.102.117", "47.102.115.14"}},
+		{"self", []string{"self"}},
+		{"", []string{""}},
+	}
+	for _, tc := range cases {
+		got := splitHostList(tc.in)
+		if len(got) != len(tc.want) {
+			t.Fatalf("splitHostList(%q) = %v, want %v", tc.in, got, tc.want)
+		}
+		for i := range got {
+			if got[i] != tc.want[i] {
+				t.Errorf("splitHostList(%q)[%d] = %q, want %q", tc.in, i, got[i], tc.want[i])
+			}
+		}
+		if firstHostEntry(tc.in) != tc.want[0] {
+			t.Errorf("firstHostEntry(%q) = %q, want %q", tc.in, firstHostEntry(tc.in), tc.want[0])
+		}
 	}
 }

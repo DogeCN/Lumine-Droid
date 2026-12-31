@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Notification small icon: the app's diamond ring (same path as
+     the launcher foreground), as a monochrome silhouette. The
+     system tints it; evenOdd keeps the center hollow. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#FFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M54,20L20,54l34,34l34,-34L54,20zM54,34.14L73.86,54L54,73.86L34.14,54L54,34.14z" />
+</vector>

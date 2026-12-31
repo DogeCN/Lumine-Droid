@@ -5,36 +5,30 @@ import (
 	"testing"
 )
 
-func TestSessionConnectionStatsTrackOpenAndClose(t *testing.T) {
-	tcpBefore := SnapshotStats().ActiveTCPConns
-	left, right := net.Pipe()
-	wrappedTCP := NewSessionConn(left)
-	if got := SnapshotStats().ActiveTCPConns; got != tcpBefore+1 {
-		t.Fatalf("active TCP connections after open = %d, want %d", got, tcpBefore+1)
+// Regression: ResetStats zeroes the gauges at core (re)start while
+// the previous engine's conns close asynchronously afterwards; the
+// gauge must floor at zero instead of going negative (the home
+// badge showed a negative TCP count).
+func TestActiveGaugeFloorsAtZeroAfterReset(t *testing.T) {
+	ResetStats()
+	a, b := net.Pipe()
+	defer b.Close()
+	conn := NewSessionConn(a)
+	if got := SnapshotStats().TCPActive; got != 1 {
+		t.Fatalf("after wrap: tcp_active=%d, want 1", got)
 	}
-	if err := wrappedTCP.Close(); err != nil {
-		t.Fatalf("close wrapped TCP connection: %v", err)
+	ResetStats()
+	if err := conn.Close(); err != nil {
+		t.Fatal(err)
 	}
-	_ = wrappedTCP.Close()
-	_ = right.Close()
-	if got := SnapshotStats().ActiveTCPConns; got != tcpBefore {
-		t.Fatalf("active TCP connections after close = %d, want %d", got, tcpBefore)
+	if got := SnapshotStats().TCPActive; got != 0 {
+		t.Fatalf("after reset+close: tcp_active=%d, want 0", got)
 	}
-
-	udpBefore := SnapshotStats().ActiveUDPConns
-	packet, err := net.ListenPacket("udp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen for UDP stats test: %v", err)
+	// Double close must not decrement twice either.
+	if err := conn.Close(); err != nil {
+		t.Fatal(err)
 	}
-	wrappedUDP := NewSessionPacketConn(packet)
-	if got := SnapshotStats().ActiveUDPConns; got != udpBefore+1 {
-		t.Fatalf("active UDP connections after open = %d, want %d", got, udpBefore+1)
-	}
-	if err := wrappedUDP.Close(); err != nil {
-		t.Fatalf("close wrapped UDP connection: %v", err)
-	}
-	_ = wrappedUDP.Close()
-	if got := SnapshotStats().ActiveUDPConns; got != udpBefore {
-		t.Fatalf("active UDP connections after close = %d, want %d", got, udpBefore)
+	if got := SnapshotStats().TCPActive; got != 0 {
+		t.Fatalf("after double close: tcp_active=%d, want 0", got)
 	}
 }

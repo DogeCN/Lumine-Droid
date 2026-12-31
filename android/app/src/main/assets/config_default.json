@@ -3,8 +3,6 @@
   "socks5_address": "127.0.0.1:1080",
   "http_address": "127.0.0.1:1225",
   "dns": {
-    "type": "https",
-    "addr": "https://xwfpeb16ii.cloudflare-gateway.com/dns-query",
     "client_timeout": "5s",
     "wait_timeout": "400ms",
     "min_rtt": "",
@@ -13,7 +11,13 @@
     "disable_cache": false,
     "cache_capacity": 4096,
     "edns0_subnet": "",
-    "doh_socks5_addr": ""
+    "doh_socks5_addr": "",
+    "upstreams": [
+      {
+        "type": "https",
+        "addr": "https://xwfpeb16ii.cloudflare-gateway.com/dns-query"
+      }
+    ]
   },
   "ttl_probing": {
     "fake_ttl_rules": "0-1;3=3;5-1;8-2;13-3;20=18",
@@ -40,7 +44,8 @@
     "single_timeout": "500ms",
     "minor_ver": 4,
     "dns_cache_ttl": "3600s",
-    "ttl_cache_ttl": "86400s"
+    "ttl_cache_ttl": "86400s",
+    "sniff_override": "policy_exists"
   },
   "ip_policies": {
     "10.0.0.0/8;172.16.0.0/12;192.168.0.0/16;fc00::/7": {
@@ -78,7 +83,7 @@
     },
     "*.admin.microsoft.com;*.bingapis.com;*.login.live.com;*.login.microsoftonline.com;*.m365.cloud.microsoft;*.strate.office.com;admin.microsoft.com;bingapis.com;login.live.com;login.microsoftonline.com;m365.cloud.microsoft;strate.office.com": {
       "mode": "direct",
-      "nat64_prefix": "2001:67c:2960:6464::"
+      "nat64": true
     },
     "*.ads.nicovideo.jp;ads.nicovideo.jp;browser.events.data.msn.cn;collector.github.com;imp.pixiv.net;nav-edge.smartscreen.microsoft.com": {
       "mode": "block"
@@ -87,8 +92,8 @@
       "mode": "direct",
       "dns_mode": "prefer_ipv4"
     },
-    "*.ai.dev;*.android.com;*.blogblog.com;*.blogger.com;*.blogspot.com;*.chrome.com;*.chromium.org;*.ggpht.com;*.gmail.com;*.golang.org;*.goo.gl;*.google;*.google.com;*.google.com.hk;*.google.dev;*.googleapis.com;*.googlesource.com;*.googleusercontent.com;*.gstatic.com;*.gvt1.com;*.translate.goog;*.withgoogle.com;*.youtu.be;*.youtube-nocookie.com;*.youtube.com;*.ytimg.com;ai.dev;android.com": {
-      "host": "8.137.102.117",
+    "*.ai.dev;*.android.com;*.blogblog.com;*.blogger.com;*.blogspot.com;*.chrome.com;*.chromium.org;*.ggpht.com;*.gmail.com;*.golang.org;*.goo.gl;*.google;*.google.com;*.google.com.hk;*.google.dev;*.googleapis.com;*.googlesource.com;*.googleusercontent.com;*.gstatic.com;*.gvt1.com;*.translate.goog;*.withgoogle.com;ai.dev;android.com": {
+      "host": "8.137.102.117,47.102.115.14",
       "http_status": 302,
       "tls13_only": true
     },
@@ -118,7 +123,7 @@
     },
     "*.arena.ai;*.character.ai;*.chatgpt.com;*.claude.ai;*.grok.com;*.openai.com;*.poe.com;*.x.ai;arena.ai;character.ai;chatgpt.com;claude.ai;grok.com;openai.com;poe.com;x.ai": {
       "mode": "tls-rf",
-      "nat64_prefix": "2001:67c:2960:6464::"
+      "nat64": true
     },
     "*.arxiv.org;arxiv.org": {
       "host": "151.101.131.42",
@@ -142,8 +147,12 @@
       "mode": "tls-rf"
     },
     "*.clients6.google.com;clients6.google.com": {
-      "host": "47.102.115.14",
+      "host": "47.102.115.14,8.137.102.117",
       "mode": "tls-rf"
+    },
+    "*.youtu.be;*.youtube-nocookie.com;*.youtube.com;*.ytimg.com;youtu.be;youtube-nocookie.com;youtube.com;youtubei.googleapis.com": {
+      "mode": "warp",
+      "block_udp_443": false
     },
     "*.cms-assets.xboxservices.com;cms-assets.xboxservices.com": {
       "host": "150.171.110.131",
@@ -184,7 +193,7 @@
     },
     "*.facebook.com;*.facebook.net;*.fb.com;*.fbcdn.net;*.fbsbx.com;*.meta.ai;*.meta.com;facebook.com;facebook.net;fb.com;fbcdn.net;fbsbx.com;meta.ai;meta.com": {
       "mode": "tls-rf",
-      "nat64_prefix": "2001:67c:2960:6464::"
+      "nat64": true
     },
     "*.files.mastodon.social;files.mastodon.social": {
       "host": "151.101.129.91",
@@ -198,7 +207,9 @@
       "host": "146.75.48.133"
     },
     "*.googlevideo.com": {
-      "dns_mode": "prefer_ipv6"
+      "dns_mode": "prefer_ipv4",
+      "block_udp_443": false,
+      "mode": "warp"
     },
     "*.indiatimes.com;*.instagram.com;*.istockphoto.com;*.jtvnw.net;*.lemonde.fr;*.libgen.li;*.linkedin.com;*.m.me;*.matrix.org;*.messenger.com;*.nadeko.net;*.nerdvpn.de;*.netflix.com;*.nicovideo.jp;*.npmjs.com;*.nyaa.si;*.oculus.com;*.openstreetmap.org;*.osm.org;*.playboyplus.com;*.playstation.com;*.private-user-images.githubusercontent.com;*.prod-publishers-content.s3.us-east-1.amazonaws.com": {
       "mode": "tls-rf"
@@ -251,10 +262,6 @@
     },
     "*.okx.com;okx.com": {
       "host": "8.212.101.92",
-      "mode": "tls-rf"
-    },
-    "*.pornhub.com;pornhub.com": {
-      "host": "66.254.114.41",
       "mode": "tls-rf"
     },
     "*.proton.me;*.pub.towardsai.net;*.public.api.bsky.app;*.pwc.com;*.pypi.org;*.quora.com;*.realm-a.x.com;*.realm-b.x.com;*.redd.it;*.reddit.com;*.redditmedia.com;*.redditstatic.com;*.redlib.perennialte.ch;*.registry.hub.docker.com;*.restofworld.org;*.reuters.com;*.reuters.tv;*.roblox.com;*.rule34.com;*.scdn.co;*.scmp.com;*.shutterstock.com;*.signal.org;*.slack.com;*.soundcloud.com;*.spoti.fi": {
@@ -323,8 +330,8 @@
       "host": "94.231.223.5",
       "mode": "tls-rf"
     },
-    "a.pixiv.org;d.pixiv.org": {
-      "host": "210.140.139.183"
+    "*.pixiv.net;pixiv.net;*.pximg.net;pximg.net;a.pixiv.org;d.pixiv.org": {
+      "mode": "warp"
     },
     "abs-0.twimg.com": {
       "host": "146.75.48.159"
@@ -339,17 +346,14 @@
     "api.github.com": {
       "host": "20.207.73.85"
     },
-    "app-api.pixiv.net;app.pixiv.net;oauth.secure.pixiv.net;pixiv.net;pixiv.pximg.net;www.pixiv.net": {
-      "host": "210.140.139.152"
-    },
     "archive.org;www.archive.org": {
       "host": "207.241.225.120"
     },
     "blog.adeelahmad.net;bloomberg.com;cdn.bsky.app;cdn.openai.com;cdninstagram.com;chat-ws.x.com;chat.mistral.ai;community.steamstatic.com;deviantart.com;discord.gg;docker.io;ehgt.org;ehwiki.org;element.io;epicgames.com;etsy.com;events.bsky.app;external-content.duckduckgo.com;fastly.restofworld.org;files.bbci.co.uk;fp.dropbox.com;githubassets.com;gitlab.com;go.trouter.skype.com;hitomi.la": {
       "mode": "tls-rf"
     },
-    "blogblog.com;blogger.com;blogspot.com;chrome.com;chromium.org;gmail.com;golang.org;goo.gl;google.com;google.com.hk;google.dev;googleapis.com;googlesource.com;googleusercontent.com;gstatic.com;gvt1.com;translate.goog;withgoogle.com;youtu.be;youtube-nocookie.com;youtube.com": {
-      "host": "8.137.102.117",
+    "blogblog.com;blogger.com;blogspot.com;chrome.com;chromium.org;gmail.com;golang.org;goo.gl;google.com;google.com.hk;google.dev;googleapis.com;googlesource.com;googleusercontent.com;gstatic.com;gvt1.com;translate.goog;withgoogle.com": {
+      "host": "8.137.102.117,47.102.115.14",
       "http_status": 302,
       "tls13_only": true
     },
@@ -362,12 +366,6 @@
     },
     "huggingface.co;i-scmp.com;imgur.com;indiatimes.com;instagram.com;istockphoto.com;jtvnw.net;lemonde.fr;libgen.li;linkedin.com;m.me;matrix.org;messenger.com;nadeko.net;nerdvpn.de;netflix.com;nicovideo.jp;npmjs.com;nyaa.si;oculus.com;openstreetmap.org;osm.org;playboyplus.com;playstation.com;private-user-images.githubusercontent.com;prod-publishers-content.s3.us-east-1.amazonaws.com;proton.me": {
       "mode": "tls-rf"
-    },
-    "i.pximg.net;img-works.pximg.net;s.pximg.net": {
-      "host": "210.140.139.135"
-    },
-    "lc-event.pixiv.net": {
-      "host": "210.140.139.185"
     },
     "objects-origin.githubusercontent.com": {
       "host": "140.82.113.22"
@@ -421,5 +419,20 @@
     "zws5-1.web.telegram.org;zws5.web.telegram.org": {
       "host": "149.154.170.200"
     }
-  }
+  },
+  "nat64_nodes": [
+    {
+      "name": "level66",
+      "prefix": "2001:67c:2960:6464::"
+    },
+    {
+      "name": "nat64.net",
+      "prefix": "2a01:4f9:c010:3f02:64::"
+    },
+    {
+      "name": "ZTVI",
+      "prefix": "2602:fc59:11:64::"
+    }
+  ],
+  "block_udp_443": true
 }

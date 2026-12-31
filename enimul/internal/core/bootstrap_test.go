@@ -79,9 +79,9 @@ func TestPickBootstrapIPFallsBackToFirstWhenNoIPv4(t *testing.T) {
 
 func TestDoHWithoutHostsBootstrapsOriginalName(t *testing.T) {
 	withFakeIPFixtures(t)
-	oldHosts, oldLookup := hostsMatcher, bootstrapLookupIP
-	t.Cleanup(func() { hostsMatcher = oldHosts; bootstrapLookupIP = oldLookup })
-	hostsMatcher = addrtrie.NewDomainMatcher[string]()
+	oldHosts, oldLookup := hostsMatcher.Load(), bootstrapLookupIP
+	t.Cleanup(func() { hostsMatcher.Store(oldHosts); bootstrapLookupIP = oldLookup })
+	hostsMatcher.Store(addrtrie.NewDomainMatcher[string]())
 	bootstrapLookupIP = func(_ context.Context, host string) ([]net.IPAddr, error) {
 		if host != "resolver.example" {
 			t.Fatalf("unexpected host %q", host)

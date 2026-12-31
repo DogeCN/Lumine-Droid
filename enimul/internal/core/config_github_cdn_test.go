@@ -3,39 +3,76 @@ package core
 import (
 	"encoding/json"
 	"os"
+	"strings"
 	"testing"
 )
 
-// GitHub CDN addresses can change with DNS and geographic routing. Keep these
-// policies on TLS record fragmentation, but never pin them to one stale IP.
-func TestGitHubCDNPoliciesUseDNSInsteadOfFixedHost(t *testing.T) {
+// The shipped seed config carries the full rule table again: rules
+// are the primary routing mechanism (host pins, IP redirects and
+// desync parameters included), and runtime exit learning is only a
+// fallback for traffic no rule matches. Guard the invariants that
+// must hold regardless of table edits:
+//   - the DNS gateway bootstrap host pin (infrastructure),
+//   - the block mark survives and never combines with nat64,
+//   - a group never both pins a host and opts into NAT64 (the pin
+//     names a concrete endpoint; NAT64 synthesis would rewrite it),
+//   - the app-layer refusal marks survive: targets that reject
+//     mainland IPs at the HTTP layer (AI services, Meta, Microsoft
+//     login) cannot be fixed by L4 learning, because the TCP
+//     connection succeeds and the refusal is an HTTP 403. Pixiv is
+//     intentionally not in that list: it runs the WARP exit, which
+//     is measured working for it.
+func TestSeedConfigShipsFullRuleTable(t *testing.T) {
 	raw, err := os.ReadFile(configDefaultPath)
 	if err != nil {
 		t.Fatalf("read %s: %v", configDefaultPath, err)
 	}
-	var conf rawDefaultConfig
+	var conf struct {
+		DomainPolicies map[string]Policy `json:"domain_policies"`
+		IPPolicies     map[string]Policy `json:"ip_policies"`
+	}
 	if err := json.Unmarshal(raw, &conf); err != nil {
 		t.Fatalf("parse %s: %v", configDefaultPath, err)
 	}
-	matcher := buildDomainMatcherFrom(t, &conf)
-
+	check := func(section string, policies map[string]Policy) {
+		for key, policy := range policies {
+			if key == "xwfpeb16ii.cloudflare-gateway.com" {
+				if policy.Host != "cdn.rpnet.cc" {
+					t.Errorf("%s: gateway bootstrap host = %q, want cdn.rpnet.cc", section, policy.Host)
+				}
+				continue
+			}
+			if policy.Mode == ModeBlock && policy.NAT64.IsTrue() {
+				t.Errorf("%s: %q block mark also carries nat64", section, key)
+			}
+			if policy.NAT64.IsTrue() && policy.Host != "" && policy.Host != unsetString {
+				t.Errorf("%s: %q carries both nat64 and host pin %q", section, key, policy.Host)
+			}
+		}
+	}
+	check("domain_policies", conf.DomainPolicies)
+	check("ip_policies", conf.IPPolicies)
+	if len(conf.DomainPolicies) == 0 {
+		t.Error("seed domain_policies empty: expected the full shipped rule table")
+	}
+	if !strings.Contains(string(raw), `"mode": "block"`) && !strings.Contains(string(raw), `"mode":"block"`) {
+		t.Error("seed lost its block mark")
+	}
 	for _, domain := range []string{
-		"avatars.githubusercontent.com",
-		"camo.githubusercontent.com",
-		"marketplace-screenshots.githubusercontent.com",
-		"objects.githubusercontent.com",
-		"release-assets.githubusercontent.com",
+		"chatgpt.com", "claude.ai", "openai.com",
+		"facebook.com", "fbcdn.net",
+		"login.microsoftonline.com", "login.live.com",
 	} {
-		policy, ok := matcher.Find(domain)
-		if !ok {
-			t.Errorf("%s: no explicit GitHub CDN policy", domain)
-			continue
+		found := false
+		for key, policy := range conf.DomainPolicies {
+			for _, pattern := range strings.Split(key, ";") {
+				if pattern == domain && policy.NAT64.IsTrue() {
+					found = true
+				}
+			}
 		}
-		if policy.Mode != ModeTLSRF {
-			t.Errorf("%s: mode = %s, want tls-rf", domain, policy.Mode)
-		}
-		if policy.Host != "" && policy.Host != unsetString {
-			t.Errorf("%s: pinned host = %q; CDN must follow current DNS", domain, policy.Host)
+		if !found {
+			t.Errorf("seed lost app-layer nat64 mark for %s", domain)
 		}
 	}
 }

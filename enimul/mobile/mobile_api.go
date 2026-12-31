@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"strings"
 	"sync"
+	"time"
 
 	lumine "github.com/lzpls/enimul/internal/core"
 	"github.com/lzpls/enimul/internal/dial"
@@ -21,91 +23,58 @@ var (
 	mu           sync.Mutex
 	isRunning    bool
 
+	// pendingEngineStop signals completion of the most recent bounded
+	// engine stop (StopLumine caps its wait). StartLumine waits for it
+	// before touching the engine again, so rapid stop->start toggling
+	// cannot race engine teardown.
+	pendingEngineStop chan struct{}
+
 	// Log management
 	logMu      sync.Mutex
-	logRing    [2048]logRecord
-	logHead    int
-	logCount   int
-	logSeq     int64
-	logDropped int64
+	logEntries []string
+	maxLogs    = 500
 	mainLogger log.Logger
 )
 
 func init() {
 	mainLogger = lumine.NewSessionLogger("")
-}
-
-type logRecord struct {
-	Sequence int64  `json:"sequence"`
-	Line     string `json:"line"`
-}
-
-type logBatch struct {
-	Cursor  int64       `json:"cursor"`
-	Dropped int64       `json:"dropped"`
-	Entries []logRecord `json:"entries"`
+	// DNS upstreams marked via_warp dial through the WARP route.
+	lumine.SetWarpDialer(mobileWarpDialer{})
 }
 
 func pushLog(msg string) {
-	msg = strings.TrimRight(msg, "\r\n")
-	if msg == "" {
-		return
-	}
 	logMu.Lock()
 	defer logMu.Unlock()
-	logSeq++
-	if logCount == len(logRing) {
-		logRing[logHead] = logRecord{Sequence: logSeq, Line: msg}
-		logHead = (logHead + 1) % len(logRing)
-		logDropped++
-		return
+	logEntries = append(logEntries, msg)
+	if len(logEntries) > maxLogs {
+		logEntries = logEntries[1:]
 	}
-	index := (logHead + logCount) % len(logRing)
-	logRing[index] = logRecord{Sequence: logSeq, Line: msg}
-	logCount++
 }
 
-type logWriter struct{}
+type LogWriter struct{}
 
-func (w *logWriter) Write(p []byte) (n int, err error) {
+func (w *LogWriter) Write(p []byte) (n int, err error) {
 	pushLog(string(p))
 	writeSessionLog(p)
 	return len(p), nil
 }
 
-func GetLogsSince(cursor int64) string {
+func GetLogs() string {
 	logMu.Lock()
-	firstSequence := int64(0)
-	if logCount > 0 {
-		firstSequence = logRing[logHead].Sequence
+	defer logMu.Unlock()
+	if len(logEntries) == 0 {
+		return ""
 	}
-	batch := logBatch{Cursor: logSeq, Entries: make([]logRecord, 0, min(logCount, 512))}
-	if firstSequence > 0 && cursor < firstSequence-1 {
-		batch.Dropped = firstSequence - 1 - cursor
-		cursor = firstSequence - 1
+	var builder strings.Builder
+	for _, l := range logEntries {
+		builder.WriteString(l)
 	}
-	for i := 0; i < logCount && len(batch.Entries) < 512; i++ {
-		record := logRing[(logHead+i)%len(logRing)]
-		if record.Sequence > cursor {
-			batch.Entries = append(batch.Entries, record)
-		}
-	}
-	if len(batch.Entries) > 0 {
-		batch.Cursor = batch.Entries[len(batch.Entries)-1].Sequence
-	}
-	logMu.Unlock()
-	encoded, err := json.Marshal(batch)
-	if err != nil {
-		return `{"cursor":0,"dropped":0,"entries":[]}`
-	}
-	return string(encoded)
+	logEntries = nil
+	return builder.String()
 }
 
 func clearLogsLocked() {
-	logHead = 0
-	logCount = 0
-	logSeq = 0
-	logDropped = 0
+	logEntries = nil
 }
 
 func getWorkingDir() string {
@@ -138,15 +107,35 @@ func isSafeConfigName(name string) bool {
 	return true
 }
 
-func StartLumine(fd int, configName string) string {
+func StartLumine(fd int, configName string) (ret string) {
 	mu.Lock()
 	defer mu.Unlock()
+	defer func() {
+		if r := recover(); r != nil {
+			ret = fmt.Sprintf("start panic recovered: %v", r)
+			mainLogger.Error("StartLumine panic recovered: ", r)
+		}
+	}()
 
 	if getWorkingDir() == "" {
 		return "working directory not set"
 	}
 	if isRunning {
 		return ""
+	}
+	redirectRuntimeStderr()
+
+	// A previous bounded stop may still be draining the engine in its
+	// goroutine (StopLumine caps its wait at 5s). Starting the engine
+	// concurrently races that teardown and can abort the process —
+	// wait for it (bounded) before touching the engine again.
+	if pendingEngineStop != nil {
+		select {
+		case <-pendingEngineStop:
+		case <-time.After(10 * time.Second):
+			mainLogger.Error("previous engine stop still pending after 10s; starting anyway")
+		}
+		pendingEngineStop = nil
 	}
 
 	// E10: validate configName to prevent path traversal — only [A-Za-z0-9_-] allowed
@@ -169,40 +158,33 @@ func StartLumine(fd int, configName string) string {
 
 	// LoadConfig sets its configured output (normally stdout), so install the
 	// persistent mobile log writer after it has completed.
-	lumine.EnableHotReload()
-	lumine.SetLogWriter(&logWriter{})
+	lumine.SetLogWriter(&LogWriter{})
+	setLogFilesEnabled(true)
 	mainLogger.Info("Lumine mobile starting...")
 
-	engine.SetCustomProxy(&lumineProxy{})
+	engine.SetCustomProxy(&LumineProxy{})
 
-	// The engine's fdbased device takes the raw fd and closes it with a raw
-	// close(2), which bypasses Android's fdsan ownership bookkeeping. Passing
-	// the VpnService fd directly would leave a stale ownership tag that trips
-	// fdsan later when the fd number is reused. Duplicate the fd first so the
-	// engine owns an untagged copy; the original is closed by the Java side.
-	tunFd, err := dupFd(fd)
-	if err != nil {
-		lumine.SetLogWriter(nil)
-		lumine.DisableHotReload()
-		closeSessionLog()
-		return fmt.Sprintf("dup tun fd error: %v", err)
-	}
-	mainLogger.Info(fmt.Sprintf("tun fd provenance: original=%d engine_dup=%d (untagged, closed by engine on stop)", fd, tunFd))
+	// The passed fd is the VpnService PFD's own fd, owned by the
+	// Java side, which closes it exactly once after StopLumine.
+	// Go must never close this fd
+	// number: raw Go closes bypass fdsan bookkeeping, and when
+	// the number is later reused by a tracked allocation fdsan
+	// aborts the process with a spurious double-close (the
+	// silent death on Stop captured in 66-1 exports). The fork's
+	// FD.Close is a no-op for the fd for the same reason.
+	mainLogger.Info(fmt.Sprintf("tun fd provenance: engine_fd=%d (Java-owned PFD fd, closed by Java side once)", fd))
 
 	engine.Insert(&engine.Key{
-		Device:   fmt.Sprintf("fd://%d", tunFd),
+		Device:   fmt.Sprintf("fd://%d", fd),
 		LogLevel: "debug",
 		MTU:      1500,
 	})
 	if err = engine.StartErr(); err != nil {
 		engine.ClearCustomProxy()
-		_ = closeFd(tunFd)
-		lumine.SetLogWriter(nil)
-		lumine.DisableHotReload()
-		closeSessionLog()
 		return fmt.Sprintf("engine start error: %v", err)
 	}
 	isRunning = true
+	learnEngineStarted()
 	startWarpRoute(getWorkingDir())
 
 	return ""
@@ -211,47 +193,109 @@ func StartLumine(fd int, configName string) string {
 func StopLumine() {
 	mu.Lock()
 	defer mu.Unlock()
+	defer func() {
+		if r := recover(); r != nil {
+			mainLogger.Error("StopLumine panic recovered: ", r)
+		}
+	}()
 
 	if !isRunning {
 		stopWarpRoute()
 		SetAppRouteResolver(nil)
-		SetWarpRoutingEnabled(false)
 		return
 	}
 
-	_ = engine.StopErr()
-	engine.ClearCustomProxy()
+	// Detach the WARP route first: its probe/recovery goroutines and
+	// SOCKS sessions otherwise keep running (and racing client.Stop)
+	// while the engine tears down, which could abort the process
+	// mid-shutdown. Then bound the engine stop: tun2socks drains
+	// queued connections and can block for many seconds; a stuck
+	// stop must never wedge shutdown (callers block on this JNI
+	// call, and a wedged stop looks like a frozen then dying app).
+	// A panic raised by the engine stop is recovered in its own
+	// goroutine instead of killing the process. Trade-off: after a
+	// timeout the engine goroutine may still be finishing while the
+	// next start proceeds — rare, and far better than a dead stop.
 	stopWarpRoute()
+	// Clear the proxy override while _engineMu is still free: after
+	// the timeout below, the draining engine stop holds that mutex
+	// until its netstack empties, so clearing there would block for
+	// as long as the drain takes (observed ~117s during a network
+	// outage). In-flight dials during the drain fall back to the
+	// default dialer, which is fine while shutting down.
+	engine.ClearCustomProxy()
+	engineStopped := make(chan struct{})
+	pendingEngineStop = engineStopped
+	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				msg := fmt.Sprintf("engine stop panic recovered: %v\n%s", r, debug.Stack())
+				mainLogger.Error(msg)
+				writeSessionLog([]byte(msg + "\n"))
+			}
+			close(engineStopped)
+		}()
+		_ = engine.StopErr()
+	}()
+	select {
+	case <-engineStopped:
+	case <-time.After(5 * time.Second):
+		mainLogger.Error("engine stop did not finish within 5s; proceeding with shutdown")
+	}
 	SetAppRouteResolver(nil)
-	SetWarpRoutingEnabled(false)
 	lumine.StopIPPools()
 	dial.StopLocalAddrMonitor()
 	isRunning = false
 	lumine.SetLogWriter(nil)
 	closeSessionLog()
-	lumine.DisableHotReload()
+}
+
+// ReloadLumine hot-swaps the running core's configuration (policies,
+// DNS, NAT64 pool, TTL probing) from the saved config file without
+// dropping the TUN interface or established connections. It is a
+// no-op when the core is not running. Callers must persist and
+// validate the config first (see CheckConfig / repository save paths);
+// if the load fails midway the in-core state may be partially applied,
+// so surface the error and fall back to a full restart.
+func ReloadLumine(configName string) (ret string) {
+	mu.Lock()
+	defer mu.Unlock()
+	defer func() {
+		if r := recover(); r != nil {
+			ret = fmt.Sprintf("reload panic recovered: %v", r)
+			mainLogger.Error("ReloadLumine panic recovered: ", r)
+		}
+	}()
+
+	if !isRunning {
+		return ""
+	}
+	if !isSafeConfigName(configName) {
+		return fmt.Sprintf("invalid config name: %q (only [A-Za-z0-9_-] allowed)", configName)
+	}
+
+	configPath := filepath.Join(getWorkingDir(), configName+".json")
+	if _, _, err := lumine.LoadConfig(configPath); err != nil {
+		return fmt.Sprintf("reload config error: %v", err)
+	}
+	if err := lumine.ResetRuntimeState(); err != nil {
+		return fmt.Sprintf("reload config reset error: %v", err)
+	}
+	// LoadConfig just reset the core log writer to the config's output
+	// (stdout by default) — reinstall the mobile session writer or
+	// every hot reload silently freezes the persisted log file for
+	// the rest of the session (observed 05:02: the file froze at a
+	// mid-session save while traffic kept flowing).
+	lumine.SetLogWriter(&LogWriter{})
+	setLogFilesEnabled(true)
+	mainLogger.Info("config reloaded: ", configName)
+	return ""
 }
 
 func IsRunning() bool {
 	mu.Lock()
 	defer mu.Unlock()
 	return isRunning
-}
-
-// ApplyConfig validates and atomically applies rules, default policy, DNS
-// upstreams, NAT64 policy fields, and log level without touching the TUN.
-// Non-empty results distinguish rebuild_required: (recreate Android TUN routes)
-// from restart_required: (restart only the Go core while keeping the TUN open).
-func ApplyConfig(jsonContent string) string {
-	mu.Lock()
-	defer mu.Unlock()
-	if !isRunning {
-		return "core_not_running: start the VPN before applying a live config"
-	}
-	if err := lumine.ApplyHotConfigJSON(jsonContent); err != nil {
-		return err.Error()
-	}
-	return ""
 }
 
 func CheckConfig(jsonContent string) string {
@@ -277,22 +321,18 @@ func GetStats() string {
 	return lumine.SnapshotStats().JSON()
 }
 
-// GetTelemetry returns one compact JSON snapshot for Android UI sampling.
-func GetTelemetry() string {
-	stats := json.RawMessage(lumine.SnapshotStats().JSON())
-	logMu.Lock()
-	cursor, dropped := logSeq, logDropped
-	logMu.Unlock()
-	payload := struct {
-		Stats       json.RawMessage `json:"stats"`
-		LogCursor   int64           `json:"log_cursor"`
-		LogsDropped int64           `json:"logs_dropped"`
-	}{Stats: stats, LogCursor: cursor, LogsDropped: dropped}
-	encoded, err := json.Marshal(payload)
-	if err != nil {
-		return `{"stats":{},"log_cursor":0,"logs_dropped":0}`
+// GetLearnedEntries returns the learned-egress table as a JSON
+// array (see LearnedEntryExport) for the monitor screen.
+func GetLearnedEntries() string {
+	entries := LearnedEntriesSnapshot()
+	if entries == nil {
+		return "[]"
 	}
-	return string(encoded)
+	b, err := json.Marshal(entries)
+	if err != nil {
+		return "[]"
+	}
+	return string(b)
 }
 
 // TestDNSUpstream queries a signed known-answer domain using the selected transport.
@@ -303,6 +343,32 @@ func TestDNSUpstream(upstreamType, addr string) string {
 // TestDNSUpstreamWithBootstrap additionally pins DoH dialing to a bootstrap IP
 // without changing the endpoint hostname used for TLS verification.
 func TestDNSUpstreamWithBootstrap(upstreamType, addr, bootstrapIP string) string {
+	return probeDNSUpstreamJSON(lumine.DNSUpstream{
+		Type:        upstreamType,
+		Addr:        addr,
+		BootstrapIP: bootstrapIP,
+	})
+}
+
+// TestDNSUpstreamViaWarp probes like TestDNSUpstreamWithBootstrap but
+// the connection goes through the WARP tunnel, matching how a
+// via_warp-configured node is actually used.
+func TestDNSUpstreamViaWarp(upstreamType, addr, bootstrapIP string) string {
+	return probeDNSUpstreamJSON(lumine.DNSUpstream{
+		Type:        upstreamType,
+		Addr:        addr,
+		BootstrapIP: bootstrapIP,
+		ViaWarp:     true,
+	})
+}
+
+func probeDNSUpstreamJSON(upstream lumine.DNSUpstream) (ret string) {
+	defer func() {
+		if r := recover(); r != nil {
+			ret = `{"ok":false,"error":"probe panic recovered"}`
+			mainLogger.Error("DNS probe panic recovered: ", r)
+		}
+	}()
 	result := struct {
 		OK       bool     `json:"ok"`
 		RTTMS    int64    `json:"rtt_ms"`
@@ -310,11 +376,7 @@ func TestDNSUpstreamWithBootstrap(upstreamType, addr, bootstrapIP string) string
 		DNSSECAD bool     `json:"dnssec_ad"`
 		Error    string   `json:"error,omitempty"`
 	}{}
-	probe, err := lumine.ProbeDNSUpstreamDetailed(lumine.DNSUpstream{
-		Type:        upstreamType,
-		Addr:        addr,
-		BootstrapIP: bootstrapIP,
-	})
+	probe, err := lumine.ProbeDNSUpstreamDetailed(upstream)
 	if err != nil {
 		result.Error = err.Error()
 	} else {

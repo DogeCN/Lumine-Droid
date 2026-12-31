@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strconv"
 	"sync/atomic"
+	"time"
 
 	"github.com/lzpls/enimul/internal/dial"
 	E "github.com/lzpls/enimul/internal/errors"
@@ -46,6 +47,10 @@ func handleTunnel(
 			}
 		}
 	} else {
+		// Bound the sniffing phase (peek + first record) so a peer that
+		// trickles a ClientHello cannot hold the connection forever.
+		// Cleared again as soon as dispatch finishes.
+		_ = cliConn.SetReadDeadline(time.Now().Add(10 * time.Second))
 		br := bufio.NewReader(cliConn)
 		peekBytes, err := br.Peek(10)
 		if err != nil {
@@ -85,6 +90,7 @@ func handleTunnel(
 		} else {
 			logger.Info("Unknown protocol")
 		}
+		_ = cliConn.SetReadDeadline(time.Time{})
 		if dstConn == nil {
 			dstConn, err = dial.DialTCPTimeout(target, p.ConnectTimeout)
 			if err != nil {
@@ -207,16 +213,48 @@ func handleHTTP(
 func handleTLS(logger log.Logger, recordLen int,
 	p *Policy, originHost, oldTarget, target, originPort string,
 	br *bufio.Reader, cliConn, dstConn net.Conn) (_ net.Conn, _ bool) {
-	snapshot := CurrentRoutingSnapshot()
 	record := make([]byte, recordLen)
-	if _, err := io.ReadFull(br, record); err != nil {
-		logger.Error("Read first record: ", err)
+	n, readErr := io.ReadFull(br, record)
+	if readErr != nil && n == 0 {
+		logger.Error("Read first record: ", readErr)
 		return
 	}
-	prtVer, sniStart, sniLen, hasKeyShare, hasECH, err := parseClientHello(record)
-	if err != nil {
-		logger.Error("Parse record: ", err)
-		return
+	var (
+		prtVer      []byte
+		sniStart    int
+		sniLen      int
+		hasKeyShare bool
+		hasECH      bool
+		parseErr    error
+		err         error
+	)
+	if readErr == nil {
+		prtVer, sniStart, sniLen, hasKeyShare, hasECH, parseErr = parseClientHello(record)
+	}
+	if readErr != nil || parseErr != nil {
+		// Sniffing must never break a connection it does not understand:
+		// forward the bytes already consumed to the origin target and
+		// let the remainder of the stream flow untouched (the caller
+		// continues from the buffered reader). This covers fragmented
+		// ClientHellos, multi-record hellos, and non-standard stacks.
+		if readErr != nil {
+			logger.Error("Read first record (passthrough): ", readErr)
+		} else {
+			logger.Error("Parse record (passthrough): ", parseErr)
+		}
+		if dstConn == nil {
+			var derr error
+			dstConn, derr = dial.DialTCPTimeout(target, p.ConnectTimeout)
+			if derr != nil {
+				logger.Error("Passthrough dial to ", target, " failed: ", derr)
+				return
+			}
+		}
+		if _, werr := dstConn.Write(record[:n]); werr != nil {
+			logger.Error("Passthrough write: ", werr)
+			return
+		}
+		return dstConn, true
 	}
 	if p.Mode == ModeTLSAlert {
 		sendTLSAlert(logger, cliConn, prtVer, tlsAlertAccessDenied, tlsAlertLevelFatal)
@@ -239,7 +277,7 @@ func handleTLS(logger log.Logger, recordLen int,
 		logger.Info("Mismatched SNI: ", sniStr)
 		switch p.SniffOverrideMode {
 		case SniffOverrideRouteOnly:
-			if sniPolicy, exists := snapshot.DomainMatcher.Find(sniStr); exists {
+			if sniPolicy, exists := findDomainPolicy(sniStr); exists {
 				if sniPolicy.Mode == ModeBlock {
 					logger.Info("Connection blocked: ", sniStr)
 					return
@@ -253,8 +291,8 @@ func handleTLS(logger log.Logger, recordLen int,
 				logger.Info("New policy: ", p)
 			}
 		case SniffOverrideAlways, SniffOverridePolicyExists:
-			newDst, sniPolicy, failed, blocked, policyNotExists := genPolicyFrom(
-				snapshot, logger, sniStr, false, p.SniffOverrideMode == SniffOverridePolicyExists)
+			newDst, sniPolicy, failed, blocked, policyNotExists := genPolicy(
+				logger, sniStr, false, p.SniffOverrideMode == SniffOverridePolicyExists)
 			switch {
 			case failed:
 				logger.Error("Failed to generate SNI policy; falling back to origin")
@@ -301,7 +339,7 @@ func handleTLS(logger log.Logger, recordLen int,
 	}
 
 	switch mode {
-	case ModeDirect, ModeRaw:
+	case ModeDirect, ModeRaw, ModeWarp:
 		if _, err = dstConn.Write(record); err != nil {
 			logger.Error("Send ClientHello directly: ", err)
 			return

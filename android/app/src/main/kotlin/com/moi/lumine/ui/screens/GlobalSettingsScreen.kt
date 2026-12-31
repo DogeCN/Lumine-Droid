@@ -1,205 +1,284 @@
 package com.moi.lumine.ui.screens
 
-import android.content.Intent
-import android.net.Uri
-import android.os.PowerManager
-import android.provider.Settings
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.material.icons.filled.Save
+import androidx.compose.material.icons.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.navigation.NavController
+import com.moi.lumine.model.desyncOf
+import com.moi.lumine.model.egressOf
+import com.moi.lumine.model.encodeEgressDesync
 import com.moi.lumine.ui.ConfigViewModel
+import com.moi.lumine.ui.Screen
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun GlobalSettingsScreen(navController: NavController, viewModel: ConfigViewModel) {
-    val context = LocalContext.current
-    val lifecycleOwner = LocalLifecycleOwner.current
     val config by viewModel.currentConfig.collectAsState()
-    var logLevel by remember(config.logLevel) { mutableStateOf(config.logLevel) }
-    var showLicenses by remember { mutableStateOf(false) }
-    var refreshKey by remember { mutableIntStateOf(0) }
 
-    DisposableEffect(lifecycleOwner) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) refreshKey += 1
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
-
-    LaunchedEffect(config.logLevel) { logLevel = config.logLevel }
-
-    val batteryExempt = remember(refreshKey) {
-        val manager = context.getSystemService(PowerManager::class.java)
-        manager?.isIgnoringBatteryOptimizations(context.packageName) == true
-    }
-    val notificationsEnabled = remember(refreshKey) {
-        androidx.core.app.NotificationManagerCompat.from(context).areNotificationsEnabled()
-    }
-    val accessibilityEnabled = remember(refreshKey) { isLumineAccessibilityEnabled(context) }
-    val versionName = remember {
-        runCatching {
-            @Suppress("DEPRECATION")
-            context.packageManager.getPackageInfo(context.packageName, 0).versionName
-        }.getOrNull() ?: "未知"
-    }
+    var notice by remember { mutableStateOf<String?>(null) }
 
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("设置") },
+                title = { Text("系统设置") },
                 navigationIcon = {
-                    androidx.compose.material3.IconButton(onClick = { navController.popBackStack() }) {
-                        androidx.compose.material3.Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
+                    IconButton(onClick = { navController.popBackStack() }) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                     }
+                },
+            )
+        }
+    ) { innerPadding ->
+        Column(
+            modifier = Modifier
+                .padding(innerPadding)
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 8.dp)
+        ) {
+            if (notice != null) {
+                Text(
+                    text = notice ?: "",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+            }
+
+            val defaultEgress =
+                egressOf(config.defaultPolicy.mode, config.defaultPolicy.nat64).ifEmpty { "direct" }
+            val defaultDesync = desyncOf(config.defaultPolicy.mode).ifEmpty { "tls-rf" }
+
+            SettingsCard {
+                Column {
+                SettingRow(icon = Icons.Default.Security, title = "阻断 UDP 443") {
+                    Switch(
+                        checked = config.blockUdp443 == true,
+                        onCheckedChange = { enabled ->
+                            val updated = config.copy(blockUdp443 = enabled)
+                            viewModel.updateConfig(updated)
+                            viewModel.saveConfig()
+                        }
+                    )
+                }
+                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+                Text(
+                    text = "出口策略",
+                    modifier = Modifier.padding(start = 16.dp, top = 12.dp),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OptionChips(
+                    options = listOf("direct", "warp", "nat64", "block"),
+                    selected = defaultEgress,
+                    onSelect = { id ->
+                        val (mode, nat64) = encodeEgressDesync(id, defaultDesync)
+                        viewModel.updateConfig(
+                            config.copy(
+                                defaultPolicy = config.defaultPolicy.copy(mode = mode, nat64 = nat64)
+                            )
+                        )
+                        viewModel.saveConfig()
+                    },
+                    mono = true
+                )
+                Text(
+                    text = "干扰策略",
+                    modifier = Modifier.padding(start = 16.dp, top = 4.dp),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OptionChips(
+                    options = listOf("tls-rf", "raw", "ttl-d"),
+                    selected = defaultDesync,
+                    onSelect = { id ->
+                        val (mode, nat64) = encodeEgressDesync(defaultEgress, id)
+                        viewModel.updateConfig(
+                            config.copy(
+                                defaultPolicy = config.defaultPolicy.copy(mode = mode, nat64 = nat64)
+                            )
+                        )
+                        viewModel.saveConfig()
+                    },
+                    mono = true
+                )
+                Text(
+                    text = "默认解析策略",
+                    modifier = Modifier.padding(start = 16.dp, top = 4.dp),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                LabeledChips(
+                    options = listOf(
+                        "prefer_ipv4" to "IPv4 优先",
+                        "prefer_ipv6" to "IPv6 优先",
+                        "ipv4_only" to "仅 IPv4",
+                        "ipv6_only" to "仅 IPv6"
+                    ),
+                    selected = config.defaultPolicy.dnsMode?.takeIf { it.isNotBlank() } ?: "prefer_ipv4",
+                    onSelect = { id ->
+                        viewModel.updateConfig(
+                            config.copy(
+                                defaultPolicy = config.defaultPolicy.copy(dnsMode = id)
+                            )
+                        )
+                        viewModel.saveConfig()
+                    }
+                )
+                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+                Box(
+                    modifier = Modifier
+                        .clip(MaterialTheme.shapes.medium)
+                        .clickable { navController.navigate(Screen.LearnMonitor.route) }
+                ) {
+                    SettingRow(icon = Icons.Default.Visibility, title = "学习机制监视") {
+                        Icon(
+                            Icons.Default.KeyboardArrowRight,
+                            contentDescription = "打开",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(24.dp))
+        }
+    }
+}
+
+@Composable
+private fun SettingRow(
+    icon: ImageVector,
+    title: String,
+    trailing: @Composable () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Surface(
+            modifier = Modifier.size(40.dp),
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.secondaryContainer
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                modifier = Modifier.padding(10.dp),
+                tint = MaterialTheme.colorScheme.onSecondaryContainer
+            )
+        }
+        Spacer(modifier = Modifier.width(16.dp))
+        Text(
+            text = title,
+            style = MaterialTheme.typography.bodyLarge,
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.weight(1f),
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
+        trailing()
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
+@Composable
+private fun OptionChips(
+    options: List<String>,
+    selected: String,
+    onSelect: (String) -> Unit,
+    mono: Boolean = false
+) {
+    FlowRow(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(16.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        options.forEach { option ->
+            FilterChip(
+                selected = selected == option,
+                onClick = { onSelect(option) },
+                label = {
+                    Text(
+                        if (mono) option.uppercase() else option,
+                        fontFamily = if (mono) FontFamily.Monospace else FontFamily.Default
+                    )
                 }
             )
         }
-    ) { insets ->
-        Column(
-            modifier = Modifier.fillMaxSize().padding(insets).verticalScroll(rememberScrollState())
-                .padding(horizontal = 18.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
-        ) {
-            SettingsSection(title = "日志级别", subtitle = "更改会通过配置事务应用到运行中的核心") {
-                listOf("DEBUG", "INFO", "WARN", "ERROR").forEach { level ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        RadioButton(selected = logLevel == level, onClick = { logLevel = level })
-                        Text(level, style = MaterialTheme.typography.bodyLarge)
-                    }
-                }
-                OutlinedButton(
-                    onClick = {
-                        viewModel.updateConfig(config.copy(logLevel = logLevel))
-                        viewModel.saveConfig()
-                    },
-                    modifier = Modifier.fillMaxWidth()
-                ) { Text("应用日志级别") }
-            }
-
-            SettingsSection(title = "后台运行", subtitle = "系统权限状态") {
-                StatusRow("电池优化豁免", if (batteryExempt) "已允许" else "受系统管理")
-                StatusRow("通知", if (notificationsEnabled) "已允许" else "已关闭")
-                StatusRow("无障碍保活服务", if (accessibilityEnabled) "已开启" else "未开启")
-                Text("可选，用于后台服务恢复", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                OutlinedButton(
-                    onClick = { openSystemSettings(context, Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS) },
-                    modifier = Modifier.fillMaxWidth()
-                ) { Text("电池设置") }
-                OutlinedButton(
-                    onClick = { openSystemSettings(context, Settings.ACTION_APP_NOTIFICATION_SETTINGS, "android.provider.extra.APP_PACKAGE") },
-                    modifier = Modifier.fillMaxWidth()
-                ) { Text("通知设置") }
-                OutlinedButton(
-                    onClick = { openSystemSettings(context, Settings.ACTION_ACCESSIBILITY_SETTINGS) },
-                    modifier = Modifier.fillMaxWidth()
-                ) { Text("管理无障碍权限") }
-            }
-
-            SettingsSection(title = "关于", subtitle = "Lumine · $versionName") {
-                Text("原生 Android VPN 客户端", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                OutlinedButton(onClick = { showLicenses = true }, modifier = Modifier.fillMaxWidth()) {
-                    Text("版本与开源许可")
-                }
-            }
-        }
-    }
-
-    if (showLicenses) {
-        AlertDialog(
-            onDismissRequest = { showLicenses = false },
-            title = { Text("版本与开源许可") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Lumine $versionName", style = MaterialTheme.typography.titleMedium)
-                    Text("本项目依据 GNU Affero General Public License v3.0（AGPL-3.0）发布。")
-                    Text("第三方组件及版权归属详见随源码提供的 NOTICE 文件。")
-                    Text("软件按“现状”提供，不附带任何明示或默示保证。")
-                }
-            },
-            confirmButton = { TextButton(onClick = { showLicenses = false }) { Text("关闭") } }
-        )
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
-private fun SettingsSection(title: String, subtitle: String, content: @Composable () -> Unit) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.extraLarge,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
+private fun LabeledChips(
+    options: List<Pair<String, String>>,
+    selected: String,
+    onSelect: (String) -> Unit
+) {
+    FlowRow(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(title, style = MaterialTheme.typography.titleLarge)
-            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Spacer(Modifier.height(2.dp))
-            content()
+        options.forEach { (id, label) ->
+            FilterChip(
+                selected = selected == id,
+                onClick = { onSelect(id) },
+                label = { Text(label) }
+            )
         }
     }
-}
-
-@Composable
-private fun StatusRow(label: String, value: String) {
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-        Text(label, style = MaterialTheme.typography.bodyMedium)
-        Text(value, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-    }
-}
-
-private fun isLumineAccessibilityEnabled(context: android.content.Context): Boolean {
-    val enabled = Settings.Secure.getString(context.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
-        ?: return false
-    val expected = "${context.packageName}/com.moi.lumine.keepalive.KeepAliveAccessibilityService"
-    return enabled.split(':').any { it.equals(expected, ignoreCase = true) }
-}
-
-private fun openSystemSettings(context: android.content.Context, action: String, packageExtra: String? = null) {
-    val intent = when (action) {
-        Settings.ACTION_APP_NOTIFICATION_SETTINGS ->
-            Intent(action).putExtra(packageExtra ?: "android.provider.extra.APP_PACKAGE", context.packageName)
-        Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS ->
-            Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:${context.packageName}"))
-        else -> Intent(action)
-    }.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-    runCatching { context.startActivity(intent) }
 }

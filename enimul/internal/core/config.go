@@ -5,6 +5,7 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"sync/atomic"
 
 	"github.com/lzpls/enimul/internal/addrtrie"
 	"github.com/lzpls/enimul/internal/dial"
@@ -12,6 +13,37 @@ import (
 
 	"github.com/cespare/xxhash/v2"
 )
+
+// NAT64Node is one exit prefix in the global NAT64 node pool. Rules that
+// opt into NAT64 (Policy.NAT64) dial through the pool in order and fail
+// over to the next node when a dial fails.
+type NAT64Node struct {
+	Name   string `json:"name"`
+	Prefix string `json:"prefix"`
+}
+
+// globalBlockUDP443 is the top-level UDP/443 drop switch: when on, UDP
+// packets to destination port 443 are silently dropped so apps fall
+// back to TCP (mirrors v2rayNG's default UDP443 block). Refreshed by
+// every LoadConfig, including hot reloads.
+var globalBlockUDP443 atomic.Bool
+
+// ShouldBlockUDP443 reports the global UDP/443 drop switch.
+func ShouldBlockUDP443() bool { return globalBlockUDP443.Load() }
+
+// BlockUDP443Effective resolves the per-rule UDP/443 override
+// against the global switch: an explicit per-rule value wins,
+// unset follows the global.
+func (p Policy) BlockUDP443Effective(global bool) bool {
+	switch p.BlockUDP443 {
+	case BoolTrue:
+		return true
+	case BoolFalse:
+		return false
+	default:
+		return global
+	}
+}
 
 type Config struct {
 	LogLevel         log.Level          `json:"log_level"`
@@ -33,17 +65,21 @@ type Config struct {
 	DefaultPolicy    Policy             `json:"default_policy"`
 	DomainPolicies   map[string]Policy  `json:"domain_policies"`
 	IpPolicies       map[string]Policy  `json:"ip_policies"`
+	NAT64Nodes       []NAT64Node        `json:"nat64_nodes,omitempty"`
+	BlockUDP443      bool               `json:"block_udp_443,omitempty"`
 }
 
 func LoadConfig(filePath string) (string, string, error) {
-	raw, err := os.ReadFile(filePath)
+	file, err := os.Open(filePath)
 	if err != nil {
 		return "", "", err
 	}
 	var conf Config
-	if err = json.Unmarshal(raw, &conf); err != nil {
+	if err = json.NewDecoder(file).Decode(&conf); err != nil {
+		file.Close()
 		return "", "", err
 	}
+	file.Close()
 
 	if err := setLogOutput(conf.LogOutput); err != nil {
 		return "", "", err
@@ -62,23 +98,48 @@ func LoadConfig(filePath string) (string, string, error) {
 	}
 
 	defaultPolicy = conf.DefaultPolicy
+	warpSelected := conf.DefaultPolicy.Mode == ModeWarp
+	for _, p := range conf.DomainPolicies {
+		if p.Enabled == BoolFalse {
+			continue
+		}
+		if p.Mode == ModeWarp {
+			warpSelected = true
+		}
+	}
+	for _, p := range conf.IpPolicies {
+		if p.Enabled == BoolFalse {
+			continue
+		}
+		if p.Mode == ModeWarp {
+			warpSelected = true
+		}
+	}
+	warpPolicyActive.Store(warpSelected)
+	setNAT64Nodes(conf.NAT64Nodes)
+	setNAT64FailoverEnabled(conf.DNSConfig.NAT64Enabled)
+	setNAT64LoadBalanceEnabled(conf.DNSConfig.Nat64LoadBalance)
 
-	hostsMatcher = addrtrie.NewDomainMatcher[string]()
+	hosts := addrtrie.NewDomainMatcher[string]()
 	for patterns, host := range conf.Hosts {
 		for elem := range strings.SplitSeq(patterns, ";") {
 			for _, pattern := range expandPattern(elem) {
-				hostsMatcher.Add(pattern, host)
+				hosts.Add(pattern, host)
 			}
 		}
 	}
+	hostsMatcher.Store(hosts)
 
-	domainMatcher = addrtrie.NewDomainMatcher[*Policy]()
+	dm := addrtrie.NewDomainMatcher[*Policy]()
 	type entry struct {
 		pattern, source string
 		policy          Policy
 	}
 	var entries []entry
 	for patterns, policy := range conf.DomainPolicies {
+		if policy.Enabled == BoolFalse {
+			continue
+		}
 		for elem := range strings.SplitSeq(patterns, ";") {
 			for _, pattern := range expandPattern(elem) {
 				entries = append(entries, entry{pattern, patterns, policy})
@@ -117,28 +178,35 @@ func LoadConfig(filePath string) (string, string, error) {
 			slots[slot] = e.source
 		}
 		policy := e.policy
-		if err := domainMatcher.Add(e.pattern, &policy); err != nil {
+		if err := dm.Add(e.pattern, &policy); err != nil {
 			return "", "", err
 		}
 	}
+
+	domainMatcher.Store(dm)
 
 	if err := loadBuiltinGFWList(); err != nil {
 		return "", "", err
 	}
 
-	ipMatcher = addrtrie.NewIPv4Trie[*Policy]()
-	ipv6Matcher = addrtrie.NewIPv6Trie[*Policy]()
+	ipv4Trie := addrtrie.NewIPv4Trie[*Policy]()
+	ipv6Trie := addrtrie.NewIPv6Trie[*Policy]()
 	for patterns, policy := range conf.IpPolicies {
+		if policy.Enabled == BoolFalse {
+			continue
+		}
 		for elem := range strings.SplitSeq(patterns, ";") {
 			for _, ipOrNet := range expandPattern(elem) {
 				if isIPv6(ipOrNet) {
-					ipv6Matcher.Insert(ipOrNet, &policy)
+					ipv6Trie.Insert(ipOrNet, &policy)
 				} else {
-					ipMatcher.Insert(ipOrNet, &policy)
+					ipv4Trie.Insert(ipOrNet, &policy)
 				}
 			}
 		}
 	}
+	ipMatcher.Store(ipv4Trie)
+	ipv6Matcher.Store(ipv6Trie)
 
 	if err = setDNS(conf.DNSConfig); err != nil {
 		return "", "", err
@@ -148,9 +216,8 @@ func LoadConfig(filePath string) (string, string, error) {
 		return "", "", err
 	}
 
-	hotConfigMu.Lock()
-	loadedConfig = append(loadedConfig[:0], raw...)
-	hotConfigMu.Unlock()
+	globalBlockUDP443.Store(conf.BlockUDP443)
+
 	return conf.Socks5Addr, conf.HttpAddr, nil
 }
 
