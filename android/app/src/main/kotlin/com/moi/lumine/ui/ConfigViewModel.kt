@@ -30,7 +30,8 @@ import mobile.Mobile
 
 class RuleListState(
     val domainRules: List<String> = emptyList(),
-    val ipRules: List<String> = emptyList()
+    val ipRules: List<String> = emptyList(),
+    val ready: Boolean = false
 )
 
 class ConfigViewModel(application: Application) : AndroidViewModel(application) {
@@ -114,10 +115,11 @@ class ConfigViewModel(application: Application) : AndroidViewModel(application) 
             }
             RuleListState(
                 domainRules = filterKeys(sortedDomainKeys),
-                ipRules = filterKeys(sortedIpKeys)
+                ipRules = filterKeys(sortedIpKeys),
+                ready = true
             )
         }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), RuleListState())
+    }.stateIn(viewModelScope, SharingStarted.Lazily, RuleListState())
 
     private val _configList = MutableStateFlow<List<String>>(emptyList())
     val configList: StateFlow<List<String>> = _configList

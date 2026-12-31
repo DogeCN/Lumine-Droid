@@ -92,9 +92,10 @@
       "mode": "direct",
       "dns_mode": "prefer_ipv4"
     },
-    "*.ai.dev;*.android.com;*.blogblog.com;*.blogger.com;*.blogspot.com;*.chrome.com;*.chromium.org;*.ggpht.com;*.gmail.com;*.golang.org;*.goo.gl;*.google;*.google.com;*.google.com.hk;*.google.dev;*.googleapis.com;*.googlesource.com;*.googleusercontent.com;*.gstatic.com;*.gvt1.com;*.translate.goog;*.withgoogle.com;*.youtu.be;*.youtube-nocookie.com;*.youtube.com;*.ytimg.com;ai.dev;android.com": {
-      "mode": "warp",
-      "block_udp_443": false
+    "*.ai.dev;*.android.com;*.blogblog.com;*.blogger.com;*.blogspot.com;*.chrome.com;*.chromium.org;*.ggpht.com;*.gmail.com;*.golang.org;*.goo.gl;*.google;*.google.com;*.google.com.hk;*.google.dev;*.googleapis.com;*.googlesource.com;*.googleusercontent.com;*.gstatic.com;*.gvt1.com;*.translate.goog;*.withgoogle.com;ai.dev;android.com": {
+      "host": "8.137.102.117,47.102.115.14",
+      "http_status": 302,
+      "tls13_only": true
     },
     "*.amazontrust.com;amazontrust.com;chomium.org;dl.google.com;o.pki.goog;ocsp-certum.com;ocsp.comodoca.com;ocsp.digicert.cn;ocsp.digicert.com;ocsp.sectigo.com;ocsps.ssl.com;safebrowsing.googleapis.com": {
       "host": "self",
@@ -146,6 +147,10 @@
       "mode": "tls-rf"
     },
     "*.clients6.google.com;clients6.google.com": {
+      "host": "47.102.115.14,8.137.102.117",
+      "mode": "tls-rf"
+    },
+    "*.youtu.be;*.youtube-nocookie.com;*.youtube.com;*.ytimg.com;youtu.be;youtube-nocookie.com;youtube.com;youtubei.googleapis.com": {
       "mode": "warp",
       "block_udp_443": false
     },
@@ -347,9 +352,10 @@
     "blog.adeelahmad.net;bloomberg.com;cdn.bsky.app;cdn.openai.com;cdninstagram.com;chat-ws.x.com;chat.mistral.ai;community.steamstatic.com;deviantart.com;discord.gg;docker.io;ehgt.org;ehwiki.org;element.io;epicgames.com;etsy.com;events.bsky.app;external-content.duckduckgo.com;fastly.restofworld.org;files.bbci.co.uk;fp.dropbox.com;githubassets.com;gitlab.com;go.trouter.skype.com;hitomi.la": {
       "mode": "tls-rf"
     },
-    "blogblog.com;blogger.com;blogspot.com;chrome.com;chromium.org;gmail.com;golang.org;goo.gl;google.com;google.com.hk;google.dev;googleapis.com;googlesource.com;googleusercontent.com;gstatic.com;gvt1.com;translate.goog;withgoogle.com;youtu.be;youtube-nocookie.com;youtube.com": {
-      "mode": "warp",
-      "block_udp_443": false
+    "blogblog.com;blogger.com;blogspot.com;chrome.com;chromium.org;gmail.com;golang.org;goo.gl;google.com;google.com.hk;google.dev;googleapis.com;googlesource.com;googleusercontent.com;gstatic.com;gvt1.com;translate.goog;withgoogle.com": {
+      "host": "8.137.102.117,47.102.115.14",
+      "http_status": 302,
+      "tls13_only": true
     },
     "cn.nytimes.com;et.nytimes.com;purr.nytimes.com": {},
     "codeload.github.com": {

@@ -74,6 +74,7 @@ import com.moi.lumine.ui.ConfigViewModel
 import com.moi.lumine.ui.Screen
 import com.moi.lumine.ui.components.BrushController
 import com.moi.lumine.ui.components.selectionBrush
+import androidx.compose.material3.CircularProgressIndicator
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
@@ -167,7 +168,17 @@ fun RuleListScreen(navController: NavController, viewModel: ConfigViewModel) {
                 ipCount = ipRules.size
             )
 
-            HorizontalPager(
+            if (!ruleList.ready) {
+                Box(
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(24.dp),
+                        strokeWidth = 2.dp
+                    )
+                }
+            } else HorizontalPager(
                 state = pagerState,
                 modifier = Modifier.weight(1f),
                 beyondViewportPageCount = 1,

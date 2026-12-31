@@ -80,6 +80,9 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import javax.net.ssl.SNIHostName
+import javax.net.ssl.SSLSocket
+import javax.net.ssl.SSLSocketFactory
 
 private const val PREFS_NAME = "lumine_profiles"
 private const val KEY_NAT64 = "nat64_profiles"
@@ -539,23 +542,45 @@ private fun mapNat64ForTest(ip: String, prefix: String): String {
 }
 
 private suspend fun nat64Rtt(prefix: String): Long? {
-    return try {
-        withContext(Dispatchers.IO) {
-            var mapped: String? = null
-            for (a in InetAddress.getAllByName("www.cloudflare.com")) {
-                val h = a.hostAddress ?: continue
-                if (h.contains(":")) continue
-                mapped = mapNat64ForTest(h, prefix)
-                break
-            }
-            mapped ?: return@withContext null
+    // Real-connection test: complete a TLS handshake through the
+    // NAT64 prefix to several unrelated destinations. The previous
+    // probe only TCP-connected to a synthesized Cloudflare anycast
+    // address, which answers in single-digit ms even while real
+    // flows to other destinations (e.g. translated DNS resolvers)
+    // time out on every node in device logs.
+    return withContext(Dispatchers.IO) {
+        val targets = listOf(
+            Triple("1.1.1.1", 443, "one.one.one.one"),
+            Triple("8.8.8.8", 443, "dns.google"),
+            Triple("9.9.9.9", 443, "dns.quad9.net")
+        )
+        val factory = SSLSocketFactory.getDefault() as SSLSocketFactory
+        var successes = 0
+        var best: Long? = null
+        for ((ip, port, sni) in targets) {
+            val mapped = mapNat64ForTest(ip, prefix)
+            if (!mapped.contains(':')) continue
             val start = System.nanoTime()
-            Socket().use { s ->
-                s.connect(InetSocketAddress(mapped, 443), 4000)
-                (System.nanoTime() - start) / 1_000_000
+            val ok = runCatching {
+                Socket().use { raw ->
+                    raw.connect(InetSocketAddress(mapped, port), 3000)
+                    val ssl = factory.createSocket(raw, mapped, port, true) as SSLSocket
+                    ssl.soTimeout = 3000
+                    ssl.sslParameters = ssl.sslParameters.apply {
+                        serverNames = listOf(SNIHostName(sni))
+                    }
+                    ssl.startHandshake()
+                    ssl.close()
+                }
+                true
+            }.getOrDefault(false)
+            if (ok) {
+                successes++
+                val ms = (System.nanoTime() - start) / 1_000_000
+                val cur = best
+                if (cur == null || ms < cur) best = ms
             }
         }
-    } catch (e: Exception) {
-        null
+        if (successes >= 2) best else null
     }
 }

@@ -64,29 +64,49 @@ func TestDefaultDNSUpstreamsAndMicroGDomainPolicy(t *testing.T) {
 
 	// Rules are the primary routing mechanism again (learning is
 	// only a fallback for unmatched traffic), so the full shipped
-	// rule table is back in the seed. The Google family groups used
-	// to pin to a vetted relay host, but device logs show the relay
-	// transfers timing out mid-stream and QUIC to the relay IP
-	// blackholing (the global UDP/443 block drops the app's first
-	// flight), so they now ride the WARP exit like googlevideo
-	// (block_udp_443 off so QUIC passes through the tunnel). The
-	// exact mtalk.google.com rule must still win over the wildcard
-	// so FCM push (TCP 5228) stays direct with DNS resolution.
+	// rule table is back in the seed. The Google family groups pin
+	// to the vetted relay host with TLS 1.3-only and an
+	// HTTP->HTTPS 302, except the YouTube family, which rides the
+	// WARP exit (block_udp_443 off so QUIC passes through the
+	// tunnel): device logs show the app's youtubei API transfers
+	// timing out mid-stream on the relay while the same domains
+	// over WARP play fine. The exact youtubei.googleapis.com
+	// pattern must win over the *.googleapis.com wildcard in the
+	// pinned group; the exact mtalk.google.com rule must likewise
+	// win so FCM push (TCP 5228) stays direct, never pinned/warped.
 	googlePolicy, ok := matcher.Find("www.google.com")
 	if !ok {
 		t.Fatal("www.google.com has no domain policy")
 	}
-	if googlePolicy.Mode != ModeWarp {
-		t.Errorf("www.google.com mode = %q, want warp", googlePolicy.Mode)
+	if googlePolicy.Host != "8.137.102.117,47.102.115.14" {
+		t.Errorf("www.google.com pinned host = %q, want the relay host", googlePolicy.Host)
 	}
-	if googlePolicy.Host != "" && googlePolicy.Host != unsetString {
-		t.Errorf("www.google.com host = %q, want no relay pin", googlePolicy.Host)
+	if !googlePolicy.TLS13Only.IsTrue() {
+		t.Errorf("www.google.com tls13_only = %v, want true", googlePolicy.TLS13Only)
 	}
-	if googlePolicy.BlockUDP443.IsTrue() {
-		t.Errorf("www.google.com block_udp_443 = %v, want false (QUIC via WARP)", googlePolicy.BlockUDP443)
+	if googlePolicy.HttpStatus != 302 {
+		t.Errorf("www.google.com http_status = %d, want 302", googlePolicy.HttpStatus)
 	}
-	if merged := mergePolicies(googlePolicy, &conf.DefaultPolicy); merged.Mode != ModeWarp {
-		t.Errorf("www.google.com merged mode = %q, want warp", merged.Mode)
+	if merged := mergePolicies(googlePolicy, &conf.DefaultPolicy); merged.Mode != ModeTLSRF {
+		t.Errorf("www.google.com mode = %q, want inherited tls-rf", merged.Mode)
+	}
+
+	youtubePolicy, ok := matcher.Find("www.youtube.com")
+	if !ok {
+		t.Fatal("www.youtube.com has no domain policy")
+	}
+	if youtubePolicy.Mode != ModeWarp {
+		t.Errorf("www.youtube.com mode = %q, want warp", youtubePolicy.Mode)
+	}
+	if youtubePolicy.BlockUDP443.IsTrue() {
+		t.Errorf("www.youtube.com block_udp_443 = %v, want false (QUIC via WARP)", youtubePolicy.BlockUDP443)
+	}
+	youtubeiPolicy, ok := matcher.Find("youtubei.googleapis.com")
+	if !ok {
+		t.Fatal("youtubei.googleapis.com has no domain policy")
+	}
+	if youtubeiPolicy.Mode != ModeWarp {
+		t.Errorf("youtubei.googleapis.com mode = %q, want warp (exact pattern must beat the googleapis wildcard pin)", youtubeiPolicy.Mode)
 	}
 
 	mtalkPolicy, ok := matcher.Find("mtalk.google.com")
