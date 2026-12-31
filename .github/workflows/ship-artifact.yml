@@ -83,14 +83,9 @@ jobs:
             exit 0
           fi
           notes="$(cat <<EOF
-          设备测试包 · 满优化 release（R8 + 资源收缩）· 源 CI run ${SHIP_RUN} · 提交 ${GITHUB_SHA}
+          设备测试包 · 源 CI run ${SHIP_RUN} · 提交 ${GITHUB_SHA}
 
-          **相对 arena-test-68-1 的增量**：
-          - 数据模型统一（不兼容旧存储）：分应用名单（直连/WARP）与禁用规则直接成为配置字段（`app_routing_packages` / `warp_routing_packages` / `disabled_rules`），随配置 JSON 保存、导出、导入、热重载；SharedPreferences 只剩会话状态（选中配置、应运行标记、崩溃计数）。升级后旧 prefs 中的名单与禁用状态不再读取，请在分应用页重选、规则页重禁一次。
-          - 68-1 后暂无新崩溃反馈；停止闪退（67-1）与 matcher 竞态（68-1）两修持续观察；UDP/443 阻断下 arena 暂未再 Block。
-
-          **这一版重点验证**：①重启 app 后分应用名单与禁用规则是否保持；②运行中改分应用/WARP 名单是否会话内即时生效；③导出再导入后名单与禁用规则完整恢复；④反复停启、运行中保存配置不崩；⑤arena 继续观察。
-
+          相对上一测试包的增量见该提交的 commit 信息。
           **安装注意**：本包为 release 构建，签名与历史 debug 测试包不同——若提示签名不一致，请先卸载旧包再装（应用数据会被清除）。日志保持 DEBUG 全量，测试反馈请附完整日志。
           EOF
           )"

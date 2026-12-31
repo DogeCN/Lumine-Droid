@@ -16,49 +16,97 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/SlasshyOverhere/warp-sdk/warp"
+	"github.com/lzpls/enimul/mobile/masque"
+	"golang.zx2c4.com/wireguard/tun/netstack"
 )
+
+func init() {
+	// Route MASQUE package logs into the app session log.
+	masque.SetLogger(func(format string, args ...any) {
+		mainLogger.Info(fmt.Sprintf(format, args...))
+	})
+}
 
 // AppRouteResolver is implemented by the Android VpnService. It maps an
 // original TUN flow back to the app UID using VpnService.getConnectionOwnerUid.
 type AppRouteResolver interface {
-	// AppRoute returns 1 for WARP, 0 for the normal Lumine route, and -1 when
-	// Android could not reliably identify the flow owner.
+	// AppRoute returns 1 for WARP, 2 for NAT64 egress, 0 for the normal
+	// Lumine route, and -1 when Android could not reliably identify the
+	// flow owner.
 	AppRoute(protocol int32, localAddress string, localPort int32, remoteAddress string, remotePort int32) int32
 }
 
-type warpRouteState struct {
-	mu            sync.RWMutex
-	client        *warp.Client
-	cancel        context.CancelFunc
-	ready         atomic.Bool
-	everReady     atomic.Bool
-	probeFailures atomic.Int32
-	recovering    atomic.Bool
-	socks         string
+const warpTunnelMTU = 1280
+
+// warpTunnelDNS are the DNS servers queried through the tunnel for
+// SOCKS name resolution (usque's defaults).
+var warpTunnelDNS = []netip.Addr{
+	netip.MustParseAddr("9.9.9.9"),
+	netip.MustParseAddr("149.112.112.112"),
+	netip.MustParseAddr("2620:fe::fe"),
+	netip.MustParseAddr("2620:fe::9"),
 }
 
-func (s *warpRouteState) snapshot() (*warp.Client, string) {
+type warpRouteState struct {
+	// ctx is the route lifecycle context (the same one passed to
+	// runMasqueRoute/probeWarpRoute); a pending auto-restart checks
+	// it so an explicit stop that landed after the probe decided
+	// to restart always wins over resurrection.
+	ctx    context.Context
+	mu     sync.RWMutex
+	socks  string
+	server *masque.SOCKS5Server
+	tunnel *masque.Tunnel
+	cancel context.CancelFunc
+	ready  atomic.Bool
+	// everReady records that the egress probe succeeded at least
+	// once; before that, probe failures stay "starting" (first
+	// handshake takes seconds and must not flash red).
+	everReady atomic.Bool
+	// probeFailures counts consecutive failed egress probes while
+	// the tunnel claims to be connected.
+	probeFailures atomic.Int32
+	// runnerDead is set when the route runner goroutine exits for
+	// good (registration failed, netstack setup failed). A dead
+	// runner never recovers on its own: the whole route must be
+	// restarted with a fresh state.
+	runnerDead atomic.Bool
+	// downLogged rate-limits the "tunnel down" probe log to once
+	// per outage.
+	downLogged atomic.Bool
+	// restarting single-flights the automatic route restart.
+	restarting atomic.Bool
+}
+
+func (s *warpRouteState) snapshot() string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.client, s.socks
+	return s.socks
 }
 
-func (s *warpRouteState) replaceClient(ctx context.Context, client *warp.Client) bool {
+func (s *warpRouteState) setServer(server *masque.SOCKS5Server, socks string) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if ctx.Err() != nil {
-		return false
-	}
-	s.client = client
-	s.socks = client.SOCKSAddr().String()
-	return true
+	s.server = server
+	s.socks = socks
+	s.mu.Unlock()
+}
+
+func (s *warpRouteState) setTunnel(t *masque.Tunnel) {
+	s.mu.Lock()
+	s.tunnel = t
+	s.mu.Unlock()
+}
+
+func (s *warpRouteState) tunnelHandle() *masque.Tunnel {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.tunnel
 }
 
 var (
 	warpRouteMu      sync.RWMutex
 	warpRoute        *warpRouteState
-	warpRouteEnabled bool
+	warpRouteFailed  atomic.Bool
 	appRouteResolver AppRouteResolver
 )
 
@@ -70,17 +118,18 @@ func SetAppRouteResolver(resolver AppRouteResolver) {
 	warpRouteMu.Unlock()
 }
 
-// SetWarpRoutingEnabled enables the WARP tunnel when at least one app is
-// selected in the Android app-routing screen.
+// SetWarpRoutingEnabled is a compatibility no-op: the WARP tunnel is
+// no longer tied to the config selection. It always starts with the
+// engine (see startWarpRoute in StartLumine) and stops with it, so
+// there is nothing to enable or disable here. Kept exported because
+// the gomobile bindings (and older Kotlin call sites) reference it.
 func SetWarpRoutingEnabled(enabled bool) {
-	warpRouteMu.Lock()
-	warpRouteEnabled = enabled
-	warpRouteMu.Unlock()
 }
 
-// EnsureWarpRoute (re)starts the WARP tunnel mid-session after the
-// app-routing selection changes while the VPN is running. It is a
-// no-op while routing is disabled (startWarpRoute checks the flag).
+// EnsureWarpRoute starts the WARP tunnel if it is not already up.
+// The tunnel normally starts with the engine; this remains for
+// callers that want to bring it up mid-session (and no-ops when it
+// is already running).
 func EnsureWarpRoute() {
 	startWarpRoute(getWorkingDir())
 }
@@ -92,219 +141,324 @@ func StopWarpRoute() {
 	stopWarpRoute()
 }
 
+// WarpRouteStatus reports the WARP tunnel state for UI: "off" (no
+// tunnel — engine stopped), "starting" (tunnel up, first probe
+// pending), "on" (egress probe succeeded), or "failed"
+// (initialization failed, or probes kept failing after the tunnel
+// had been up). Startup probe failures stay "starting": the first
+// handshake takes several seconds and must not flash red before it
+// had a chance.
+func WarpRouteStatus() string {
+	warpRouteMu.RLock()
+	state := warpRoute
+	warpRouteMu.RUnlock()
+	if state != nil && state.ready.Load() {
+		return "on"
+	}
+	if warpRouteFailed.Load() {
+		return "failed"
+	}
+	if state != nil && state.everReady.Load() &&
+		(state.probeFailures.Load() >= warpProbePauseFailures || state.runnerDead.Load()) {
+		return "failed"
+	}
+	if state != nil {
+		return "starting"
+	}
+	return "off"
+}
+
+// RetryWarpRoute is the explicit, user-triggered recovery path: the
+// UI shows the route as failed (red badge) and the user taps to
+// retry. Endpoint rotation also runs automatically when probes fail
+// sustainedly (see the probe loop); this tap is the manual shortcut.
+// A dead runner cannot be fixed by endpoint rotation — restart the
+// whole route instead.
+func RetryWarpRoute() {
+	warpRouteMu.RLock()
+	state := warpRoute
+	warpRouteMu.RUnlock()
+	if state != nil {
+		if state.runnerDead.Load() {
+			mainLogger.Info("WARP route retry requested by user: restarting tunnel")
+			restartWarpRoute(state)
+			return
+		}
+		mainLogger.Info("WARP route retry requested by user: rotating endpoint")
+		state.probeFailures.Store(0)
+		if tunnel := state.tunnelHandle(); tunnel != nil {
+			tunnel.Rotate()
+		}
+		return
+	}
+	startWarpRoute(getWorkingDir())
+}
+
+// restartWarpRoute tears the current route down and brings it up
+// fresh (registration load, new netstack, new tunnel supervisor).
+// Used when the runner died and neither the probe loop nor endpoint
+// rotation can revive it.
+func restartWarpRoute(state *warpRouteState) {
+	// An explicit stop that landed after the probe loop decided to
+	// restart wins: without this guard the supervisor resurrects
+	// the tunnel during engine shutdown (the runner-dead exit is
+	// indistinguishable from a crash), the engine stop then times
+	// out, and the UI flips back to WARP-on after disconnect.
+	if state == nil || state.ctx == nil || state.ctx.Err() != nil {
+		return
+	}
+	warpRouteMu.RLock()
+	current := warpRoute
+	warpRouteMu.RUnlock()
+	if current != state {
+		return
+	}
+	stopWarpRoute()
+	startWarpRoute(getWorkingDir())
+}
+
 func appRoute(protocol int32, srcIP netip.Addr, srcPort uint16, dstIP netip.Addr, dstPort uint16) int32 {
 	warpRouteMu.RLock()
 	resolver := appRouteResolver
-	enabled := warpRouteEnabled
 	warpRouteMu.RUnlock()
-	if !enabled {
+	if resolver == nil || !srcIP.IsValid() || !dstIP.IsValid() {
 		return 0
 	}
-	if resolver == nil || !srcIP.IsValid() || !dstIP.IsValid() {
-		return -1
-	}
+	// The resolver itself returns 0 immediately when no app is
+	// selected for WARP, so the normal route pays no owner lookup.
 	return resolver.AppRoute(protocol, srcIP.String(), int32(srcPort), dstIP.String(), int32(dstPort))
 }
 
 func startWarpRoute(dataDir string) {
 	warpRouteMu.RLock()
-	enabled := warpRouteEnabled
 	existing := warpRoute
 	warpRouteMu.RUnlock()
-	if !enabled {
-		return
-	}
-	if existing != nil {
-		// A tunnel is already up (e.g. mid-session ensure after a
-		// selection change while running): keep it instead of
-		// churning a fresh client on every settings tweak.
-		return
-	}
-
-	addr, err := netip.ParseAddrPort("127.0.0.1:0")
-	if err != nil {
-		return
-	}
-	client, err := newWarpClient(dataDir, addr, nil, nil)
-	if err != nil {
-		mainLogger.Error("WARP initialization failed: ", err)
+	if existing != nil && !existing.runnerDead.Load() {
+		// A tunnel supervisor is already up (e.g. mid-session
+		// ensure after a selection change while running): keep it
+		// instead of churning a fresh registration on every
+		// settings tweak. A dead runner is the exception: fall
+		// through and replace the corpse with a fresh state.
 		return
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
-	state := &warpRouteState{client: client, cancel: cancel, socks: client.SOCKSAddr().String()}
+	state := &warpRouteState{cancel: cancel, ctx: ctx}
 	warpRouteMu.Lock()
 	old := warpRoute
 	warpRoute = state
 	warpRouteMu.Unlock()
+	warpRouteFailed.Store(false)
 	if old != nil {
 		old.cancel()
-		oldClient, _ := old.snapshot()
-		stopWarpClientQuietly(oldClient)
 	}
 
-	mainLogger.Info("WARP selected-app route starting (WireGuard UDP; first connection may take several seconds)")
-	go runWarpClient(ctx, state, client, dataDir, addr)
-	go func() {
-		defer recoverPanicLog("warp route probe loop")
-		ticker := time.NewTicker(1500 * time.Millisecond)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-				current, _ := state.snapshot()
-				if current == nil {
-					continue
-				}
-				probeCtx, probeCancel := context.WithTimeout(ctx, 6*time.Second)
-				ip, probeErr := current.EgressIP(probeCtx)
-				probeCancel()
-				if probeErr == nil {
-					state.everReady.Store(true)
-					state.probeFailures.Store(0)
-					if state.ready.CompareAndSwap(false, true) {
-						mainLogger.Info("WARP egress probe succeeded; selected-app route enabled (health checks continue), egress ", ip.String())
-					}
-					continue
-				}
-				// Debounce: a single failed egress probe (the HTTPS echo
-				// check is fragile on lossy paths) must not pause the
-				// route — every new WARP-routed dial hard-fails while
-				// ready=false. Only repeated failures pause it.
-				failures := state.probeFailures.Add(1)
-				if failures >= 3 && state.ready.Swap(false) {
-					mainLogger.Error("WARP egress probe failed repeatedly; selected-app WARP traffic is paused: ", probeErr)
-				}
-				if state.everReady.Load() && failures >= 2 && state.recovering.CompareAndSwap(false, true) {
-					go recoverWarpEndpoint(ctx, state)
-				}
-			}
-		}
-	}()
+	mainLogger.Info("WARP route starting (MASQUE over HTTP/3 with HTTP/2 fallback; first connection may take several seconds)")
+	go runMasqueRoute(ctx, state, dataDir)
+	go probeWarpRoute(ctx, state)
 }
 
-func newWarpClient(dataDir string, socks netip.AddrPort, id *warp.Identity, endpoints []string) (*warp.Client, error) {
-	return warp.NewClient(warp.Config{
-		DataDir:   filepath.Join(dataDir, "warp"),
-		Identity:  id,
-		SOCKS:     &socks,
-		Endpoints: endpoints,
-		OnSOCKSDial: func(target string, dialErr error, took time.Duration) {
-			if dialErr != nil {
-				mainLogger.Error("WARP connect ", target, ": ", dialErr)
-			}
-		},
-	})
-}
+// runMasqueRoute owns the tunnel lifecycle: registration (first run
+// only), netstack device, loopback SOCKS server, and the MASQUE
+// tunnel supervisor. It blocks until ctx is cancelled or bring-up
+// fails irrecoverably; cleanup runs here so stopWarpRoute never has
+// to wait on it.
+func runMasqueRoute(ctx context.Context, state *warpRouteState, dataDir string) {
+	defer recoverPanicLog("masque route runner")
+	// Registered first, runs last: by the time runnerDead is set,
+	// the cleanups below have already executed.
+	defer state.runnerDead.Store(true)
 
-func recoverWarpEndpoint(ctx context.Context, state *warpRouteState) {
-	defer recoverPanicLog("warp endpoint recovery")
-	defer state.recovering.Store(false)
-	state.probeFailures.Store(0)
-	client, _ := state.snapshot()
-	if client == nil || ctx.Err() != nil {
-		return
-	}
-
-	currentEndpoint := client.Stats().Endpoint
-	mainLogger.Error("WARP egress probe failed repeatedly; scanning for a new endpoint")
-	scanCtx, scanCancel := context.WithTimeout(ctx, 25*time.Second)
-	endpoints, err := client.Endpoints(scanCtx)
-	scanCancel()
+	configPath := filepath.Join(dataDir, "warp-masque", "config.json")
+	cfg, err := masque.LoadOrRegister(ctx, configPath)
 	if err != nil {
 		if ctx.Err() == nil {
-			mainLogger.Error("WARP recovery endpoint scan failed: ", err)
+			mainLogger.Error("WARP MASQUE registration failed: ", err)
+			warpRouteFailed.Store(true)
 		}
+		return
+	}
+	addresses := cfg.TunnelAddrs()
+	if len(addresses) == 0 {
+		mainLogger.Error("WARP MASQUE registration has no tunnel addresses")
+		warpRouteFailed.Store(true)
+		return
+	}
+	endpoints := cfg.Endpoints()
+	if len(endpoints) == 0 {
+		mainLogger.Error("WARP MASQUE registration has no endpoints")
+		warpRouteFailed.Store(true)
 		return
 	}
 
-	for _, endpoint := range endpoints {
-		if ctx.Err() != nil {
-			return
-		}
-		if !endpoint.AddrPort.IsValid() || endpoint.AddrPort == currentEndpoint {
-			continue
-		}
-		if err := client.SetEndpoint(endpoint); err != nil {
-			mainLogger.Error("WARP recovery endpoint ", endpoint.AddrPort, " failed: ", err)
-			continue
-		}
-		mainLogger.Info("WARP recovery switched to endpoint ", endpoint.AddrPort)
+	tunDev, tunNet, err := netstack.CreateNetTUN(addresses, warpTunnelDNS, warpTunnelMTU)
+	if err != nil {
+		mainLogger.Error("WARP MASQUE netstack creation failed: ", err)
+		warpRouteFailed.Store(true)
 		return
 	}
-	mainLogger.Error("WARP recovery found no alternate reachable endpoint")
+	defer func() { _ = tunDev.Close() }()
+
+	resolver := &masque.TunnelDNSResolver{
+		TunNet:   tunNet,
+		DNSAddrs: warpTunnelDNS,
+		Timeout:  2 * time.Second,
+	}
+	server, err := masque.NewSOCKS5Server(masque.SOCKS5Config{
+		Addr:       "127.0.0.1:0",
+		Resolver:   resolver,
+		TunNet:     tunNet,
+		UDPTimeout: 60 * time.Second,
+	})
+	if err != nil {
+		mainLogger.Error("WARP MASQUE SOCKS server creation failed: ", err)
+		warpRouteFailed.Store(true)
+		return
+	}
+	go func() {
+		defer recoverPanicLog("masque socks server")
+		if err := server.Start(); err != nil && ctx.Err() == nil {
+			mainLogger.Error("WARP MASQUE SOCKS server stopped: ", err)
+		}
+	}()
+	defer stopMasqueServerQuietly(server)
+
+	// Wait for the listener to bind so probe/dial paths see an addr.
+	bindDeadline := time.Now().Add(10 * time.Second)
+	for server.Addr() == nil {
+		if ctx.Err() != nil || time.Now().After(bindDeadline) {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	state.setServer(server, server.Addr().String())
+
+	tlsConfig, err := cfg.ClientTLSConfig()
+	if err != nil {
+		mainLogger.Error("WARP MASQUE TLS config failed: ", err)
+		warpRouteFailed.Store(true)
+		return
+	}
+	tunnel := masque.NewTunnel(masque.TunnelConfig{
+		TLSConfig:       tlsConfig,
+		Endpoints:       endpoints,
+		Device:          tunDev,
+		MTU:             warpTunnelMTU,
+		KeepalivePeriod: 25 * time.Second,
+		ReconnectDelay:  time.Second,
+		OnConnect: func(endpoint string) {
+			mainLogger.Info("WARP MASQUE tunnel connected via ", endpoint)
+		},
+		OnDisconnect: func(endpoint string, err error) {
+			mainLogger.Error("WARP MASQUE tunnel on ", endpoint, " disconnected: ", err)
+		},
+	})
+	state.setTunnel(tunnel)
+	tunnel.Run(ctx)
 }
 
-func runWarpClient(ctx context.Context, state *warpRouteState, client *warp.Client, dataDir string, socks netip.AddrPort) {
-	defer recoverPanicLog("warp client runner")
-	fallbackAttempted := false
+// probeWarpRoute is the health-check loop. While the MASQUE session
+// is down it only watches for a dead runner; once connected it
+// probes the egress IP through SOCKS and pauses/rotates the route
+// on sustained failure.
+func probeWarpRoute(ctx context.Context, state *warpRouteState) {
+	defer recoverPanicLog("warp route probe loop")
+	ticker := time.NewTicker(warpProbeInterval)
+	defer ticker.Stop()
+	var lastProbeOK time.Time
 	for {
-		err := client.Start(ctx)
-		if ctx.Err() != nil {
+		select {
+		case <-ctx.Done():
 			return
-		}
-		if err == nil {
-			return
-		}
-		if fallbackAttempted {
-			mainLogger.Error("WARP tunnel failed after alternate endpoints: ", err)
-			return
+		case <-ticker.C:
 		}
 
-		id := client.Identity()
-		if id == nil {
-			mainLogger.Error("WARP tunnel failed and no registered identity is available for endpoint recovery: ", err)
-			return
+		socks := state.snapshot()
+		if socks == "" {
+			continue
 		}
-		mainLogger.Error("WARP initial endpoint failed; scanning for reachable endpoints: ", err)
-		scanCtx, scanCancel := context.WithTimeout(ctx, 25*time.Second)
-		endpoints, scanErr := client.Endpoints(scanCtx)
-		scanCancel()
-		_ = client.Stop()
-		if ctx.Err() != nil {
-			return
-		}
-		if scanErr != nil {
-			mainLogger.Error("WARP endpoint scan failed: ", scanErr)
-			return
+		tunnel := state.tunnelHandle()
+		if tunnel == nil || !tunnel.Connected() {
+			// Session down (connecting/rotating) or never came
+			// up: failures here are not egress failures, do not
+			// count them toward the pause threshold. Log once
+			// per outage; restart the route if the runner died.
+			if state.everReady.Load() && state.downLogged.CompareAndSwap(false, true) {
+				mainLogger.Error("WARP MASQUE tunnel is down; will reconnect")
+			}
+			if state.runnerDead.Load() && state.restarting.CompareAndSwap(false, true) {
+				mainLogger.Info("WARP route runner is dead; restarting WARP route")
+				go restartWarpRoute(state)
+			}
+			continue
 		}
 
-		oldEndpoint, _ := netip.ParseAddrPort(id.Endpoint)
-		candidates := make([]string, 0, 4)
-		seen := make(map[netip.AddrPort]struct{}, 4)
-		for _, endpoint := range endpoints {
-			ap := endpoint.AddrPort
-			if !ap.IsValid() || ap == oldEndpoint {
-				continue
+		probeCtx, probeCancel := context.WithTimeout(ctx, 6*time.Second)
+		ip, probeErr := probeEgress(probeCtx, socks)
+		probeCancel()
+		if probeErr == nil {
+			lastProbeOK = time.Now()
+			state.everReady.Store(true)
+			state.downLogged.Store(false)
+			warpRouteFailed.Store(false)
+			state.probeFailures.Store(0)
+			if state.ready.CompareAndSwap(false, true) {
+				mainLogger.Info("WARP egress probe succeeded; route enabled (health checks continue), egress ", ip)
 			}
-			if _, ok := seen[ap]; ok {
-				continue
-			}
-			seen[ap] = struct{}{}
-			candidates = append(candidates, ap.String())
-			if len(candidates) == cap(candidates) {
-				break
-			}
+			continue
 		}
-		if len(candidates) == 0 {
-			mainLogger.Error("WARP endpoint scan found no alternate reachable endpoints")
-			return
+
+		// Debounce: a few failed egress probes (the HTTPS echo
+		// check is fragile on lossy paths) must not pause the
+		// route — every new WARP-routed dial hard-fails while
+		// ready=false. Only sustained failure pauses it (and
+		// then triggers endpoint rotation).
+		failures := state.probeFailures.Add(1)
+		// A flap (success resets the counter) would log "#1" on
+		// every single dropped probe; only log the first failure
+		// when the route has not had a successful probe recently.
+		if failures%10 == 0 || (failures == 1 && (lastProbeOK.IsZero() || time.Since(lastProbeOK) > 30*time.Second)) {
+			mainLogger.Error("WARP egress probe failed #", failures, ": ", probeErr)
 		}
-		mainLogger.Info("WARP endpoint scan found ", len(candidates), " alternate endpoint(s); retrying")
-		next, err := newWarpClient(dataDir, socks, id, candidates)
-		if err != nil {
-			mainLogger.Error("WARP retry initialization failed: ", err)
-			return
+		if failures >= warpProbePauseFailures && state.ready.Swap(false) {
+			mainLogger.Error("WARP egress probe failed repeatedly; WARP traffic is paused, rotating endpoint")
+			// A paused route on the same endpoint stays paused
+			// until that endpoint revives by luck. Rotate to the
+			// next candidate; probes resume (and re-enable the
+			// route) on first success after reconnect.
+			state.probeFailures.Store(0)
+			tunnel.Rotate()
 		}
-		if !state.replaceClient(ctx, next) {
-			_ = next.Stop()
-			return
-		}
-		client = next
-		fallbackAttempted = true
 	}
+}
+
+// probeEgress fetches the Cloudflare trace document through the
+// SOCKS server and returns the egress IP it reports.
+func probeEgress(ctx context.Context, socks string) (string, error) {
+	conn, err := socksConnect(ctx, socks, "www.cloudflare.com:80")
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = conn.Close() }()
+	if deadline, ok := ctx.Deadline(); ok {
+		_ = conn.SetDeadline(deadline)
+	}
+	if _, err := io.WriteString(conn, "GET /cdn-cgi/trace HTTP/1.1\r\nHost: www.cloudflare.com\r\nConnection: close\r\n\r\n"); err != nil {
+		return "", err
+	}
+	body, err := io.ReadAll(io.LimitReader(conn, 4096))
+	if err != nil {
+		return "", err
+	}
+	for line := range strings.SplitSeq(string(body), "\n") {
+		if ip, ok := strings.CutPrefix(line, "ip="); ok {
+			ip = strings.TrimSpace(ip)
+			if ip != "" {
+				return ip, nil
+			}
+		}
+	}
+	return "", errors.New("egress trace response has no ip= line")
 }
 
 // recoverPanicLog converts a panic in a background WARP goroutine
@@ -325,15 +479,14 @@ func recoverPanicLog(where string) {
 	}
 }
 
-// stopWarpClientQuietly stops a WARP client, swallowing (and
-// logging) any panic from SDK teardown. Safe for fire-and-forget
-// stops and nil clients.
-func stopWarpClientQuietly(client *warp.Client) {
-	defer recoverPanicLog("warp client stop")
-	if client == nil {
+// stopMasqueServerQuietly closes a MASQUE SOCKS server, swallowing
+// (and logging) any panic from teardown. Safe for nil servers.
+func stopMasqueServerQuietly(server *masque.SOCKS5Server) {
+	defer recoverPanicLog("masque socks server stop")
+	if server == nil {
 		return
 	}
-	_ = client.Stop()
+	_ = server.Close()
 }
 
 func stopWarpRoute() {
@@ -345,15 +498,11 @@ func stopWarpRoute() {
 		return
 	}
 	state.ready.Store(false)
+	// Cancelling ctx unwinds the runner (tunnel supervisor, SOCKS
+	// server, netstack device) in its own goroutine; shutdown must
+	// not wait for that cleanup.
 	state.cancel()
-	client, _ := state.snapshot()
-	if client != nil {
-		// warp-sdk drains active SOCKS connections for up to ten seconds in
-		// Stop. Do not make VPN shutdown wait for that grace period; the
-		// canceled route is already detached and can finish cleanup safely.
-		go stopWarpClientQuietly(client)
-	}
-	mainLogger.Info("WARP selected-app route stopped; tunnel cleanup continues in background")
+	mainLogger.Info("WARP route stopped; tunnel cleanup continues in background")
 }
 
 func currentWarpRoute() (*warpRouteState, error) {
@@ -369,6 +518,20 @@ func currentWarpRoute() (*warpRouteState, error) {
 // warpReadyWait bounds how long a dial waits for the route to become
 // ready instead of failing instantly during a transient probe gap.
 const warpReadyWait = 2 * time.Second
+
+// warpProbeInterval is the health-check cadence. The probe itself
+// can take up to its 6s context on a failing path, so this is a
+// floor on the effective period, not an exact rate.
+const warpProbeInterval = 3 * time.Second
+
+// warpProbePauseFailures is the sustained-failure count that pauses
+// the route (ready=false) and triggers automatic endpoint rotation.
+// At the probe cadence above this is roughly half a minute of
+// consecutive failure — long enough to ride out trace-endpoint
+// flakes that killed the route every few minutes at a threshold
+// of 3, short enough to fast-fail rather than hang dials on a
+// genuinely dead endpoint.
+const warpProbePauseFailures = 6
 
 func currentWarpRouteWait(ctx context.Context) (*warpRouteState, error) {
 	if ctx == nil {
@@ -412,7 +575,7 @@ func dialWarpTCP(ctx context.Context, target string) (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	_, socks := state.snapshot()
+	socks := state.snapshot()
 	if socks == "" {
 		return nil, errors.New("WARP SOCKS5 proxy is unavailable")
 	}
@@ -424,7 +587,7 @@ func newWarpPacketConn() (net.PacketConn, error) {
 	if err != nil {
 		return nil, err
 	}
-	_, socks := state.snapshot()
+	socks := state.snapshot()
 	if socks == "" {
 		return nil, errors.New("WARP SOCKS5 proxy is unavailable")
 	}

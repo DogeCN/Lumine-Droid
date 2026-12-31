@@ -2,6 +2,7 @@ package core
 
 import (
 	"net"
+	"strings"
 
 	E "github.com/lzpls/enimul/internal/errors"
 	F "github.com/lzpls/enimul/internal/fmt"
@@ -38,8 +39,14 @@ type DialPlan struct {
 	RecoveredDomain string
 	MatchedDomain   bool
 	MatchedIP       bool
-	TargetHost      string
-	TargetPort      int
+	// RuleMatched reports that a user rule (domain_policies or
+	// ip_policies) matched this flow. It differs from
+	// MatchedDomain, which the GFW-list fallback also sets: the
+	// fallback is engine synthesis, not a user decision, so
+	// learning still applies below it.
+	RuleMatched bool
+	TargetHost  string
+	TargetPort  int
 	// TargetCandidates lists full host:port dial targets in failover order
 	// (NAT64 pool); empty for non-NAT64 plans. NAT64Prefixes is the parallel
 	// list of pool prefixes for TargetCandidates, for failure reporting.
@@ -138,6 +145,7 @@ func PlanRequest(req RequestContext, logger log.Logger) (DialPlan, error) {
 	} else {
 		_, matchedDomain = findDomainPolicy(planningHost)
 	}
+	ruleMatched := matchedDomain || matchedIP
 
 	returnWhenDomainNotFound := req.DomainTargetMode == PreserveDomainTarget
 	dstHost, policy, failed, blocked, domainNotFound := genPolicy(logger, planningHost, isIP, returnWhenDomainNotFound)
@@ -152,6 +160,7 @@ func PlanRequest(req RequestContext, logger log.Logger) (DialPlan, error) {
 			RecoveredDomain: recoveredDomain,
 			MatchedDomain:   matchedDomain,
 			MatchedIP:       matchedIP,
+			RuleMatched:     ruleMatched,
 			Blocked:         true,
 		}, nil
 	}
@@ -163,7 +172,7 @@ func PlanRequest(req RequestContext, logger log.Logger) (DialPlan, error) {
 		policy = &defaultPolicy
 	}
 
-	if !isIP && !matchedDomain {
+	if !isIP && !matchedDomain && defaultPolicy.Mode != ModeWarp {
 		switch classifyDomainRoute(planningHost) {
 		case domainRouteGFW:
 			policy = mergePolicies(&gfwFallbackPolicy, &defaultPolicy)
@@ -178,6 +187,7 @@ func PlanRequest(req RequestContext, logger log.Logger) (DialPlan, error) {
 			matchedIP = true
 		}
 	}
+	ruleMatched = ruleMatched || matchedIP
 
 	targetPort := req.Port
 	if policy.Port > 0 {
@@ -186,7 +196,7 @@ func PlanRequest(req RequestContext, logger log.Logger) (DialPlan, error) {
 
 	var nat64Prefixes []string
 	var targetCandidates []string
-	if isNAT64Enabled(policy) && (recoveredDomain != "" || !isFakeIPAddress(dstHost)) {
+	if isNAT64Enabled(policy) && policy.Mode != ModeWarp && (recoveredDomain != "" || !isFakeIPAddress(dstHost)) {
 		mapped, prefixes, err := planNat64Candidates(logger, dstHost, policy)
 		if err != nil {
 			if logger != nil {
@@ -199,6 +209,24 @@ func PlanRequest(req RequestContext, logger log.Logger) (DialPlan, error) {
 		for _, m := range mapped {
 			targetCandidates = append(targetCandidates, net.JoinHostPort(m, F.Int(targetPort)))
 		}
+	} else if !isIP {
+		// Pinned-host failover list ("ip1,ip2,..." in the rule's host
+		// field): genPolicy already selected the first entry as the
+		// plan target; expose the whole list as dial candidates in
+		// order so a dead relay falls through to the next entry,
+		// mirroring NAT64 pool failover. The first-entry equality
+		// guard ensures the pin really came from this rule as-is
+		// (not hosts-file fallback, resolve/pool forms, or an
+		// ip_policies remap, which rewrite dstHost).
+		pinHost := policy.Host
+		if strings.HasPrefix(pinHost, noRedirectPrefix) {
+			pinHost = pinHost[1:]
+		}
+		if entries := splitHostList(pinHost); len(entries) > 1 && entries[0] == dstHost {
+			for _, entry := range entries {
+				targetCandidates = append(targetCandidates, net.JoinHostPort(entry, F.Int(targetPort)))
+			}
+		}
 	}
 
 	plan := DialPlan{
@@ -208,6 +236,7 @@ func PlanRequest(req RequestContext, logger log.Logger) (DialPlan, error) {
 		RecoveredDomain:  recoveredDomain,
 		MatchedDomain:    matchedDomain,
 		MatchedIP:        matchedIP,
+		RuleMatched:      ruleMatched,
 		TargetHost:       dstHost,
 		TargetPort:       targetPort,
 		TargetCandidates: targetCandidates,

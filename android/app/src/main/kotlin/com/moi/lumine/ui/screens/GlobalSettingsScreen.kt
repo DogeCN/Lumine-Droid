@@ -1,32 +1,38 @@
 package com.moi.lumine.ui.screens
 
-import android.content.Intent
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Save
-import androidx.compose.material3.AlertDialog
+import androidx.compose.material.icons.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -34,121 +40,27 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
-import com.moi.lumine.network.NetworkMonitor
-import androidx.compose.material3.Switch
-import com.moi.lumine.model.DnsUpstream
-import com.moi.lumine.model.Nat64Node
-import com.moi.lumine.model.IPPool
+import com.moi.lumine.model.desyncOf
+import com.moi.lumine.model.egressOf
+import com.moi.lumine.model.encodeEgressDesync
 import com.moi.lumine.ui.ConfigViewModel
-import com.moi.lumine.ui.components.RadioOptionRow
-import com.moi.lumine.ui.components.SectionHeader
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
-import org.json.JSONObject
-import java.io.File
-
-private fun formatBytesSafe(bytes: Long): String {
-    if (bytes < 0) return "-"
-    if (bytes < 1024L) return "$bytes B"
-    if (bytes < 1024L * 1024L) return String.format("%.1f KB", bytes / 1024f)
-    return String.format("%.2f MB", bytes / (1024f * 1024f))
-}
-
-private fun formatUptime(ms: Long): String {
-    if (ms <= 0) return "-"
-    val s = ms / 1000
-    val h = s / 3600
-    val m = (s % 3600) / 60
-    val sec = s % 60
-    return if (h > 0) "${h}h${m}m" else if (m > 0) "${m}m${sec}s" else "${sec}s"
-}
+import com.moi.lumine.ui.Screen
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun GlobalSettingsScreen(navController: NavController, viewModel: ConfigViewModel) {
     val config by viewModel.currentConfig.collectAsState()
-    val networkStatus by NetworkMonitor.status.collectAsState()
 
-    var dnsUpstreamsText by remember {
-        mutableStateOf(config.dns.effectiveUpstreams().joinToString("\n") { "${it.type}|${it.addr}|${it.bootstrapIp.orEmpty()}" })
-    }
-    var nat64NodesText by remember {
-        mutableStateOf(
-            config.nat64Nodes.joinToString("\n") { node ->
-                if (node.name.isBlank()) node.prefix else "${node.name}|${node.prefix}"
-            }
-        )
-    }
-    var logLevel by remember { mutableStateOf(config.logLevel) }
-    var defaultMode by remember { mutableStateOf(config.defaultPolicy.mode ?: "tls-rf") }
     var notice by remember { mutableStateOf<String?>(null) }
-    var statsLine by remember { mutableStateOf("") }
-    var logFilesLine by remember { mutableStateOf("") }
-    var showAddPool by remember { mutableStateOf(false) }
-
-    val context = LocalContext.current
-
-    LaunchedEffect(config.dns, config.nat64Nodes, config.logLevel, config.defaultPolicy.mode) {
-        dnsUpstreamsText = config.dns.effectiveUpstreams().joinToString("\n") { "${it.type}|${it.addr}|${it.bootstrapIp.orEmpty()}" }
-        nat64NodesText = config.nat64Nodes.joinToString("\n") { node ->
-            if (node.name.isBlank()) node.prefix else "${node.name}|${node.prefix}"
-        }
-        logLevel = config.logLevel
-        defaultMode = config.defaultPolicy.mode ?: "tls-rf"
-    }
-
-    LaunchedEffect(Unit) {
-        while (isActive) {
-            runCatching {
-                val json = JSONObject(mobile.Mobile.getStats())
-                val down = json.optLong("down", 0L)
-                val up = json.optLong("up", 0L)
-                val blocked = json.optLong("blocked", 0L)
-                val tcp = json.optLong("tcp_conns", 0L)
-                val udp = json.optLong("udp_conns", 0L)
-                val uptime = json.optLong("uptime_ms", 0L)
-                val dnsHits = json.optLong("dns_cache_hits", 0L)
-                val dnsStale = json.optLong("dns_cache_stale_hits", 0L)
-                val dnsMisses = json.optLong("dns_cache_misses", 0L)
-                val dnsRefreshes = json.optLong("dns_cache_refreshes", 0L)
-                val dnsRefreshErrors = json.optLong("dns_cache_refresh_errors", 0L)
-                val dnsCoalesced = json.optLong("dns_cache_coalesced", 0L)
-                statsLine =
-                    "↓ ${formatBytesSafe(down)}  ↑ ${formatBytesSafe(up)}  阻断 $blocked  TCP $tcp / UDP $udp  运行 ${formatUptime(uptime)}\n" +
-                    "DNS 缓存：命中 $dnsHits / stale $dnsStale / miss $dnsMisses · 刷新 $dnsRefreshes（失败 $dnsRefreshErrors）· 合并 $dnsCoalesced"
-            }
-            runCatching {
-                val dir = File(context.filesDir, "logs")
-                val files = dir.listFiles()?.filter { it.name.startsWith("lumine") } ?: emptyList()
-                val total = files.sumOf { it.length() }
-                logFilesLine = if (files.isEmpty()) {
-                    "累计诊断日志：暂时没有记录；启动后自动追加，重启后保留"
-                } else {
-                    "累计诊断日志：${files.size} 个，共 ${formatBytesSafe(total)}；不自动清理，卸载或清除应用数据后删除"
-                }
-            }
-            delay(2000L)
-        }
-    }
-
-    val scope = rememberCoroutineScope()
-
-    val importLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) {
-            scope.launch {
-                notice = viewModel.importConfigUri(uri) ?: "配置导入成功"
-            }
-        }
-    }
 
     Scaffold(
         topBar = {
@@ -159,37 +71,6 @@ fun GlobalSettingsScreen(navController: NavController, viewModel: ConfigViewMode
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                     }
                 },
-                actions = {
-                    IconButton(onClick = {
-                        val parsedUpstreams = dnsUpstreamsText.lineSequence()
-                            .mapNotNull { line ->
-                                val fields = line.split('|', limit = 3).map(String::trim)
-                                if (fields.size < 2 || fields[0].isBlank() || fields[1].isBlank()) null
-                                else DnsUpstream(fields[0], fields[1], fields.getOrNull(2)?.takeIf(String::isNotBlank))
-                            }
-                            .toList()
-                        val parsedNat64Nodes = nat64NodesText.lineSequence()
-                            .map { it.trim() }
-                            .filter { it.isNotEmpty() }
-                            .map { line ->
-                                val fields = line.split('|', limit = 2).map(String::trim)
-                                if (fields.size == 2) Nat64Node(fields[0], fields[1]) else Nat64Node("", fields[0])
-                            }
-                            .filter { it.prefix.isNotBlank() }
-                            .toList()
-                        val updatedConfig = config.copy(
-                            dns = if (parsedUpstreams.isEmpty()) config.dns else config.dns.withUpstreams(parsedUpstreams),
-                            nat64Nodes = parsedNat64Nodes,
-                            logLevel = logLevel,
-                            defaultPolicy = config.defaultPolicy.copy(mode = defaultMode)
-                        )
-                        viewModel.updateConfig(updatedConfig)
-                        viewModel.saveConfig()
-                        notice = "设置已保存"
-                    }) {
-                        Icon(Icons.Default.Save, contentDescription = "Save")
-                    }
-                }
             )
         }
     ) { innerPadding ->
@@ -209,354 +90,195 @@ fun GlobalSettingsScreen(navController: NavController, viewModel: ConfigViewMode
                 Spacer(modifier = Modifier.height(8.dp))
             }
 
-            SectionHeader(
-                text = "核心设置",
-                modifier = Modifier.padding(top = 8.dp, bottom = 8.dp)
-            )
+            val defaultEgress =
+                egressOf(config.defaultPolicy.mode, config.defaultPolicy.nat64).ifEmpty { "direct" }
+            val defaultDesync = desyncOf(config.defaultPolicy.mode).ifEmpty { "tls-rf" }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "NAT64 节点池自动故障转移",
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Text(
-                        text = "勾选规则的 NAT64 拨号失败时切换到节点池下一节点；关闭后只试第一个。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                Switch(
-                    checked = config.dns.nat64Enabled != false,
-                    onCheckedChange = { enabled ->
-                        scope.launch {
-                            val updated = config.copy(dns = config.dns.copy(nat64Enabled = enabled))
-                            viewModel.updateConfig(updated)
-                            viewModel.saveConfig()
-                        }
-                    }
-                )
-            }
-
-            Spacer(modifier = Modifier.height(8.dp))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "阻断 UDP/443（QUIC）",
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Text(
-                        text = "开启后丢弃所有发往 UDP 443 的流量，HTTP/3 回退到 TCP；部分站点在 QUIC 下会被 Cloudflare 挑战。关闭时放行。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                Switch(
-                    checked = config.blockUdp443 == true,
-                    onCheckedChange = { enabled ->
-                        scope.launch {
+            SettingsCard {
+                Column {
+                SettingRow(icon = Icons.Default.Security, title = "阻断 UDP 443") {
+                    Switch(
+                        checked = config.blockUdp443 == true,
+                        onCheckedChange = { enabled ->
                             val updated = config.copy(blockUdp443 = enabled)
                             viewModel.updateConfig(updated)
                             viewModel.saveConfig()
                         }
-                    }
-                )
-            }
-
-            Spacer(modifier = Modifier.height(8.dp))
-
-            OutlinedTextField(
-                value = dnsUpstreamsText,
-                onValueChange = { dnsUpstreamsText = it },
-                label = { Text("DNS 上游节点（每行 type|addr|bootstrap_ip）") },
-                modifier = Modifier.fillMaxWidth(),
-                minLines = 3,
-                supportingText = {
-                    Text("每行 type|addr|bootstrap_ip；第三项可空，DoH 可固定引导 IPv6 地址，例如 https|https://dns.google/dns-query|2001:4860:4860::8888。运行时并发询问节点，首个有效答复返回。")
-                }
-            )
-
-            Spacer(modifier = Modifier.height(24.dp))
-
-            OutlinedTextField(
-                value = nat64NodesText,
-                onValueChange = { nat64NodesText = it },
-                label = { Text("NAT64 节点池（每行一个，name|prefix）") },
-                modifier = Modifier.fillMaxWidth(),
-                minLines = 2,
-                supportingText = {
-                    Text("分流规则勾选 NAT64 时按行顺序经这些节点拨号，失败自动转移。名称可省，只写前缀也可以。前缀支持裸 /96 前缀或 CIDR，如 level66|2001:67c:2960:6464::")
-                }
-            )
-
-            Spacer(modifier = Modifier.height(24.dp))
-
-            SectionHeader(
-                text = "日志级别",
-                modifier = Modifier.padding(bottom = 4.dp)
-            )
-
-            Column(verticalArrangement = Arrangement.spacedBy(0.dp)) {
-                val levels = listOf("DEBUG", "INFO", "WARN", "ERROR")
-                levels.forEach { level ->
-                    RadioOptionRow(
-                        label = level,
-                        selected = (logLevel == level),
-                        onClick = { logLevel = level }
                     )
                 }
-            }
-
-            Spacer(modifier = Modifier.height(24.dp))
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            Spacer(modifier = Modifier.height(16.dp))
-
-            SectionHeader(
-                text = "默认策略模式",
-                modifier = Modifier.padding(bottom = 4.dp)
-            )
-            Text(
-                text = "未匹配任何规则时的处理方式（引擎 default_policy.mode）",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Column(verticalArrangement = Arrangement.spacedBy(0.dp)) {
-                val modes = listOf("tls-rf", "direct", "raw", "ttl-d", "block")
-                modes.forEach { m ->
-                    RadioOptionRow(
-                        label = m,
-                        selected = (defaultMode == m),
-                        onClick = { defaultMode = m }
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(24.dp))
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            Spacer(modifier = Modifier.height(16.dp))
-
-            SectionHeader(
-                text = "网络环境",
-                modifier = Modifier.padding(bottom = 4.dp)
-            )
-            val netLine1 = when (networkStatus.ipv6Available) {
-                true -> "IPv6：可用"
-                false -> "IPv6：不可用（仅 IPv4）"
-                null -> "IPv6：未知"
-            }
-            val netLine2 = networkStatus.nat64Prefix
-                ?.takeIf { it.isNotBlank() }
-                ?.let { "NAT64 前缀：$it" }
-                ?: "NAT64：未检测到运营商前缀（可在上方节点池手动添加）"
-            val netLine3 = networkStatus.lastEvent
-                ?.let { "最近事件：$it" }
-                ?: "最近事件：-"
-            Text(
-                text = "$netLine1\n$netLine2\n$netLine3",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-            OutlinedButton(onClick = {
-                NetworkMonitor.refresh(context)
-            }) {
-                Text("重新检测")
-            }
-
-            Spacer(modifier = Modifier.height(16.dp))
-            SectionHeader(
-                text = "会话统计 / 日志文件",
-                modifier = Modifier.padding(bottom = 4.dp)
-            )
-            Text(
-                text = statsLine.ifBlank { "会话统计：引擎未运行" },
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(
-                text = logFilesLine,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-
-            Spacer(modifier = Modifier.height(24.dp))
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            Spacer(modifier = Modifier.height(16.dp))
-
-            val pools = config.ipPools ?: emptyMap()
-            SectionHeader(
-                text = "IP 池 (ip_pools)",
-                modifier = Modifier.padding(bottom = 4.dp)
-            )
-            Text(
-                text = "带 \$ 前缀引用（如 ip_policies 的 map_to: \$cloudflare）。修改在下次启动连接时生效。",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            if (pools.isEmpty()) {
+                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
                 Text(
-                    text = "未配置 IP 池",
-                    style = MaterialTheme.typography.bodyMedium,
+                    text = "出口策略",
+                    modifier = Modifier.padding(start = 16.dp, top = 12.dp),
+                    style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-            } else {
-                pools.forEach { (tag, pool) ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 2.dp),
-                        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "\$$tag · ${pool.ips?.size ?: 0} IP · :${pool.port ?: 443}",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.weight(1f)
-                        )
-                        TextButton(onClick = {
-                            val next = pools - tag
-                            viewModel.updateConfig(config.copy(ipPools = next.ifEmpty { null }))
-                            viewModel.saveConfig()
-                            notice = "已删除 IP 池 $tag"
-                        }) {
-                            Text("删除")
-                        }
-                    }
-                }
-            }
-            Spacer(modifier = Modifier.height(4.dp))
-            OutlinedButton(onClick = { showAddPool = true }) {
-                Text("添加 / 覆盖 IP 池")
-            }
-
-            Spacer(modifier = Modifier.height(24.dp))
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            Spacer(modifier = Modifier.height(16.dp))
-
-            SectionHeader(
-                text = "配置导入 / 导出",
-                modifier = Modifier.padding(bottom = 4.dp)
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                OutlinedButton(onClick = {
-                    importLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
-                }) {
-                    Text("导入配置")
-                }
-                OutlinedButton(onClick = {
-                    scope.launch {
-                        try {
-                            val exported = viewModel.exportCurrentConfig()
-                            val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                                type = "application/json"
-                                putExtra(Intent.EXTRA_STREAM, exported.uri)
-                                putExtra(Intent.EXTRA_TEXT, exported.fileName)
-                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                            }
-                            context.startActivity(
-                                Intent.createChooser(shareIntent, "导出配置")
+                OptionChips(
+                    options = listOf("direct", "warp", "nat64", "block"),
+                    selected = defaultEgress,
+                    onSelect = { id ->
+                        val (mode, nat64) = encodeEgressDesync(id, defaultDesync)
+                        viewModel.updateConfig(
+                            config.copy(
+                                defaultPolicy = config.defaultPolicy.copy(mode = mode, nat64 = nat64)
                             )
-                        } catch (e: Exception) {
-                            notice = "导出失败：${e.message}"
-                        }
+                        )
+                        viewModel.saveConfig()
+                    },
+                    mono = true
+                )
+                Text(
+                    text = "干扰策略",
+                    modifier = Modifier.padding(start = 16.dp, top = 4.dp),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OptionChips(
+                    options = listOf("tls-rf", "raw", "ttl-d"),
+                    selected = defaultDesync,
+                    onSelect = { id ->
+                        val (mode, nat64) = encodeEgressDesync(defaultEgress, id)
+                        viewModel.updateConfig(
+                            config.copy(
+                                defaultPolicy = config.defaultPolicy.copy(mode = mode, nat64 = nat64)
+                            )
+                        )
+                        viewModel.saveConfig()
+                    },
+                    mono = true
+                )
+                Text(
+                    text = "默认解析策略",
+                    modifier = Modifier.padding(start = 16.dp, top = 4.dp),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                LabeledChips(
+                    options = listOf(
+                        "prefer_ipv4" to "IPv4 优先",
+                        "prefer_ipv6" to "IPv6 优先",
+                        "ipv4_only" to "仅 IPv4",
+                        "ipv6_only" to "仅 IPv6"
+                    ),
+                    selected = config.defaultPolicy.dnsMode?.takeIf { it.isNotBlank() } ?: "prefer_ipv4",
+                    onSelect = { id ->
+                        viewModel.updateConfig(
+                            config.copy(
+                                defaultPolicy = config.defaultPolicy.copy(dnsMode = id)
+                            )
+                        )
+                        viewModel.saveConfig()
                     }
-                }) {
-                    Text("导出配置")
+                )
+                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+                Box(
+                    modifier = Modifier
+                        .clip(MaterialTheme.shapes.medium)
+                        .clickable { navController.navigate(Screen.LearnMonitor.route) }
+                ) {
+                    SettingRow(icon = Icons.Default.Visibility, title = "学习机制监视") {
+                        Icon(
+                            Icons.Default.KeyboardArrowRight,
+                            contentDescription = "打开",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
                 }
             }
-            Spacer(modifier = Modifier.height(8.dp))
-            Text(
-                text = "导入会以新的独立配置保存并自动切换；导出为完整配置 JSON（含引擎全部字段）。",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
 
             Spacer(modifier = Modifier.height(24.dp))
         }
-    }
-
-    if (showAddPool) {
-        AddPoolDialog(
-            onDismiss = { showAddPool = false },
-            onConfirm = { tag, ips, port ->
-                val cur = config.ipPools ?: emptyMap()
-                val next = cur + (tag to IPPool(ips = ips, port = port))
-                viewModel.updateConfig(config.copy(ipPools = next))
-                viewModel.saveConfig()
-                showAddPool = false
-                notice = "已保存 IP 池 $tag"
-            }
-        )
     }
 }
 
 @Composable
-private fun AddPoolDialog(
-    onDismiss: () -> Unit,
-    onConfirm: (tag: String, ips: List<String>, port: Int) -> Unit
+private fun SettingRow(
+    icon: ImageVector,
+    title: String,
+    trailing: @Composable () -> Unit
 ) {
-    var tag by remember { mutableStateOf("") }
-    var ips by remember { mutableStateOf("") }
-    var port by remember { mutableStateOf("443") }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("IP 池") },
-        text = {
-            Column {
-                OutlinedTextField(
-                    value = tag,
-                    onValueChange = { tag = it },
-                    label = { Text("标签") },
-                    singleLine = true,
-                    placeholder = { Text("cloudflare") }
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-                OutlinedTextField(
-                    value = ips,
-                    onValueChange = { ips = it },
-                    label = { Text("IP / 域名（逗号分隔）") },
-                    placeholder = { Text("1.1.1.1, 104.17.0.1, cdn.example.com") }
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-                OutlinedTextField(
-                    value = port,
-                    onValueChange = { port = it.filter(Char::isDigit) },
-                    label = { Text("探测端口") },
-                    singleLine = true
-                )
-            }
-        },
-        confirmButton = {
-            TextButton(
-                enabled = tag.isNotBlank() && ips.isNotBlank(),
-                onClick = {
-                    val parsedPort = port.toIntOrNull()?.takeIf { it in 1..65535 } ?: 443
-                    val items = ips.split(',', ';', '，')
-                        .map { it.trim() }
-                        .filter { it.isNotBlank() }
-                    onConfirm(tag.trim(), items, parsedPort)
-                }
-            ) {
-                Text("保存")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("取消")
-            }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Surface(
+            modifier = Modifier.size(40.dp),
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.secondaryContainer
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                modifier = Modifier.padding(10.dp),
+                tint = MaterialTheme.colorScheme.onSecondaryContainer
+            )
         }
-    )
+        Spacer(modifier = Modifier.width(16.dp))
+        Text(
+            text = title,
+            style = MaterialTheme.typography.bodyLarge,
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.weight(1f),
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
+        trailing()
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
+@Composable
+private fun OptionChips(
+    options: List<String>,
+    selected: String,
+    onSelect: (String) -> Unit,
+    mono: Boolean = false
+) {
+    FlowRow(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(16.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        options.forEach { option ->
+            FilterChip(
+                selected = selected == option,
+                onClick = { onSelect(option) },
+                label = {
+                    Text(
+                        if (mono) option.uppercase() else option,
+                        fontFamily = if (mono) FontFamily.Monospace else FontFamily.Default
+                    )
+                }
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
+@Composable
+private fun LabeledChips(
+    options: List<Pair<String, String>>,
+    selected: String,
+    onSelect: (String) -> Unit
+) {
+    FlowRow(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        options.forEach { (id, label) ->
+            FilterChip(
+                selected = selected == id,
+                onClick = { onSelect(id) },
+                label = { Text(label) }
+            )
+        }
+    }
 }

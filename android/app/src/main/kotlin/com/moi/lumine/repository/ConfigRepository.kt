@@ -7,8 +7,8 @@ import android.os.SystemClock
 import android.util.AtomicFile
 import androidx.core.content.FileProvider
 import com.moi.lumine.VpnStatus
-import com.moi.lumine.model.DisabledRule
 import com.moi.lumine.model.LumineConfig
+import com.moi.lumine.model.Policy
 import com.squareup.moshi.JsonReader
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
@@ -22,6 +22,7 @@ import java.util.Locale
 import okio.buffer
 import okio.source
 import com.moi.lumine.model.DnsConfig
+import com.moi.lumine.model.DnsUpstream
 
 class ConfigRepository(private val context: Context) {
 
@@ -38,43 +39,104 @@ class ConfigRepository(private val context: Context) {
     @Volatile private var liveConfigCache: LumineConfig? = null
     @Volatile private var liveConfigName: String? = null
 
-    // Unified storage: disabled rules and per-app routing lists are
-    // fields of LumineConfig inside each named config file. The
-    // engine never sees disabled rules: saveConfigLocked strips
-    // them into the disabled_rules field, loadConfig merges them
-    // back for editing. SharedPreferences only keeps session state
+    // Unified storage: a rule's enabled state rides on the rule
+    // itself (Policy.enabled); the engine skips disabled rules at
+    // load. Legacy disabled_rules / app-routing list shapes are
+    // folded into the unified model on load and never written back.
+    // SharedPreferences only keeps session state
     // (selected config, should-run, crash counters); pre-unification
     // prefs data (app lists, rule snapshots) is abandoned by design.
 
-    private fun splitDisabled(config: LumineConfig): LumineConfig {
-        if (config.disabledRules.isEmpty()) return config
-        val rebuilt = LinkedHashMap<String, DisabledRule>()
-        for (key in config.disabledRules.keys) {
-            when {
-                key in config.domainPolicies -> rebuilt[key] = DisabledRule("d", config.domainPolicies.getValue(key))
-                key in config.ipPolicies -> rebuilt[key] = DisabledRule("i", config.ipPolicies.getValue(key))
-            }
+    /** One-time tops-ups for shipped policy marks the engine cannot
+        learn (currently only the app-layer NAT64 refusal marks).
+        Rules themselves are the shipped seed's responsibility: the
+        full network-layer rule table (host pins, desync modes and
+        their parameters) is restored in the seed, and runtime
+        learning is only a fallback for unmatched traffic. */
+    /** Fold the legacy per-package lists into the unified app_routing
+        dict (warp wins over direct, mirroring the UI tri-state;
+        manual entries survive at default routing) and clear the
+        legacy fields so saves never write them back. Applied on
+        both load and save; idempotent once normalized. */
+    private fun unifyAppRouting(config: LumineConfig): LumineConfig {
+        if (config.appRoutingPackages == null && config.warpRoutingPackages == null &&
+            config.manualPackages == null
+        ) {
+            return config
         }
-        val disabledKeys = rebuilt.keys
+        val merged = LinkedHashMap<String, String>()
+        merged.putAll(config.appRouting)
+        config.appRoutingPackages?.forEach { pkg ->
+            if (pkg.isNotBlank() && merged[pkg] != "warp") merged[pkg] = "direct"
+        }
+        config.warpRoutingPackages?.forEach { pkg ->
+            if (pkg.isNotBlank()) merged[pkg] = "warp"
+        }
+        config.manualPackages?.forEach { pkg ->
+            if (pkg.isNotBlank() && pkg !in merged) merged[pkg] = "manual"
+        }
         return config.copy(
-            domainPolicies = config.domainPolicies.filterKeys { it !in disabledKeys },
-            ipPolicies = config.ipPolicies.filterKeys { it !in disabledKeys },
-            disabledRules = rebuilt
+            appRouting = merged,
+            appRoutingPackages = null,
+            warpRoutingPackages = null,
+            manualPackages = null
         )
     }
 
-    private fun withDisabledMerged(config: LumineConfig): LumineConfig {
-        if (config.disabledRules.isEmpty()) return config
-        val dp = config.domainPolicies.toMutableMap()
-        val ip = config.ipPolicies.toMutableMap()
-        for ((key, entry) in config.disabledRules) {
+    /** Materialize legacy dns type/addr/resolvers into upstreams (when
+        no structured nodes exist yet) and clear the legacy fields.
+        Applied on both load and save; idempotent once normalized. */
+    private fun unifyDnsFields(dns: DnsConfig): DnsConfig {
+        val needsNodes = dns.upstreams.isNullOrEmpty() && !dns.addr.isNullOrBlank()
+        val withNodes = if (needsNodes) {
+            val legacyType = dns.type ?: "https"
+            dns.copy(
+                upstreams = listOf(DnsUpstream(legacyType, dns.addr!!)) +
+                    (dns.resolvers ?: emptyList()).map { DnsUpstream(legacyType, it) }
+            )
+        } else {
+            dns
+        }
+        return if (withNodes.type == null && withNodes.addr == null && withNodes.resolvers == null) {
+            withNodes
+        } else {
+            withNodes.copy(type = null, addr = null, resolvers = null)
+        }
+    }
+
+    /** Fold the legacy disabled_rules registry into the rule maps:
+        each entry becomes its rule with enabled=false (type "i" goes
+        to the IP table, otherwise the domain table), then the field
+        is cleared. Existing map entries win, matching the old merge. */
+    private fun unifyDisabled(config: LumineConfig): LumineConfig {
+        val legacy = config.disabledRules
+        if (legacy.isNullOrEmpty()) {
+            return if (legacy == null) config else config.copy(disabledRules = null)
+        }
+        var domains = config.domainPolicies
+        var ips = config.ipPolicies
+        for ((key, entry) in legacy) {
+            val policy = entry.policy.copy(enabled = false)
             if (entry.type == "i") {
-                if (key !in ip) ip[key] = entry.policy
-            } else if (key !in dp) {
-                dp[key] = entry.policy
+                if (key !in ips) ips = ips + (key to policy)
+            } else if (key !in domains) {
+                domains = domains + (key to policy)
             }
         }
-        return config.copy(domainPolicies = dp, ipPolicies = ip)
+        return config.copy(domainPolicies = domains, ipPolicies = ips, disabledRules = null)
+    }
+
+    private fun normalizeLegacy(config: LumineConfig): LumineConfig =
+        unifyDisabled(unifyAppRouting(config.copy(dns = unifyDnsFields(config.dns))))
+
+    /** bootstrap_ip is removed: legacy values parse for tolerance but
+        are stripped on save so files never carry them again. */
+    private fun stripBootstrap(config: LumineConfig): LumineConfig {
+        val nodes = config.dns.upstreams ?: return config
+        if (nodes.all { it.bootstrapIp == null }) return config
+        return config.copy(
+            dns = config.dns.copy(upstreams = nodes.map { it.copy(bootstrapIp = null) })
+        )
     }
 
     /** Read only DNS for network detection; do not deserialize thousands of policies. */
@@ -89,7 +151,9 @@ class ConfigRepository(private val context: Context) {
                 val dnsAdapter = moshi.adapter(DnsConfig::class.java)
                 reader.beginObject()
                 while (reader.hasNext()) {
-                    if (reader.nextName() == "dns") return@withContext dnsAdapter.fromJson(reader)
+                    if (reader.nextName() == "dns") {
+                        return@withContext dnsAdapter.fromJson(reader)?.let { unifyDnsFields(it) }
+                    }
                     reader.skipValue()
                 }
                 reader.endObject()
@@ -125,19 +189,20 @@ class ConfigRepository(private val context: Context) {
                     } catch (_: Exception) {
                         null
                     }
-                    val config = if (assetJson != null) {
+                    val seeded = if (assetJson != null) {
                         adapter.fromJson(assetJson) ?: LumineConfig()
                     } else {
                         LumineConfig()
                     }
+                    val config = seeded
                     saveConfigLocked("config", config)
-                    return withDisabledMerged(config).also { liveConfigCache = it; liveConfigName = name }
+                    return normalizeLegacy(config).also { liveConfigCache = it; liveConfigName = name }
                 }
                 return null
             }
             val raw = AtomicFile(file).openRead().bufferedReader().use { it.readText() }
             val parsed = adapter.fromJson(raw) ?: return null
-            return withDisabledMerged(parsed).also { liveConfigCache = it; liveConfigName = name }
+            return normalizeLegacy(parsed).also { liveConfigCache = it; liveConfigName = name }
         } catch (e: Exception) {
             e.printStackTrace()
             return null
@@ -161,7 +226,7 @@ class ConfigRepository(private val context: Context) {
             // changed outside this repository since the model was loaded.
             adapter.fromJson(existing) ?: throw java.io.IOException("原配置无法解析，已拒绝覆盖")
         }
-        writeTextAtomic(file, adapter.toJson(splitDisabled(config)))
+        writeTextAtomic(file, adapter.toJson(normalizeLegacy(stripBootstrap(config))))
     }
 
     private fun writeTextAtomic(file: File, content: String) {
@@ -214,7 +279,7 @@ class ConfigRepository(private val context: Context) {
             ?: getSelectedConfigName()
     }
 
-    fun recordCrashRestart(): Boolean {
+    fun recordCrashRestart(): Int {
         val now = SystemClock.elapsedRealtime()
         val windowStart = prefs.getLong(KEY_CRASH_WINDOW_START, 0L)
         val counter = if (windowStart > 0L && now - windowStart <= CRASH_WINDOW_MS) {
@@ -227,7 +292,7 @@ class ConfigRepository(private val context: Context) {
             .putLong(KEY_CRASH_WINDOW_START, now)
             .putInt(KEY_CRASH_COUNTER, next)
             .apply()
-        return next >= MAX_CRASH_RESTARTS
+        return next
     }
 
     fun resetCrashCounter() {
@@ -285,7 +350,8 @@ class ConfigRepository(private val context: Context) {
                 .take(10) +
                 diagnostics.filter { it.name.startsWith("fds_") }
                     .sortedByDescending { it.lastModified() }
-                    .take(20)
+                    .take(20) +
+                diagnostics.filter { it.name == "process_starts.log" }
             ).distinctBy { it.absolutePath }
             .sortedBy { it.name }
         val persistedLineCount = sessionLogFiles.sumOf { logFile ->
@@ -346,7 +412,8 @@ class ConfigRepository(private val context: Context) {
         val now = Date()
         val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(now)
         val safeName = name.replace(Regex("[^A-Za-z0-9_-]+"), "_")
-        val fileName = "lumine-config-$safeName-$stamp.json"
+        val fileName = if (safeName == "config") "lumine-config-$stamp.json"
+            else "lumine-config-$safeName-$stamp.json"
         val file = File(exportDir, fileName)
         file.writeText(adapter.toJson(config))
 
@@ -403,7 +470,6 @@ class ConfigRepository(private val context: Context) {
         private const val KEY_CRASH_COUNTER = "crash_restart_counter"
         private const val KEY_CRASH_WINDOW_START = "crash_restart_window_start"
         private const val CRASH_WINDOW_MS = 60_000L
-        private const val MAX_CRASH_RESTARTS = 3
     }
 }
 

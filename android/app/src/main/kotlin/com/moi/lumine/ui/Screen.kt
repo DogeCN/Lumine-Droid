@@ -8,10 +8,8 @@ sealed class Screen(val route: String) {
     }
     object Settings : Screen("settings")
     object Logs : Screen("logs")
-    object KeepAlive : Screen("keepalive")
-    object About : Screen("about")
-    object Proxies : Screen("proxies")
-    object Routing : Screen("routing")
+    object Nat64 : Screen("nat64")
     object AppRouting : Screen("app_routing")
     object Dns : Screen("dns")
+    object LearnMonitor : Screen("learn_monitor")
 }

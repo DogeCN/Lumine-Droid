@@ -21,6 +21,12 @@ import (
 var (
 	defaultPolicy Policy
 
+	// warpPolicyActive reports whether any installed policy (default
+	// or per-host) uses ModeWarp. The mobile UDP dialer consults it
+	// to decide whether a per-flow plan is worth building at dial
+	// time; TCP plans always carry the mode already.
+	warpPolicyActive atomic.Bool
+
 	// Matchers are immutable after publication: builders construct
 	// them locally and Store() once fully built (see LoadConfig);
 	// readers only Load(). Publishing half-built tries raced
@@ -91,6 +97,7 @@ const (
 	ModeTTLD
 	ModeBlock
 	ModeTLSAlert
+	ModeWarp
 	ModeDefault = ModeTLSRF
 )
 
@@ -101,6 +108,7 @@ const (
 	ModeNameTTLD     = "ttl-d"
 	ModeNameBlock    = "block"
 	ModeNameTLSAlert = "tls-alert"
+	ModeNameWarp     = "warp"
 )
 
 func (m *Mode) UnmarshalJSON(data []byte) error {
@@ -121,6 +129,8 @@ func (m *Mode) UnmarshalJSON(data []byte) error {
 		*m = ModeBlock
 	case ModeNameTLSAlert:
 		*m = ModeTLSAlert
+	case ModeNameWarp:
+		*m = ModeWarp
 	default:
 		return E.New("invalid mode: " + s)
 	}
@@ -141,6 +151,8 @@ func (m Mode) String() string {
 		return ModeNameBlock
 	case ModeTLSAlert:
 		return ModeNameTLSAlert
+	case ModeWarp:
+		return ModeNameWarp
 	}
 	return "unknown"
 }
@@ -202,10 +214,18 @@ type Policy struct {
 	Host              string
 	MapTo             string
 	NAT64             TriBool
-	Port              int
-	HttpStatus        int
-	TLS13Only         TriBool
-	Mode              Mode
+	// Enabled is the rule's own on/off state: BoolFalse keeps the
+	// rule in the config file for editing but out of every matcher.
+	Enabled    TriBool
+	Port       int
+	HttpStatus int
+	TLS13Only  TriBool
+	Mode       Mode
+	// BlockUDP443 is the per-rule UDP/443 override: BoolTrue drops
+	// QUIC/UDP-to-443 so the app falls back to planned TCP,
+	// BoolFalse lets it relay, BoolUnset follows the global
+	// block_udp_443 switch.
+	BlockUDP443 TriBool
 
 	NumRecords   int
 	NumSegments  int
@@ -231,12 +251,14 @@ func (p *Policy) UnmarshalJSON(data []byte) error {
 		Host              *string           `json:"host"`
 		MapTo             *string           `json:"map_to"`
 		NAT64             TriBool           `json:"nat64"`
+		Enabled           TriBool           `json:"enabled"`
 		Port              *uint16           `json:"port"`
 		DNSMode           DNSMode           `json:"dns_mode"`
 		DNSCacheTTL       *string           `json:"dns_cache_ttl"`
 		HttpStatus        *uint             `json:"http_status"`
 		TLS13Only         TriBool           `json:"tls13_only"`
 		Mode              Mode              `json:"mode"`
+		BlockUDP443       TriBool           `json:"block_udp_443"`
 		NumRecords        *uint             `json:"num_records"`
 		NumSegments       *int              `json:"num_segs"`
 		WaitForAck        TriBool           `json:"wait_for_ack"`
@@ -258,8 +280,10 @@ func (p *Policy) UnmarshalJSON(data []byte) error {
 	p.SniffOverrideMode = tmp.SniffOverrideMode
 	p.ReplyFirst = tmp.ReplyFirst
 	p.NAT64 = tmp.NAT64
+	p.Enabled = tmp.Enabled
 	p.TLS13Only = tmp.TLS13Only
 	p.Mode = tmp.Mode
+	p.BlockUDP443 = tmp.BlockUDP443
 	p.DNSMode = tmp.DNSMode
 	p.OOB = tmp.OOB
 	p.OOBEx = tmp.OOBEx
@@ -627,7 +651,7 @@ func (c *policyConn) Write(b []byte) (n int, err error) {
 		return c.Conn.Write(b)
 	}
 	switch c.policy.Mode {
-	case ModeDirect, ModeRaw:
+	case ModeDirect, ModeRaw, ModeWarp:
 		return c.Conn.Write(b)
 	case ModeTTLD:
 		raddr := c.RemoteAddr().String()
@@ -703,7 +727,7 @@ func genDoHDialFuncFor(dohURL string) (func(ctx context.Context, network, addres
 			}
 		case strings.HasPrefix(selectedHost, resolvePrefix):
 		default:
-			host = selectedHost
+			host = firstHostEntry(selectedHost)
 		}
 	}
 	if net.ParseIP(host) == nil {
@@ -730,6 +754,33 @@ func genDoHDialFuncFor(dohURL string) (func(ctx context.Context, network, addres
 		}
 		return nil, err
 	}, nil
+}
+
+// splitHostList splits a comma-separated host pin list ("ip1,ip2,..."):
+// entries are trimmed and empties dropped. A value without commas
+// returns a single-entry list, preserving prior behavior exactly.
+func splitHostList(s string) []string {
+	if !strings.Contains(s, ",") {
+		return []string{s}
+	}
+	parts := strings.Split(s, ",")
+	out := make([]string, 0, len(parts))
+	for _, part := range parts {
+		if part = strings.TrimSpace(part); part != "" {
+			out = append(out, part)
+		}
+	}
+	return out
+}
+
+// firstHostEntry returns the first entry of a host pin list, i.e.
+// the primary target legacy single-value consumers dial.
+func firstHostEntry(s string) string {
+	list := splitHostList(s)
+	if len(list) == 0 {
+		return s
+	}
+	return list[0]
 }
 
 func genPolicy(logger log.Logger, originHost string, isIP, returnWhenDomainNotFound bool) (dstHost string, p *Policy, failed, blocked, domainNotFound bool) {
@@ -832,7 +883,7 @@ func genPolicy(logger log.Logger, originHost string, isIP, returnWhenDomainNotFo
 				}
 				logger.Info(logPrefix, selectedHost, " -> ", dstHost)
 			default:
-				dstHost = selectedHost
+				dstHost = firstHostEntry(selectedHost)
 				logger.Info(logPrefix, dstHost)
 			}
 		}
@@ -945,3 +996,7 @@ func transformIP(ipStr string, targetNetStr string) (string, error) {
 
 	return newIP.String(), nil
 }
+
+// WarpPolicyActive reports whether any installed policy selects the
+// WARP egress (ModeWarp).
+func WarpPolicyActive() bool { return warpPolicyActive.Load() }

@@ -1,8 +1,10 @@
 package com.moi.lumine
 
 import android.app.Notification
+import android.widget.RemoteViews
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Intent
 import android.content.SharedPreferences
 import android.net.ConnectivityManager
@@ -12,6 +14,7 @@ import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.util.Log
 import com.moi.lumine.keepalive.KeepAlive
+import com.moi.lumine.network.NetworkMonitor
 import com.moi.lumine.repository.ConfigRepository
 import java.io.File
 import java.text.SimpleDateFormat
@@ -30,8 +33,12 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import mobile.AppRouteResolver // This will be available after gomobile bind
 import mobile.Mobile
+import org.json.JSONObject
+import android.content.res.Configuration
 
 class LumineVpnService : VpnService() {
 
@@ -40,6 +47,7 @@ class LumineVpnService : VpnService() {
     // WARP list is consulted per connection and can change
     // mid-session when the config is saved (savedConfigFlow).
     @Volatile private var liveWarpPackages: Set<String> = emptySet()
+    @Volatile private var liveNat64Packages: Set<String> = emptySet()
     @Volatile private var liveDirectPackages: List<String> = emptyList()
 
     @Volatile private var vpnInterface: ParcelFileDescriptor? = null
@@ -53,36 +61,43 @@ class LumineVpnService : VpnService() {
     private val transitionLock = Any()
     @Volatile private var logPumpJob: Job? = null
     @Volatile private var watchdogJob: Job? = null
+    @Volatile private var notificationJob: Job? = null
     @Volatile private var isStarting = false
     @Volatile private var isStopping = false
     @Volatile private var coreStarted = false
+    @Volatile private var coreStartedAtMs = 0L
+    // Dedicated thread for the blocking Go stop call so the shutdown
+    // path can bound its wait (the lifecycle executor is single-
+    // threaded and also backs serviceScope, so reusing it would
+    // deadlock the wait).
+    private val coreStopExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "lumine-core-stop").apply { isDaemon = true }
+    }
     @Volatile private var coreOwnsTunFd = false
     @Volatile private var pendingStopRequested = false
     @Volatile private var coreStopIssued = false
-    @Volatile private var suppressAutoRestart = false
-    @Volatile private var lastWatchdogRecoveryAt = 0L
-    private var watchdogRecoveryAttempts = 0 // 仅 watchdog 协程内读写
 
     override fun onCreate() {
         super.onCreate()
         isServiceRunning = true
         serviceScope.launch {
             repository.savedConfigFlow.collect { cfg ->
-                liveWarpPackages = cfg.warpRoutingPackages.toSet()
-                liveDirectPackages = cfg.appRoutingPackages
-                if (Mobile.isRunning()) {
-                    val enabled = liveWarpPackages.isNotEmpty()
-                    Mobile.setWarpRoutingEnabled(enabled)
-                    if (enabled) Mobile.ensureWarpRoute() else Mobile.stopWarpRoute()
-                    Log.i("LumineVpn", "WARP app selection changed mid-session: ${liveWarpPackages.size} app(s)")
+                runCatching {
+                    liveWarpPackages = cfg.warpPackages()
+                    liveNat64Packages = cfg.nat64Packages()
+                    liveDirectPackages = cfg.directPackages()
+                    // The WARP tunnel itself always runs with the
+                    // engine now; only per-app routing reads these sets.
+                }.onFailure {
+                    Log.e("LumineVpn", "saved config handling failed", it)
                 }
             }
         }
-        if (repository.recordCrashRestart()) {
-            suppressAutoRestart = true
-            Log.w("LumineVpn", "Too many rapid restarts, suppressing auto-recovery")
+        val crashRestarts = repository.recordCrashRestart()
+        if (crashRestarts >= 2) {
+            Log.w("LumineVpn", "Service (re)created after abnormal exit; crash-restart count within window: $crashRestarts")
             serviceScope.launch {
-                FdDiag.dump(filesDir, "restart", "auto-recovery suppressed")
+                FdDiag.dump(filesDir, "restart", "abnormal restart count=$crashRestarts")
             }
         }
     }
@@ -92,7 +107,6 @@ class LumineVpnService : VpnService() {
         if (action == ACTION_STOP) {
             startForeground(NOTIFICATION_ID, buildNotification("正在停止代理"))
             repository.resetCrashCounter()
-            suppressAutoRestart = false
             repository.setVpnShouldRun(false)
             VpnRuntimeState.setStatus("stopping", "正在停止代理")
             stopVpn()
@@ -105,17 +119,6 @@ class LumineVpnService : VpnService() {
 
         if (requestedConfig != null) {
             repository.resetCrashCounter()
-            suppressAutoRestart = false
-        }
-
-        if (shouldRecover && suppressAutoRestart) {
-            Log.w("LumineVpn", "Suppressing auto-recovery after repeated crashes")
-            startForeground(NOTIFICATION_ID, buildNotification("已停止自动恢复"))
-            repository.setVpnShouldRun(false)
-            VpnRuntimeState.setActive(false)
-            VpnRuntimeState.setStatus("idle", "多次异常退出，已停止自动恢复代理")
-            stopSelf()
-            return START_NOT_STICKY
         }
 
         if (shouldRecover && VpnService.prepare(this) != null) {
@@ -171,7 +174,6 @@ class LumineVpnService : VpnService() {
         }
 
         try {
-            VpnRuntimeState.clearLogs()
             VpnRuntimeState.setActive(false)
             VpnRuntimeState.setStatus("starting", "正在建立 VPN")
             startForeground(NOTIFICATION_ID, buildNotification("正在启动代理"))
@@ -187,8 +189,9 @@ class LumineVpnService : VpnService() {
 
             // Keep the app's own sockets out of the VPN to avoid proxy self-loops.
             val startConfig = repository.liveConfigForStart(configName)
-            liveDirectPackages = startConfig?.appRoutingPackages ?: emptyList()
-            liveWarpPackages = startConfig?.warpRoutingPackages?.toSet() ?: emptySet()
+            liveDirectPackages = startConfig?.directPackages() ?: emptyList()
+            liveWarpPackages = startConfig?.warpPackages() ?: emptySet()
+            liveNat64Packages = startConfig?.nat64Packages() ?: emptySet()
 
             applyAppRouting(builder)
 
@@ -212,13 +215,8 @@ class LumineVpnService : VpnService() {
                         }
 
                         Mobile.setWorkingDir(filesDir.absolutePath)
-                        val warpPackages = liveWarpPackages
-                        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q && warpPackages.isNotEmpty()) {
-                            Log.w("LumineVpn", "Per-app WARP routing needs Android 10+; selected apps stay on the normal Lumine route")
-                        }
-                        Mobile.setWarpRoutingEnabled(
-                            Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && warpPackages.isNotEmpty()
-                        )
+                        // WARP tunnel starts unconditionally with the
+                        // engine; config only decides which flows use it.
                         Mobile.setAppRouteResolver(object : AppRouteResolver {
                             override fun appRoute(
                                 protocol: Int,
@@ -228,7 +226,7 @@ class LumineVpnService : VpnService() {
                                 remotePort: Int
                             ): Int {
                                 if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return 0
-                                if (liveWarpPackages.isEmpty()) return 0
+                                if (liveWarpPackages.isEmpty() && liveNat64Packages.isEmpty()) return 0
                                 fun lookupOwnerRoute(): Int {
                                     return try {
                                         val uid = getSystemService(ConnectivityManager::class.java).getConnectionOwnerUid(
@@ -239,7 +237,9 @@ class LumineVpnService : VpnService() {
                                         if (uid < 0) -1
                                         else {
                                             val ownerPackages = packageManager.getPackagesForUid(uid) ?: return -1
-                                            if (ownerPackages.any { it in liveWarpPackages }) 1 else 0
+                                            if (ownerPackages.any { it in liveWarpPackages }) 1
+                                            else if (ownerPackages.any { it in liveNat64Packages }) 2
+                                            else 0
                                         }
                                     } catch (e: Exception) {
                                         Log.d("LumineVpn", "Cannot resolve app owner for TUN flow: ${e.message}")
@@ -281,12 +281,14 @@ class LumineVpnService : VpnService() {
                             stopVpn()
                         } else {
                             coreStarted = true
+                            coreStartedAtMs = SystemClock.elapsedRealtime()
                             Log.i("LumineVpn", "Lumine started successfully")
                             FdDiag.dump(filesDir, "start", "original_fd=$fd engine=pfd-direct")
                             VpnRuntimeState.setActive(true)
                             VpnRuntimeState.setStatus("running", "代理运行中")
                             updateNotification("代理运行中")
                             startLogPump()
+                            startNotificationStats()
                             startWatchdog()
                             if (consumePendingStopRequest()) {
                                 stopVpn()
@@ -416,6 +418,7 @@ class LumineVpnService : VpnService() {
         isServiceRunning = false
         stopWatchdog()
         stopLogPump()
+        stopNotificationStats()
         transitionExecutor.execute {
             performCoreShutdownIfNeeded()
         }
@@ -495,31 +498,42 @@ class LumineVpnService : VpnService() {
             return
         }
         watchdogJob = serviceScope.launch {
+            var misses = 0
             while (isActive) {
                 delay(WATCHDOG_INTERVAL_MS)
 
                 if (!repository.shouldVpnBeRunning() || isStarting || isStopping || pendingStopRequested) {
+                    misses = 0
                     continue
                 }
 
                 val coreRunning = runCatching { Mobile.isRunning() }.getOrDefault(false)
                 if (coreRunning) {
+                    misses = 0
                     continue
                 }
 
-                val now = SystemClock.elapsedRealtime()
-                if (now - lastWatchdogRecoveryAt > WATCHDOG_STABLE_RESET_MS) {
-                    watchdogRecoveryAttempts = 0
-                }
-                if (now - lastWatchdogRecoveryAt < WATCHDOG_RECOVERY_COOLDOWN_MS) {
+                // Grace period right after start (the core may still
+                // be coming up, especially with no network), then
+                // require two consecutive misses before declaring
+                // the core dead — a single transient false must
+                // never tear down a just-started session.
+                if (coreStartedAtMs > 0L &&
+                    SystemClock.elapsedRealtime() - coreStartedAtMs < WATCHDOG_START_GRACE_MS
+                ) {
                     continue
                 }
-                lastWatchdogRecoveryAt = now
+                misses++
+                if (misses < 2) {
+                    continue
+                }
 
-                Log.w("LumineVpn", "Watchdog detected core/service desync, restarting VPN")
+                Log.e("LumineVpn", "核心已退出但服务仍认为代理在运行；不再自动恢复，等待用户手动重启")
                 VpnRuntimeState.setActive(false)
-                VpnRuntimeState.setStatus("starting", "检测到核心退出，正在恢复")
-                recoverVpnFromWatchdog()
+                VpnRuntimeState.setStatus("error", "核心已退出，请手动重启代理")
+                repository.setVpnShouldRun(false)
+                stopServiceShell()
+                break
             }
         }
     }
@@ -563,77 +577,6 @@ class LumineVpnService : VpnService() {
     }
 
 
-    private suspend fun recoverVpnFromWatchdog() {
-        val attempts = ++watchdogRecoveryAttempts
-
-        if (repository.recordCrashRestart()) {
-            giveUpWatchdogRecovery("多次快速恢复，已停止自动恢复代理")
-            return
-        }
-        if (attempts > WATCHDOG_MAX_RECOVERY_ATTEMPTS) {
-            giveUpWatchdogRecovery("自动恢复次数达到上限，已停止恢复")
-            return
-        }
-
-        val claimed = synchronized(transitionLock) {
-            if (isStarting || isStopping || pendingStopRequested) {
-                false
-            } else {
-                isStopping = true
-                true
-            }
-        }
-        if (!claimed) {
-            return
-        }
-
-        try {
-            stopLogPump()
-            performCoreShutdownIfNeeded()
-
-            val tun = synchronized(transitionLock) {
-                val t = vpnInterface
-                vpnInterface = null
-                t
-            }
-            runCatching { tun?.close() }
-
-            closePendingTunFd()
-            coreStarted = false
-            coreOwnsTunFd = false
-            pendingStopRequested = false
-        } finally {
-            isStarting = false
-            isStopping = false
-        }
-
-        if (!repository.shouldVpnBeRunning()) {
-            stopServiceShell()
-            return
-        }
-
-        val backoffMs = minOf(
-            WATCHDOG_BACKOFF_BASE_MS shl (attempts - 1),
-            WATCHDOG_BACKOFF_MAX_MS
-        )
-        delay(backoffMs)
-
-        if (!repository.shouldVpnBeRunning()) {
-            stopServiceShell()
-            return
-        }
-        startVpn()
-    }
-
-    private suspend fun giveUpWatchdogRecovery(reason: String) {
-        Log.w("LumineVpn", "Watchdog recovery giving up: $reason")
-        suppressAutoRestart = true
-        repository.setVpnShouldRun(false)
-        VpnRuntimeState.setActive(false)
-        VpnRuntimeState.setStatus("error", reason)
-        stopServiceShell()
-    }
-
     private fun performCoreShutdownIfNeeded() {
         val shouldStopCore = synchronized(transitionLock) {
             if (coreStopIssued) {
@@ -645,7 +588,16 @@ class LumineVpnService : VpnService() {
 
         if (shouldStopCore) {
             FdDiag.dump(filesDir, "core_stop_before", "coreStarted=$coreStarted coreOwnsTunFd=$coreOwnsTunFd")
-            runCatching { Mobile.stopLumine() }
+            // Bound the wait: Go's stop self-limits (~5s), but a JNI
+            // call must never hold shutdown (and the UI's stopping
+            // state) hostage if the core wedges — proceed and let
+            // the daemon thread finish in the background.
+            val stopFuture = coreStopExecutor.submit { runCatching { Mobile.stopLumine() } }
+            try {
+                stopFuture.get(10, TimeUnit.SECONDS)
+            } catch (e: TimeoutException) {
+                Log.w("LumineVpn", "Go core stop exceeded 10s; proceeding with shutdown")
+            }
             closePendingTunFd()
             FdDiag.dump(filesDir, "core_stop_after", "Go stop returned")
         } else {
@@ -659,6 +611,7 @@ class LumineVpnService : VpnService() {
     }
 
     private suspend fun stopServiceShell() {
+        stopNotificationStats()
         VpnRuntimeState.setActive(false)
         withContext(Dispatchers.Main) {
             runCatching {
@@ -677,7 +630,12 @@ class LumineVpnService : VpnService() {
     }
 
     @Suppress("DEPRECATION")
-    private fun buildNotification(contentText: String): Notification {
+    private fun buildNotification(
+        contentText: String,
+        bigText: String? = null,
+        collapsedViews: RemoteViews? = null,
+        expandedViews: RemoteViews? = null
+    ): Notification {
         createNotificationChannel()
 
         val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -686,17 +644,166 @@ class LumineVpnService : VpnService() {
             Notification.Builder(this)
         }
 
+        val openApp = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
         return builder
             .setContentTitle("Lumine")
             .setContentText(contentText)
-            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setSmallIcon(R.drawable.ic_notification_diamond)
+            .setContentIntent(openApp)
             .setOngoing(true)
+            .apply {
+                if (collapsedViews != null && expandedViews != null) {
+                    setStyle(Notification.DecoratedCustomViewStyle())
+                    setCustomContentView(collapsedViews)
+                    setCustomBigContentView(expandedViews)
+                } else if (bigText != null) {
+                    setStyle(Notification.BigTextStyle().bigText(bigText))
+                }
+            }
             .build()
     }
 
-    private fun updateNotification(contentText: String) {
+    private fun updateNotification(
+        contentText: String,
+        bigText: String? = null,
+        collapsedViews: RemoteViews? = null,
+        expandedViews: RemoteViews? = null
+    ) {
         val manager = getSystemService(NotificationManager::class.java)
-        manager.notify(NOTIFICATION_ID, buildNotification(contentText))
+        manager.notify(
+            NOTIFICATION_ID,
+            buildNotification(contentText, bigText, collapsedViews, expandedViews)
+        )
+    }
+
+    // Mirrors the badge row on the home screen: down/up rates,
+    // TCP/UDP connection counts, IPv6 availability and WARP state.
+    // Rates derive from cumulative-counter deltas between polls,
+    // exactly like HomeScreen's SessionBadges. The notification
+    // itself is a true two-column table (label/value rows via
+    // RemoteViews): collapsed shows the two rates, expanded adds
+    // connection counts, IPv6 and WARP. The plain text forms are
+    // kept only as fallbacks for surfaces that ignore custom views.
+    private fun startNotificationStats() {
+        if (notificationJob?.isActive == true) {
+            return
+        }
+        notificationJob = serviceScope.launch {
+            var prevDown: Long? = null
+            var prevUp: Long? = null
+            var prevAtMs = 0L
+            var lastShown = ""
+            while (isActive) {
+                delay(NOTIFICATION_POLL_MS)
+                val snapshot = runCatching {
+                    val json = JSONObject(Mobile.getStats())
+                    val nowMs = System.currentTimeMillis()
+                    val curDown = json.optLong("down", 0L)
+                    val curUp = json.optLong("up", 0L)
+                    val dtMs = nowMs - prevAtMs
+                    val down = notificationRateText(prevDown, curDown, dtMs)
+                    val up = notificationRateText(prevUp, curUp, dtMs)
+                    prevDown = curDown
+                    prevUp = curUp
+                    prevAtMs = nowMs
+                    val tcp = json.optLong("tcp_active", json.optLong("tcp_conns", 0L))
+                    val udp = json.optLong("udp_active", json.optLong("udp_conns", 0L))
+                    val warp = runCatching { Mobile.warpRouteStatus() }.getOrDefault("off")
+                    val ipv6Text = when (NetworkMonitor.status.value.ipv6Available) {
+                        true -> "IPv6 可用"
+                        false -> "IPv6 不可用"
+                        else -> "IPv6 检测中"
+                    }
+                    val warpText = when (warp) {
+                        "on" -> "已连接"
+                        "starting" -> "连接中"
+                        "failed" -> "连接失败"
+                        else -> "未开启"
+                    }
+                    val collapsed = "下行 $down，上行 $up"
+                    val expanded = "下行 $down\n" +
+                        "上行 $up\n" +
+                        "TCP $tcp\n" +
+                        "UDP $udp\n" +
+                        ipv6Text + "\n" +
+                        warpText
+                    val collapsedViews = RemoteViews(packageName, R.layout.notification_collapsed)
+                    collapsedViews.setTextViewText(R.id.notif_down, down)
+                    collapsedViews.setTextViewText(R.id.notif_up, up)
+                    val expandedViews = RemoteViews(packageName, R.layout.notification_expanded)
+                    expandedViews.setTextViewText(R.id.notif_down, down)
+                    expandedViews.setTextViewText(R.id.notif_up, up)
+                    expandedViews.setTextViewText(R.id.notif_tcp, tcp.toString())
+                    expandedViews.setTextViewText(R.id.notif_udp, udp.toString())
+                    expandedViews.setTextViewText(R.id.notif_ipv6, ipv6Text)
+                    expandedViews.setTextViewText(R.id.notif_warp, warpText)
+                    runCatching {
+                    if (Build.VERSION.SDK_INT >= 31) {
+                        // Device-verified: both the XML day/night
+                        // resources and this uiMode read resolve
+                        // inverted for notification custom views
+                        // (dark panel renders dark text and vice
+                        // versa), so the mapping is flipped here
+                        // and in the XML colors to land correctly.
+                        val nightMode = (resources.configuration.uiMode and
+                            Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+                        val textColor = resources.getColor(
+                            if (nightMode) android.R.color.primary_text_dark
+                            else android.R.color.primary_text_light,
+                            theme
+                        )
+                        listOf(
+                            R.id.notif_down_label, R.id.notif_down,
+                            R.id.notif_up_label, R.id.notif_up
+                        ).forEach { collapsedViews.setTextColor(it, textColor) }
+                        listOf(
+                            R.id.notif_down_label, R.id.notif_down,
+                            R.id.notif_up_label, R.id.notif_up,
+                            R.id.notif_tcp_label, R.id.notif_tcp,
+                            R.id.notif_udp_label, R.id.notif_udp,
+                            R.id.notif_ipv6_label, R.id.notif_ipv6,
+                            R.id.notif_warp_label, R.id.notif_warp
+                        ).forEach { expandedViews.setTextColor(it, textColor) }
+                    }
+                    }
+                    Triple(collapsed, expanded, collapsedViews to expandedViews)
+                }.getOrNull() ?: continue
+                if (snapshot.second != lastShown) {
+                    lastShown = snapshot.second
+                    val views = snapshot.third
+                    runCatching {
+                        updateNotification(snapshot.first, snapshot.second, views.first, views.second)
+                    }.onFailure {
+                        updateNotification(snapshot.first, snapshot.second)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun stopNotificationStats() {
+        notificationJob?.cancel()
+        notificationJob = null
+    }
+
+    private fun notificationRateText(prev: Long?, cur: Long, dtMs: Long): String {
+        if (prev == null || dtMs <= 0L || cur < prev) return "0 B/s"
+        return notificationFormatBytes((cur - prev) * 1000L / dtMs) + "/s"
+    }
+
+    private fun notificationFormatBytes(bytes: Long): String {
+        if (bytes < 0) return "-"
+        if (bytes < 1024L) return "$bytes B"
+        if (bytes < 1024L * 1024L) return String.format(Locale.US, "%.1f KB", bytes / 1024f)
+        return String.format(Locale.US, "%.2f MB", bytes / (1024f * 1024f))
     }
 
     private fun createNotificationChannel() {
@@ -719,12 +826,9 @@ class LumineVpnService : VpnService() {
         const val EXTRA_REQUEST_VPN_PERMISSION = "REQUEST_VPN_PERMISSION"
         private const val NOTIFICATION_CHANNEL_ID = "lumine_vpn"
         private const val NOTIFICATION_ID = 1001
+        private const val NOTIFICATION_POLL_MS = 2000L
         private const val WATCHDOG_INTERVAL_MS = 5_000L
-        private const val WATCHDOG_RECOVERY_COOLDOWN_MS = 15_000L
-        private const val WATCHDOG_BACKOFF_BASE_MS = 5_000L
-        private const val WATCHDOG_BACKOFF_MAX_MS = 5 * 60_000L
-        private const val WATCHDOG_MAX_RECOVERY_ATTEMPTS = 6
-        private const val WATCHDOG_STABLE_RESET_MS = 5 * 60_000L
+        private const val WATCHDOG_START_GRACE_MS = 15_000L
 
         @Volatile
         var isServiceRunning = false

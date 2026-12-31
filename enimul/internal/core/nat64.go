@@ -2,6 +2,7 @@ package core
 
 import (
 	"fmt"
+	"math/rand"
 	"net"
 	"net/netip"
 	"strings"
@@ -68,13 +69,24 @@ type nat64NodeState struct {
 var (
 	nat64PoolMu          sync.Mutex
 	nat64Pool            []nat64NodeState
+	// nat64FailoverEnabled: true (default) = try candidates in
+	// order; false = first candidate only.
 	nat64FailoverEnabled = true
+	// nat64LoadBalanceEnabled shuffles the candidate order first.
+	nat64LoadBalanceEnabled = false
 )
 
 // setNAT64FailoverEnabled installs the dns.nat64_enabled gate (nil = on).
 func setNAT64FailoverEnabled(enabled *bool) {
 	nat64PoolMu.Lock()
 	nat64FailoverEnabled = enabled == nil || *enabled
+	nat64PoolMu.Unlock()
+}
+
+// setNAT64LoadBalanceEnabled installs the dns.nat64_load_balance gate.
+func setNAT64LoadBalanceEnabled(enabled *bool) {
+	nat64PoolMu.Lock()
+	nat64LoadBalanceEnabled = enabled != nil && *enabled
 	nat64PoolMu.Unlock()
 }
 
@@ -191,7 +203,13 @@ func nat64CandidatePrefixes(p *Policy) []string {
 	prefixes := orderedNAT64Prefixes()
 	nat64PoolMu.Lock()
 	failover := nat64FailoverEnabled
+	loadBalance := nat64LoadBalanceEnabled
 	nat64PoolMu.Unlock()
+	if loadBalance {
+		rand.Shuffle(len(prefixes), func(i, j int) {
+			prefixes[i], prefixes[j] = prefixes[j], prefixes[i]
+		})
+	}
 	if !failover && len(prefixes) > 1 {
 		prefixes = prefixes[:1]
 	}
@@ -243,6 +261,21 @@ func planNat64Candidates(logger log.Logger, host string, p *Policy) (mapped []st
 		return nil, nil, fmt.Errorf("native IPv6 %s excluded under NAT64 mode", dstHost)
 	}
 	return mapped, used, nil
+}
+
+// NAT64SynthesizeFor maps host (an IPv4 literal) across the healthy
+// pool in effective trial order (health, load-balance shuffle and
+// the failover gate all applied), for dialers that reached NAT64
+// egress by learning rather than by policy opt-in. The returned
+// prefixes parallel addrs for ReportNAT64DialResult.
+func NAT64SynthesizeFor(host string) (addrs []string, prefixes []string) {
+	for _, prefix := range nat64CandidatePrefixes(&Policy{NAT64: BoolTrue}) {
+		if m, ok := mapNAT64Addr(host, prefix); ok && m != host {
+			addrs = append(addrs, m)
+			prefixes = append(prefixes, prefix)
+		}
+	}
+	return addrs, prefixes
 }
 
 func planNat64(logger log.Logger, host string, p *Policy) (string, error) {

@@ -31,6 +31,20 @@ var globalBlockUDP443 atomic.Bool
 // ShouldBlockUDP443 reports the global UDP/443 drop switch.
 func ShouldBlockUDP443() bool { return globalBlockUDP443.Load() }
 
+// BlockUDP443Effective resolves the per-rule UDP/443 override
+// against the global switch: an explicit per-rule value wins,
+// unset follows the global.
+func (p Policy) BlockUDP443Effective(global bool) bool {
+	switch p.BlockUDP443 {
+	case BoolTrue:
+		return true
+	case BoolFalse:
+		return false
+	default:
+		return global
+	}
+}
+
 type Config struct {
 	LogLevel         log.Level          `json:"log_level"`
 	LogOutput        string             `json:"log_output"`
@@ -84,8 +98,27 @@ func LoadConfig(filePath string) (string, string, error) {
 	}
 
 	defaultPolicy = conf.DefaultPolicy
+	warpSelected := conf.DefaultPolicy.Mode == ModeWarp
+	for _, p := range conf.DomainPolicies {
+		if p.Enabled == BoolFalse {
+			continue
+		}
+		if p.Mode == ModeWarp {
+			warpSelected = true
+		}
+	}
+	for _, p := range conf.IpPolicies {
+		if p.Enabled == BoolFalse {
+			continue
+		}
+		if p.Mode == ModeWarp {
+			warpSelected = true
+		}
+	}
+	warpPolicyActive.Store(warpSelected)
 	setNAT64Nodes(conf.NAT64Nodes)
 	setNAT64FailoverEnabled(conf.DNSConfig.NAT64Enabled)
+	setNAT64LoadBalanceEnabled(conf.DNSConfig.Nat64LoadBalance)
 
 	hosts := addrtrie.NewDomainMatcher[string]()
 	for patterns, host := range conf.Hosts {
@@ -104,6 +137,9 @@ func LoadConfig(filePath string) (string, string, error) {
 	}
 	var entries []entry
 	for patterns, policy := range conf.DomainPolicies {
+		if policy.Enabled == BoolFalse {
+			continue
+		}
 		for elem := range strings.SplitSeq(patterns, ";") {
 			for _, pattern := range expandPattern(elem) {
 				entries = append(entries, entry{pattern, patterns, policy})
@@ -156,6 +192,9 @@ func LoadConfig(filePath string) (string, string, error) {
 	ipv4Trie := addrtrie.NewIPv4Trie[*Policy]()
 	ipv6Trie := addrtrie.NewIPv6Trie[*Policy]()
 	for patterns, policy := range conf.IpPolicies {
+		if policy.Enabled == BoolFalse {
+			continue
+		}
 		for elem := range strings.SplitSeq(patterns, ";") {
 			for _, ipOrNet := range expandPattern(elem) {
 				if isIPv6(ipOrNet) {

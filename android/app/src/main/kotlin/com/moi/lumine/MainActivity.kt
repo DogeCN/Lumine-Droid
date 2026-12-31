@@ -5,6 +5,13 @@ import android.net.VpnService
 import android.os.Bundle
 import android.os.SystemClock
 import androidx.activity.ComponentActivity
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -85,6 +92,13 @@ fun MainContainer(requestVpnPermission: Boolean = false) {
         if (vpnStatus.phase != "authorizing" && vpnStatus.phase != "starting" && vpnStatus.phase != "stopping") {
             kotlinx.coroutines.delay(650)
             toggleLocked = false
+        } else {
+            // Safety net: a transitional phase that never settles
+            // (service wedged mid-start/stop) must not lock the
+            // toggle forever; release after a generous timeout so
+            // the next tap can drive recovery.
+            kotlinx.coroutines.delay(20000)
+            toggleLocked = false
         }
     }
 
@@ -128,6 +142,23 @@ fun MainContainer(requestVpnPermission: Boolean = false) {
         } else {
             VpnRuntimeState.setStatus("idle", "VPN 权限未授予")
             toggleLocked = false
+        }
+    }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { }
+
+    // Notifications are requested at app open; VPN authorization
+    // stays at connect time (see startVpn).
+    LaunchedEffect(Unit) {
+        if (android.os.Build.VERSION.SDK_INT >= 33 &&
+            androidx.core.content.ContextCompat.checkSelfPermission(
+                context,
+                android.Manifest.permission.POST_NOTIFICATIONS
+            ) != android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
+            notificationPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
         }
     }
 
@@ -206,7 +237,37 @@ fun MainContainer(requestVpnPermission: Boolean = false) {
         NavHost(
             navController = navController,
             startDestination = Screen.Home.route,
-            modifier = Modifier.padding(innerPadding)
+            modifier = Modifier.padding(innerPadding),
+            enterTransition = {
+                slideInHorizontally(tween(400)) { it } +
+                    fadeIn(tween(300)) +
+                    scaleIn(tween(400), initialScale = 0.9f)
+            },
+            exitTransition = {
+                slideOutHorizontally(tween(400)) { -it / 3 } +
+                    fadeOut(tween(300)) +
+                    scaleOut(tween(400), targetScale = 0.9f)
+            },
+            popEnterTransition = {
+                slideInHorizontally(tween(400)) { -it / 3 } +
+                    fadeIn(tween(300)) +
+                    scaleIn(tween(400), initialScale = 0.9f)
+            },
+            popExitTransition = {
+                slideOutHorizontally(tween(400)) { it } +
+                    fadeOut(tween(300)) +
+                    scaleOut(tween(400), targetScale = 0.9f)
+            },
+            predictivePopEnterTransition = {
+                slideInHorizontally(tween(400)) { -it / 3 } +
+                    fadeIn(tween(300)) +
+                    scaleIn(tween(400), initialScale = 0.9f)
+            },
+            predictivePopExitTransition = {
+                slideOutHorizontally(tween(400)) { it } +
+                    fadeOut(tween(300)) +
+                    scaleOut(tween(400), targetScale = 0.9f)
+            }
         ) {
             composable(Screen.Home.route) {
                 HomeScreen(
@@ -227,14 +288,10 @@ fun MainContainer(requestVpnPermission: Boolean = false) {
             }
             composable(Screen.Settings.route) { GlobalSettingsScreen(navController, viewModel) }
             composable(Screen.Logs.route) { LogScreen(navController, viewModel) }
-            composable(Screen.Proxies.route) { ProxiesScreen(navController, viewModel) }
-            composable(Screen.Routing.route) { RoutingScreen(navController, viewModel) }
+            composable(Screen.Nat64.route) { ProxiesScreen(navController, viewModel) }
             composable(Screen.AppRouting.route) { AppRoutingScreen(navController, viewModel) }
             composable(Screen.Dns.route) { DnsScreen(navController, viewModel) }
-            composable(Screen.KeepAlive.route) {
-                com.moi.lumine.keepalive.KeepAliveGuideScreen(navController)
-            }
-            composable(Screen.About.route) { AboutScreen(navController) }
+            composable(Screen.LearnMonitor.route) { LearnMonitorScreen(navController) }
         }
     }
 }
