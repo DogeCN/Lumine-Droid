@@ -1,0 +1,40 @@
+total 24
+drwxrws--- 3 u0_a209 ext_data_rw 4096 2026-12-31 19:43 .
+drwxrws--- 3 u0_a209 ext_data_rw 4096 2026-12-31 19:43 ..
+drwxrws--- 2 u0_a209 ext_data_rw 4096 2026-12-31 19:43 screenshots
+---
+total 288
+drwxrws--- 2 u0_a209 ext_data_rw  4096 2026-12-31 19:43 .
+drwxrws--- 3 u0_a209 ext_data_rw  4096 2026-12-31 19:43 ..
+-rw-rw---- 1 u0_a209 ext_data_rw 28537 2026-12-31 19:43 brush_grid_paint.png
+-rw-rw---- 1 u0_a209 ext_data_rw 34290 2026-12-31 19:43 brush_paint_in.png
+-rw-rw---- 1 u0_a209 ext_data_rw 38180 2026-12-31 19:43 brush_paint_out.png
+-rw-rw---- 1 u0_a209 ext_data_rw  8448 2026-12-31 19:43 dns_card_dark.png
+-rw-rw---- 1 u0_a209 ext_data_rw  8195 2026-12-31 19:43 dns_card_fail.png
+-rw-rw---- 1 u0_a209 ext_data_rw  5628 2026-12-31 19:43 dns_card_full_width.png
+-rw-rw---- 1 u0_a209 ext_data_rw  8146 2026-12-31 19:43 dns_card_ok.png
+-rw-rw---- 1 u0_a209 ext_data_rw 17300 2026-12-31 19:43 editor_sample.png
+-rw-rw---- 1 u0_a209 ext_data_rw  8376 2026-12-31 19:43 nat64_card.png
+-rw-rw---- 1 u0_a209 ext_data_rw  8596 2026-12-31 19:43 rule_card_disabled_selected.png
+-rw-rw---- 1 u0_a209 ext_data_rw  5100 2026-12-31 19:43 rule_card_enabled.png
+-rw-rw---- 1 u0_a209 ext_data_rw 10426 2026-12-31 19:43 status_card_connected.png
+-rw-rw---- 1 u0_a209 ext_data_rw 11553 2026-12-31 19:43 status_card_idle.png
+---
+total 36
+drwxrws--x 4 media_rw ext_data_rw 4096 2026-12-31 19:43 .
+drwxrws--x 5 media_rw media_rw    4096 2026-12-31 19:42 ..
+-rw-rw---- 1 u0_a203  ext_data_rw    0 2026-12-31 19:43 .nomedia
+drwxrws--- 3 u0_a143  ext_data_rw 4096 2026-12-31 19:43 com.google.android.gms
+drwxrws--- 3 u0_a209  ext_data_rw 4096 2026-12-31 19:43 com.moi.lumine.custom
+total 12
+drwxr-xr-x 3 runner runner 4096 Dec 31 19:43 .
+drwxr-xr-x 3 runner runner 4096 Dec 31 19:43 ..
+drwxr-xr-x 2 runner runner 4096 Dec 31 19:44 screenshots
+tar: /data/local/tmp/shots.tar: Permission denied
+total 9752
+drwxr-xr-x 3 runner runner    4096 Dec 31 19:43 .
+drwxr-xr-x 4 runner runner    4096 Dec 31 19:43 ..
+-rw-r--r-- 1 runner runner    1883 Dec 31 19:44 device-listing.txt
+-rw-r--r-- 1 runner runner    5562 Dec 31 19:43 gradle.txt
+-rw-r--r-- 1 runner runner 9961434 Dec 31 19:43 logcat.txt
+drwxr-xr-x 3 runner runner    4096 Dec 31 19:43 screenshots

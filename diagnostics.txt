@@ -1,0 +1,43 @@
+run 53025898487 commit 065b22ba777ec2cf989e06d6571100190789d98c
+--- device-log tree ---
+-rw-r--r-- 1 runner runner    2240 Dec 31 19:44 android/app/build/reports/device-log/device-listing.txt
+-rw-r--r-- 1 runner runner    5562 Dec 31 19:43 android/app/build/reports/device-log/gradle.txt
+-rw-r--r-- 1 runner runner 9961434 Dec 31 19:43 android/app/build/reports/device-log/logcat.txt
+-rw-r--r-- 1 runner runner   28537 Dec 31 19:44 android/app/build/reports/device-log/screenshots/screenshots/brush_grid_paint.png
+-rw-r--r-- 1 runner runner   34290 Dec 31 19:44 android/app/build/reports/device-log/screenshots/screenshots/brush_paint_in.png
+-rw-r--r-- 1 runner runner   38180 Dec 31 19:44 android/app/build/reports/device-log/screenshots/screenshots/brush_paint_out.png
+-rw-r--r-- 1 runner runner    8448 Dec 31 19:43 android/app/build/reports/device-log/screenshots/screenshots/dns_card_dark.png
+-rw-r--r-- 1 runner runner    8195 Dec 31 19:43 android/app/build/reports/device-log/screenshots/screenshots/dns_card_fail.png
+-rw-r--r-- 1 runner runner    5628 Dec 31 19:43 android/app/build/reports/device-log/screenshots/screenshots/dns_card_full_width.png
+-rw-r--r-- 1 runner runner    8146 Dec 31 19:44 android/app/build/reports/device-log/screenshots/screenshots/dns_card_ok.png
+-rw-r--r-- 1 runner runner   17300 Dec 31 19:44 android/app/build/reports/device-log/screenshots/screenshots/editor_sample.png
+-rw-r--r-- 1 runner runner    8376 Dec 31 19:44 android/app/build/reports/device-log/screenshots/screenshots/nat64_card.png
+-rw-r--r-- 1 runner runner    8596 Dec 31 19:43 android/app/build/reports/device-log/screenshots/screenshots/rule_card_disabled_selected.png
+-rw-r--r-- 1 runner runner    5100 Dec 31 19:44 android/app/build/reports/device-log/screenshots/screenshots/rule_card_enabled.png
+-rw-r--r-- 1 runner runner   10426 Dec 31 19:43 android/app/build/reports/device-log/screenshots/screenshots/status_card_connected.png
+-rw-r--r-- 1 runner runner   11553 Dec 31 19:44 android/app/build/reports/device-log/screenshots/screenshots/status_card_idle.png
+--- png search under android/app/build ---
+android/app/build/reports/device-log/screenshots/screenshots/dns_card_full_width.png
+android/app/build/reports/device-log/screenshots/screenshots/brush_grid_paint.png
+android/app/build/reports/device-log/screenshots/screenshots/nat64_card.png
+android/app/build/reports/device-log/screenshots/screenshots/editor_sample.png
+android/app/build/reports/device-log/screenshots/screenshots/dns_card_dark.png
+android/app/build/reports/device-log/screenshots/screenshots/status_card_idle.png
+android/app/build/reports/device-log/screenshots/screenshots/dns_card_ok.png
+android/app/build/reports/device-log/screenshots/screenshots/status_card_connected.png
+android/app/build/reports/device-log/screenshots/screenshots/brush_paint_in.png
+android/app/build/reports/device-log/screenshots/screenshots/brush_paint_out.png
+android/app/build/reports/device-log/screenshots/screenshots/dns_card_fail.png
+android/app/build/reports/device-log/screenshots/screenshots/rule_card_disabled_selected.png
+android/app/build/reports/device-log/screenshots/screenshots/rule_card_enabled.png
+android/app/build/intermediates/packaged_res/debug/packageDebugResources/mipmap-xxxhdpi-v4/ic_launcher.png
+android/app/build/intermediates/packaged_res/debug/packageDebugResources/mipmap-xxxhdpi-v4/ic_launcher_round.png
+android/app/build/intermediates/packaged_res/debug/packageDebugResources/mipmap-xxhdpi-v4/ic_launcher.png
+android/app/build/intermediates/packaged_res/debug/packageDebugResources/mipmap-xxhdpi-v4/ic_launcher_round.png
+android/app/build/intermediates/packaged_res/debug/packageDebugResources/mipmap-hdpi-v4/ic_launcher.png
+android/app/build/intermediates/packaged_res/debug/packageDebugResources/mipmap-hdpi-v4/ic_launcher_round.png
+android/app/build/intermediates/packaged_res/debug/packageDebugResources/drawable-nodpi-v4/ic_launcher_foreground_art.png
+android/app/build/intermediates/packaged_res/debug/packageDebugResources/mipmap-mdpi-v4/ic_launcher.png
+android/app/build/intermediates/packaged_res/debug/packageDebugResources/mipmap-mdpi-v4/ic_launcher_round.png
+android/app/build/intermediates/packaged_res/debug/packageDebugResources/mipmap-xhdpi-v4/ic_launcher.png
+android/app/build/intermediates/packaged_res/debug/packageDebugResources/mipmap-xhdpi-v4/ic_launcher_round.png
