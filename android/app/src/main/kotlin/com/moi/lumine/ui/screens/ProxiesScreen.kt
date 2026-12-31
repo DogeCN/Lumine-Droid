@@ -161,7 +161,7 @@ fun ProxiesScreen(navController: NavController, viewModel: ConfigViewModel) {
                                     val out = coroutineScope {
                                         profiles.map { p ->
                                             async {
-                                                p.id to (nat64Rtt(p.prefix)?.let { "${it}ms" } ?: "连接失败")
+                                                p.id to nat64ProbeLabel(p.prefix)
                                             }
                                         }.awaitAll().toMap()
                                     }
@@ -541,13 +541,14 @@ private fun mapNat64ForTest(ip: String, prefix: String): String {
     return mapped ?: ip
 }
 
-private suspend fun nat64Rtt(prefix: String): Long? {
-    // Real-connection test: complete a TLS handshake through the
-    // NAT64 prefix to several unrelated destinations. The previous
-    // probe only TCP-connected to a synthesized Cloudflare anycast
-    // address, which answers in single-digit ms even while real
-    // flows to other destinations (e.g. translated DNS resolvers)
-    // time out on every node in device logs.
+private suspend fun nat64ProbeLabel(prefix: String): String {
+    // Staged test, so a failure says where the translated path
+    // dies: TCP connect to the synthesized address vs TLS
+    // handshake over it. Device logs show real Go dials of NAT64
+    // candidates timing out at connect (i/o timeout before any
+    // TLS or fragmentation), and this probe shares that physical
+    // IPv6 path (the app's own UID bypasses the tunnel), so it
+    // isolates the gateway leg from the tunnel entirely.
     return withContext(Dispatchers.IO) {
         val targets = listOf(
             Triple("1.1.1.1", 443, "one.one.one.one"),
@@ -555,12 +556,25 @@ private suspend fun nat64Rtt(prefix: String): Long? {
             Triple("9.9.9.9", 443, "dns.quad9.net")
         )
         val factory = SSLSocketFactory.getDefault() as SSLSocketFactory
-        var successes = 0
+        var connectOK = 0
+        var tlsOK = 0
         var best: Long? = null
+        var sawUnreachable = false
         for ((ip, port, sni) in targets) {
             val mapped = mapNat64ForTest(ip, prefix)
             if (!mapped.contains(':')) continue
             val start = System.nanoTime()
+            val connectError = runCatching {
+                Socket().use { s -> s.connect(InetSocketAddress(mapped, port), 3000) }
+                true
+            }.exceptionOrNull()
+            if (connectError != null) {
+                if (connectError.message.orEmpty().contains("unreachable", ignoreCase = true)) {
+                    sawUnreachable = true
+                }
+                continue
+            }
+            connectOK++
             val ok = runCatching {
                 Socket().use { raw ->
                     raw.connect(InetSocketAddress(mapped, port), 3000)
@@ -575,12 +589,17 @@ private suspend fun nat64Rtt(prefix: String): Long? {
                 true
             }.getOrDefault(false)
             if (ok) {
-                successes++
+                tlsOK++
                 val ms = (System.nanoTime() - start) / 1_000_000
                 val cur = best
                 if (cur == null || ms < cur) best = ms
             }
         }
-        if (successes >= 2) best else null
+        when {
+            tlsOK >= 2 -> "${best}ms"
+            connectOK > 0 -> "握手失败"
+            sawUnreachable -> "无IPv6路由"
+            else -> "连接失败"
+        }
     }
 }
