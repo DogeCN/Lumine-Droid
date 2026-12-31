@@ -48,6 +48,9 @@ data class LumineConfig(
 
     fun warpPackages(): Set<String> =
         appRouting.filterValues { it == "warp" }.keys
+
+    fun nat64Packages(): Set<String> =
+        appRouting.filterValues { it == "nat64" }.keys
 }
 
 /** A disabled rule: "t" is "d" (domain) or "i" (ip); "p" is its full policy. */

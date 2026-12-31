@@ -45,6 +45,7 @@ class LumineVpnService : VpnService() {
     // WARP list is consulted per connection and can change
     // mid-session when the config is saved (savedConfigFlow).
     @Volatile private var liveWarpPackages: Set<String> = emptySet()
+    @Volatile private var liveNat64Packages: Set<String> = emptySet()
     @Volatile private var liveDirectPackages: List<String> = emptyList()
 
     @Volatile private var vpnInterface: ParcelFileDescriptor? = null
@@ -81,6 +82,7 @@ class LumineVpnService : VpnService() {
             repository.savedConfigFlow.collect { cfg ->
                 runCatching {
                     liveWarpPackages = cfg.warpPackages()
+                    liveNat64Packages = cfg.nat64Packages()
                     liveDirectPackages = cfg.directPackages()
                     // The WARP tunnel itself always runs with the
                     // engine now; only per-app routing reads these sets.
@@ -187,6 +189,7 @@ class LumineVpnService : VpnService() {
             val startConfig = repository.liveConfigForStart(configName)
             liveDirectPackages = startConfig?.directPackages() ?: emptyList()
             liveWarpPackages = startConfig?.warpPackages() ?: emptySet()
+            liveNat64Packages = startConfig?.nat64Packages() ?: emptySet()
 
             applyAppRouting(builder)
 
@@ -221,7 +224,7 @@ class LumineVpnService : VpnService() {
                                 remotePort: Int
                             ): Int {
                                 if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return 0
-                                if (liveWarpPackages.isEmpty()) return 0
+                                if (liveWarpPackages.isEmpty() && liveNat64Packages.isEmpty()) return 0
                                 fun lookupOwnerRoute(): Int {
                                     return try {
                                         val uid = getSystemService(ConnectivityManager::class.java).getConnectionOwnerUid(
@@ -232,7 +235,9 @@ class LumineVpnService : VpnService() {
                                         if (uid < 0) -1
                                         else {
                                             val ownerPackages = packageManager.getPackagesForUid(uid) ?: return -1
-                                            if (ownerPackages.any { it in liveWarpPackages }) 1 else 0
+                                            if (ownerPackages.any { it in liveWarpPackages }) 1
+                                            else if (ownerPackages.any { it in liveNat64Packages }) 2
+                                            else 0
                                         }
                                     } catch (e: Exception) {
                                         Log.d("LumineVpn", "Cannot resolve app owner for TUN flow: ${e.message}")

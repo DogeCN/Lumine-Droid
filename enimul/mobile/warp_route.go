@@ -30,8 +30,9 @@ func init() {
 // AppRouteResolver is implemented by the Android VpnService. It maps an
 // original TUN flow back to the app UID using VpnService.getConnectionOwnerUid.
 type AppRouteResolver interface {
-	// AppRoute returns 1 for WARP, 0 for the normal Lumine route, and -1 when
-	// Android could not reliably identify the flow owner.
+	// AppRoute returns 1 for WARP, 2 for NAT64 egress, 0 for the normal
+	// Lumine route, and -1 when Android could not reliably identify the
+	// flow owner.
 	AppRoute(protocol int32, localAddress string, localPort int32, remoteAddress string, remotePort int32) int32
 }
 

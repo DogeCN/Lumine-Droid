@@ -321,6 +321,20 @@ func GetStats() string {
 	return lumine.SnapshotStats().JSON()
 }
 
+// GetLearnedEntries returns the learned-egress table as a JSON
+// array (see LearnedEntryExport) for the monitor screen.
+func GetLearnedEntries() string {
+	entries := LearnedEntriesSnapshot()
+	if entries == nil {
+		return "[]"
+	}
+	b, err := json.Marshal(entries)
+	if err != nil {
+		return "[]"
+	}
+	return string(b)
+}
+
 // TestDNSUpstream queries a signed known-answer domain using the selected transport.
 func TestDNSUpstream(upstreamType, addr string) string {
 	return TestDNSUpstreamWithBootstrap(upstreamType, addr, "")

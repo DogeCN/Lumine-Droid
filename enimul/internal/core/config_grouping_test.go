@@ -31,7 +31,7 @@ func TestDefaultConfigRuleGroupingPreservesPolicyMap(t *testing.T) {
 		maxKeyBytes     int
 		wantFingerprint string
 	}{
-		{"domain_policies", 95, 614, 400, "07fff5dc10ead1fc40c543be49adb5c4529e162db7dfec59f6f2b2a01cb5f377"},
+		{"domain_policies", 91, 606, 400, "5d4e5d3b9ac9a4b74b9ef8e3fda720974e0c4e4e6357e558b1bcfd5c38b587ca"},
 		{"ip_policies", 7, 165, 1400, "a7bc4592397645674bacc6d389c39bdc51e126825607b05de7d17eb56fcdb0a5"},
 	}
 

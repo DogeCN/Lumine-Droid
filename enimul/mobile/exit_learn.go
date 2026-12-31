@@ -190,6 +190,41 @@ func learnTouch(domainKey, ipKey string) (exitLevel, bool) {
 	return best, probeDue
 }
 
+// LearnedEntryExport is the JSON shape consumed by the Android
+// learning-monitor screen (mobile.GetLearnedEntries). Level uses
+// the internal ladder: 0=direct, 1=NAT64, 2=WARP.
+type LearnedEntryExport struct {
+	Key        string `json:"key"`
+	Level      int    `json:"level"`
+	FailStreak int    `json:"fail_streak"`
+	SuccStreak int    `json:"succ_streak"`
+	ModeShift  bool   `json:"mode_shift"`
+	Uses       int    `json:"uses"`
+	UpdatedAt  int64  `json:"updated_at"`
+}
+
+// LearnedEntriesSnapshot copies the current learning table for
+// display. Expired entries are included; the UI decides what to
+// show. Keys are domains and/or target IPs (the two evidence keys).
+func LearnedEntriesSnapshot() []LearnedEntryExport {
+	learnState.Lock()
+	defer learnState.Unlock()
+	learnLoadLocked()
+	out := make([]LearnedEntryExport, 0, len(learnState.entries))
+	for key, e := range learnState.entries {
+		out = append(out, LearnedEntryExport{
+			Key:        key,
+			Level:      int(e.Level),
+			FailStreak: e.FailStreak,
+			SuccStreak: e.SuccStreak,
+			ModeShift:  e.ModeShift,
+			Uses:       e.Uses,
+			UpdatedAt:  e.UpdatedAt,
+		})
+	}
+	return out
+}
+
 // learnedLevel is the read-only variant for UDP paths (no counting).
 func learnedLevel(domainKey, ipKey string) (exitLevel, bool) {
 	learnState.Lock()

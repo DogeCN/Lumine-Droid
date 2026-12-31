@@ -258,10 +258,6 @@
       "host": "8.212.101.92",
       "mode": "tls-rf"
     },
-    "*.pornhub.com;pornhub.com": {
-      "host": "66.254.114.41",
-      "mode": "tls-rf"
-    },
     "*.proton.me;*.pub.towardsai.net;*.public.api.bsky.app;*.pwc.com;*.pypi.org;*.quora.com;*.realm-a.x.com;*.realm-b.x.com;*.redd.it;*.reddit.com;*.redditmedia.com;*.redditstatic.com;*.redlib.perennialte.ch;*.registry.hub.docker.com;*.restofworld.org;*.reuters.com;*.reuters.tv;*.roblox.com;*.rule34.com;*.scdn.co;*.scmp.com;*.shutterstock.com;*.signal.org;*.slack.com;*.soundcloud.com;*.spoti.fi": {
       "mode": "tls-rf"
     },
@@ -328,8 +324,8 @@
       "host": "94.231.223.5",
       "mode": "tls-rf"
     },
-    "a.pixiv.org;d.pixiv.org": {
-      "host": "210.140.139.183"
+    "*.pixiv.net;pixiv.net;*.pximg.net;pximg.net;a.pixiv.org;d.pixiv.org": {
+      "nat64": true
     },
     "abs-0.twimg.com": {
       "host": "146.75.48.159"
@@ -343,9 +339,6 @@
     },
     "api.github.com": {
       "host": "20.207.73.85"
-    },
-    "app-api.pixiv.net;app.pixiv.net;oauth.secure.pixiv.net;pixiv.net;pixiv.pximg.net;www.pixiv.net": {
-      "host": "210.140.139.152"
     },
     "archive.org;www.archive.org": {
       "host": "207.241.225.120"
@@ -367,12 +360,6 @@
     },
     "huggingface.co;i-scmp.com;imgur.com;indiatimes.com;instagram.com;istockphoto.com;jtvnw.net;lemonde.fr;libgen.li;linkedin.com;m.me;matrix.org;messenger.com;nadeko.net;nerdvpn.de;netflix.com;nicovideo.jp;npmjs.com;nyaa.si;oculus.com;openstreetmap.org;osm.org;playboyplus.com;playstation.com;private-user-images.githubusercontent.com;prod-publishers-content.s3.us-east-1.amazonaws.com;proton.me": {
       "mode": "tls-rf"
-    },
-    "i.pximg.net;img-works.pximg.net;s.pximg.net": {
-      "host": "210.140.139.135"
-    },
-    "lc-event.pixiv.net": {
-      "host": "210.140.139.185"
     },
     "objects-origin.githubusercontent.com": {
       "host": "140.82.113.22"
@@ -441,5 +428,5 @@
       "prefix": "2602:fc59:11:64::"
     }
   ],
-  "block_udp_443": true
+  "block_udp_443": false
 }
