@@ -26,6 +26,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.ArrowForward
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Sync
@@ -53,6 +54,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -70,7 +72,7 @@ import kotlinx.coroutines.withContext
 
 private data class RoutingAppInfo(val label: String, val packageName: String)
 
-private enum class AppExitState { DIRECT, FOLLOW, WARP }
+private enum class AppExitState { DIRECT, FOLLOW, NAT64, WARP }
 
 /** One storage dict for all routing states, keyed by package name;
  * the UI presents exactly one tri-state per app derived from it. */
@@ -78,12 +80,14 @@ private fun exitStateOf(pkg: String, routing: Map<String, String>): AppExitState
     when (routing[pkg]) {
         "warp" -> AppExitState.WARP
         "direct" -> AppExitState.DIRECT
+        "nat64" -> AppExitState.NAT64
         else -> AppExitState.FOLLOW
     }
 
 private fun nextState(state: AppExitState): AppExitState = when (state) {
     AppExitState.FOLLOW -> AppExitState.DIRECT
-    AppExitState.DIRECT -> AppExitState.WARP
+    AppExitState.DIRECT -> AppExitState.NAT64
+    AppExitState.NAT64 -> AppExitState.WARP
     AppExitState.WARP -> AppExitState.FOLLOW
 }
 
@@ -145,6 +149,7 @@ fun AppRoutingScreen(navController: NavController, viewModel: ConfigViewModel) {
             m = when (state) {
                 AppExitState.FOLLOW -> m - pkg
                 AppExitState.DIRECT -> m + (pkg to "direct")
+                AppExitState.NAT64 -> m + (pkg to "nat64")
                 AppExitState.WARP -> m + (pkg to "warp")
             }
         }
@@ -186,6 +191,12 @@ fun AppRoutingScreen(navController: NavController, viewModel: ConfigViewModel) {
                             selected = null
                         }) {
                             Icon(Icons.Default.Cloud, contentDescription = "批量 WARP")
+                        }
+                        IconButton(onClick = {
+                            setExitStates(sel, AppExitState.NAT64)
+                            selected = null
+                        }) {
+                            Icon(Icons.Default.Language, contentDescription = "批量 NAT64 出口")
                         }
                     }
                 }
@@ -334,6 +345,7 @@ private fun RoutingAppRow(
                     Modifier
                 }
             )
+            .clip(MaterialTheme.shapes.extraLarge)
             .combinedClickable(onClick = onClick, onLongClick = onLongClick),
         shape = MaterialTheme.shapes.extraLarge,
         colors = CardDefaults.cardColors(
@@ -392,6 +404,7 @@ private fun ExitCapsule(state: AppExitState, onClick: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
     val (label, container, content) = when (state) {
         AppExitState.DIRECT -> Triple("直连", scheme.primaryContainer, scheme.onPrimaryContainer)
+        AppExitState.NAT64 -> Triple("NAT64", scheme.secondaryContainer, scheme.onSecondaryContainer)
         AppExitState.WARP -> Triple("WARP", scheme.tertiaryContainer, scheme.onTertiaryContainer)
         AppExitState.FOLLOW -> Triple("默认", scheme.surfaceContainerHigh, scheme.onSurfaceVariant)
     }
@@ -406,6 +419,7 @@ private fun ExitCapsule(state: AppExitState, onClick: () -> Unit) {
             color = content,
             modifier = Modifier
                 .minimumInteractiveComponentSize()
+                .clip(MaterialTheme.shapes.extraLarge)
                 .combinedClickable(onClick = onClick)
                 .padding(horizontal = 16.dp, vertical = 8.dp)
         )

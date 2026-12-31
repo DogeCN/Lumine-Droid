@@ -267,6 +267,7 @@ fun MainContainer(requestVpnPermission: Boolean = false) {
             composable(Screen.Nat64.route) { ProxiesScreen(navController, viewModel) }
             composable(Screen.AppRouting.route) { AppRoutingScreen(navController, viewModel) }
             composable(Screen.Dns.route) { DnsScreen(navController, viewModel) }
+            composable(Screen.LearnMonitor.route) { LearnMonitorScreen(navController) }
         }
     }
 }

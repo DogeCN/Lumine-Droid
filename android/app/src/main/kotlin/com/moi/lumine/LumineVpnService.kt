@@ -707,7 +707,9 @@ class LumineVpnService : VpnService() {
                         else -> "WARP 未开启"
                     }
                     val collapsed = "↓ $down · ↑ $up · TCP $tcp · UDP $udp"
-                    val expanded = "下行 $down · 上行 $up\nTCP $tcp · UDP $udp · $ipv6Text · $warpText"
+                    val expanded = "↓ $down  ·  ↑ $up\n" +
+                        "TCP 连接 $tcp  ·  UDP 连接 $udp\n" +
+                        "$ipv6Text  ·  $warpText"
                     collapsed to expanded
                 }.getOrNull() ?: continue
                 if (snapshot.second != lastShown) {

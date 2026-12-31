@@ -2,6 +2,8 @@ package com.moi.lumine.ui.screens
 
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -43,6 +45,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
@@ -83,6 +87,29 @@ fun LogScreen(navController: NavController, viewModel: ConfigViewModel) {
     val config by viewModel.currentConfig.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
     val listState = rememberLazyListState()
+    val logScope = rememberCoroutineScope()
+    var pendingLogUri by remember { mutableStateOf<android.net.Uri?>(null) }
+    val logExportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("text/plain")
+    ) { uri ->
+        val src = pendingLogUri
+        pendingLogUri = null
+        if (uri != null && src != null) {
+            logScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                val ok = runCatching {
+                    context.contentResolver.openInputStream(src)?.use { input ->
+                        context.contentResolver.openOutputStream(uri)?.use { out ->
+                            input.copyTo(out)
+                        }
+                    }
+                    true
+                }.getOrDefault(false)
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                    viewModel.reportLogExportMessage(if (ok) "日志已保存" else "日志保存失败")
+                }
+            }
+        }
+    }
     var isAutoScrollEnabled by remember { mutableStateOf(true) }
     var selectedLevel by remember { mutableStateOf(LogLevelFilter.All) }
     var levelMenuExpanded by remember { mutableStateOf(false) }
@@ -116,20 +143,9 @@ fun LogScreen(navController: NavController, viewModel: ConfigViewModel) {
 
     LaunchedEffect(exportEvent) {
         val payload = exportEvent ?: return@LaunchedEffect
-        try {
-            val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                type = "text/plain"
-                putExtra(Intent.EXTRA_STREAM, payload.uri)
-                putExtra(Intent.EXTRA_SUBJECT, "Lumine 日志 ${payload.fileName}")
-                putExtra(Intent.EXTRA_TEXT, "Lumine 导出日志: ${payload.fileName}")
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
-            context.startActivity(Intent.createChooser(shareIntent, "导出"))
-        } catch (_: ActivityNotFoundException) {
-            viewModel.reportLogExportMessage("没有可用的分享应用")
-        } finally {
-            viewModel.consumeLogExportEvent()
-        }
+        pendingLogUri = payload.uri
+        logExportLauncher.launch(payload.fileName)
+        viewModel.consumeLogExportEvent()
     }
 
     Scaffold(

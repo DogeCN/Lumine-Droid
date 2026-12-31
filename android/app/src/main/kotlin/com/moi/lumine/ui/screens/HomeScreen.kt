@@ -114,6 +114,28 @@ fun HomeScreen(
             }
         }
     }
+    var pendingExportUri by remember { mutableStateOf<android.net.Uri?>(null) }
+    val exportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        val src = pendingExportUri
+        pendingExportUri = null
+        if (uri != null && src != null) {
+            scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                val ok = runCatching {
+                    context.contentResolver.openInputStream(src)?.use { input ->
+                        context.contentResolver.openOutputStream(uri)?.use { out ->
+                            input.copyTo(out)
+                        }
+                    }
+                    true
+                }.getOrDefault(false)
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                    Toast.makeText(context, if (ok) "配置已保存" else "保存失败", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
@@ -142,19 +164,14 @@ fun HomeScreen(
                     scope.launch {
                         try {
                             val exported = viewModel.exportCurrentConfig()
-                            val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                                type = "application/json"
-                                putExtra(Intent.EXTRA_STREAM, exported.uri)
-                                putExtra(Intent.EXTRA_TEXT, exported.fileName)
-                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                            }
-                            context.startActivity(Intent.createChooser(shareIntent, "导出"))
+                            pendingExportUri = exported.uri
+                            exportLauncher.launch(exported.fileName)
                         } catch (e: Exception) {
                             Toast.makeText(context, "导出失败：${e.message}", Toast.LENGTH_SHORT).show()
                         }
                     }
                 }) {
-                    Icon(Icons.Default.Share, contentDescription = "导出配置")
+                    Icon(Icons.Default.Share, contentDescription = "保存配置到文件")
                 }
             }
         }
