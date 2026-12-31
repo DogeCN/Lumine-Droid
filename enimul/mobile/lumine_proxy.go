@@ -142,15 +142,15 @@ func (p *LumineProxy) DialContext(ctx context.Context, m *metadata.Metadata) (re
 		return host
 	}
 	warpTargetOf := func() string {
-		wt := plan.TargetAddress()
-		if plan.Policy.Mode == lumine.ModeWarp || len(plan.NAT64Prefixes) > 0 || lumine.IsFakeIP(plan.TargetHost) {
-			// WARP egress connects to the pure-resolved origin like
-			// the app-route bypass: the planner target may carry a
-			// relay pin (a hostname) that is not the destination,
-			// and CONNECTing to it lands the app TLS on the relay.
-			wt = net.JoinHostPort(realHost(), fmt.Sprintf("%d", targetPort))
-		}
-		return wt
+		// Every WARP-egress dial (explicit warp mode, learned
+		// level, fallback) connects to the pure-resolved origin,
+		// exactly like the app-route bypass: the planner target
+		// may carry a relay pin or a map_to rewrite (a hostname
+		// that is not the destination), and CONNECTing to it lands
+		// the app TLS on the relay. Rules decide *whether* a flow
+		// uses WARP; they never rewrite where inside the tunnel
+		// it lands.
+		return net.JoinHostPort(realHost(), fmt.Sprintf("%d", int(m.DstPort)))
 	}
 
 	finish := func(conn net.Conn, usedLevel exitLevel, viaWarp bool, dialTarget string) (net.Conn, error) {

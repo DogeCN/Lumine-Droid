@@ -181,7 +181,7 @@ func RetryWarpRoute() {
 	if state != nil {
 		if state.runnerDead.Load() {
 			mainLogger.Info("WARP route retry requested by user: restarting tunnel")
-			restartWarpRoute()
+			restartWarpRoute(state)
 			return
 		}
 		mainLogger.Info("WARP route retry requested by user: rotating endpoint")
