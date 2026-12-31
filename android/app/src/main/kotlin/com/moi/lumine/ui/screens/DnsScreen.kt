@@ -523,6 +523,7 @@ private fun NodeDialog(
                         color = MaterialTheme.colorScheme.primary,
                         modifier = Modifier
                             .fillMaxWidth()
+                            .clip(MaterialTheme.shapes.small)
                             .clickable {
                                 type = preset.upstream.type
                                 value = preset.upstream.addr

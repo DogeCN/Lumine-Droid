@@ -82,8 +82,7 @@
       "mode": "tls-rf"
     },
     "*.admin.microsoft.com;*.bingapis.com;*.login.live.com;*.login.microsoftonline.com;*.m365.cloud.microsoft;*.strate.office.com;admin.microsoft.com;bingapis.com;login.live.com;login.microsoftonline.com;m365.cloud.microsoft;strate.office.com": {
-      "mode": "direct",
-      "nat64": true
+      "mode": "warp"
     },
     "*.ads.nicovideo.jp;ads.nicovideo.jp;browser.events.data.msn.cn;collector.github.com;imp.pixiv.net;nav-edge.smartscreen.microsoft.com": {
       "mode": "block"
@@ -122,8 +121,7 @@
       "mode": "tls-rf"
     },
     "*.arena.ai;*.character.ai;*.chatgpt.com;*.claude.ai;*.grok.com;*.openai.com;*.poe.com;*.x.ai;arena.ai;character.ai;chatgpt.com;claude.ai;grok.com;openai.com;poe.com;x.ai": {
-      "mode": "tls-rf",
-      "nat64": true
+      "mode": "warp"
     },
     "*.arxiv.org;arxiv.org": {
       "host": "151.101.131.42",
@@ -188,8 +186,7 @@
       "mode": "tls-rf"
     },
     "*.facebook.com;*.facebook.net;*.fb.com;*.fbcdn.net;*.fbsbx.com;*.meta.ai;*.meta.com;facebook.com;facebook.net;fb.com;fbcdn.net;fbsbx.com;meta.ai;meta.com": {
-      "mode": "tls-rf",
-      "nat64": true
+      "mode": "warp"
     },
     "*.files.mastodon.social;files.mastodon.social": {
       "host": "151.101.129.91",

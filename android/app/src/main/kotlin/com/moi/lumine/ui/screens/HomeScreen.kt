@@ -313,7 +313,7 @@ private fun WarpBadge(state: String) {
         shape = CircleShape,
         color = container,
         modifier = if (state == "failed") {
-            Modifier.clickable { runCatching { mobile.Mobile.retryWarpRoute() } }
+            Modifier.clip(CircleShape).clickable { runCatching { mobile.Mobile.retryWarpRoute() } }
         } else {
             Modifier
         }
