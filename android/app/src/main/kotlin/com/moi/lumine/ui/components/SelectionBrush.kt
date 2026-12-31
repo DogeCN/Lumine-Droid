@@ -67,7 +67,7 @@ internal class BrushController<T>(
             max(anchor.y, pos.y)
         ).inflate(2f)
         val hit = rects()
-            .filter { it.second.intersects(box) }
+            .filter { it.second.overlaps(box) }
             .map { it.first }
         val next = if (value) base + hit else base - hit.toSet()
         onChange(next.takeIf { it.isNotEmpty() })
