@@ -48,6 +48,11 @@ var warpTunnelDNS = []netip.Addr{
 }
 
 type warpRouteState struct {
+	// ctx is the route lifecycle context (the same one passed to
+	// runMasqueRoute/probeWarpRoute); a pending auto-restart checks
+	// it so an explicit stop that landed after the probe decided
+	// to restart always wins over resurrection.
+	ctx    context.Context
 	mu     sync.RWMutex
 	socks  string
 	server *masque.SOCKS5Server
@@ -193,7 +198,21 @@ func RetryWarpRoute() {
 // fresh (registration load, new netstack, new tunnel supervisor).
 // Used when the runner died and neither the probe loop nor endpoint
 // rotation can revive it.
-func restartWarpRoute() {
+func restartWarpRoute(state *warpRouteState) {
+	// An explicit stop that landed after the probe loop decided to
+	// restart wins: without this guard the supervisor resurrects
+	// the tunnel during engine shutdown (the runner-dead exit is
+	// indistinguishable from a crash), the engine stop then times
+	// out, and the UI flips back to WARP-on after disconnect.
+	if state == nil || state.ctx == nil || state.ctx.Err() != nil {
+		return
+	}
+	warpRouteMu.RLock()
+	current := warpRoute
+	warpRouteMu.RUnlock()
+	if current != state {
+		return
+	}
 	stopWarpRoute()
 	startWarpRoute(getWorkingDir())
 }
@@ -224,7 +243,7 @@ func startWarpRoute(dataDir string) {
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
-	state := &warpRouteState{cancel: cancel}
+	state := &warpRouteState{cancel: cancel, ctx: ctx}
 	warpRouteMu.Lock()
 	old := warpRoute
 	warpRoute = state
@@ -369,7 +388,7 @@ func probeWarpRoute(ctx context.Context, state *warpRouteState) {
 			}
 			if state.runnerDead.Load() && state.restarting.CompareAndSwap(false, true) {
 				mainLogger.Info("WARP route runner is dead; restarting WARP route")
-				go restartWarpRoute()
+				go restartWarpRoute(state)
 			}
 			continue
 		}

@@ -146,17 +146,23 @@ fun RuleEditorScreen(navController: NavController, viewModel: ConfigViewModel, t
     var skipFirstSave by remember(ruleKey) { mutableStateOf(!isNewRule) }
     var textEdit by remember { mutableStateOf<TextEditRequest?>(null) }
     var showDeleteDialog by remember { mutableStateOf(false) }
+    var ruleDeleted by remember(ruleKey) { mutableStateOf(false) }
 
     fun apply(p: Policy) {
         policy = p
     }
 
     LaunchedEffect(policy, matchKey) {
+        if (ruleDeleted) return@LaunchedEffect
         if (skipFirstSave) {
             skipFirstSave = false
             return@LaunchedEffect
         }
         delay(120)
+        // The delete flow removes the rule from the config, which
+        // recomposes this editor with a default policy and would
+        // otherwise re-save (resurrect) the just-deleted rule.
+        if (ruleDeleted) return@LaunchedEffect
         val newKey = matchKey.trim()
         if (newKey.isEmpty()) return@LaunchedEffect
         viewModel.saveRule(type, persistedKey ?: newKey, newKey, policy)
@@ -469,6 +475,7 @@ fun RuleEditorScreen(navController: NavController, viewModel: ConfigViewModel, t
             text = { Text("确定删除 \"$deleteKey\" 吗？该操作不可撤销。") },
             confirmButton = {
                 TextButton(onClick = {
+                    ruleDeleted = true
                     showDeleteDialog = false
                     viewModel.deleteRule(deleteKey)
                     navController.popBackStack()

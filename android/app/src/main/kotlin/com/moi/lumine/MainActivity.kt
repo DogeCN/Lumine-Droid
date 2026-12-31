@@ -86,11 +86,19 @@ fun MainContainer(requestVpnPermission: Boolean = false) {
         )
     }
     var toggleLocked by rememberSaveable { mutableStateOf(false) }
+    var authorizeAutoStart by rememberSaveable { mutableStateOf(false) }
     var lastToggleAt by rememberSaveable { mutableLongStateOf(0L) }
 
     LaunchedEffect(vpnStatus.phase) {
         if (vpnStatus.phase != "authorizing" && vpnStatus.phase != "starting" && vpnStatus.phase != "stopping") {
             kotlinx.coroutines.delay(650)
+            toggleLocked = false
+        } else {
+            // Safety net: a transitional phase that never settles
+            // (service wedged mid-start/stop) must not lock the
+            // toggle forever; release after a generous timeout so
+            // the next tap can drive recovery.
+            kotlinx.coroutines.delay(20000)
             toggleLocked = false
         }
     }
@@ -127,12 +135,19 @@ fun MainContainer(requestVpnPermission: Boolean = false) {
         contract = ActivityResultContracts.StartActivityForResult()
     ) { result ->
         if (result.resultCode == android.app.Activity.RESULT_OK) {
-            VpnRuntimeState.setStatus("starting", "权限已授予，正在启动服务")
-            val intent = Intent(context, LumineVpnService::class.java).apply {
-                putExtra("CONFIG_NAME", viewModel.selectedConfigName.value)
+            if (authorizeAutoStart) {
+                authorizeAutoStart = false
+                VpnRuntimeState.setStatus("starting", "权限已授予，正在启动服务")
+                val intent = Intent(context, LumineVpnService::class.java).apply {
+                    putExtra("CONFIG_NAME", viewModel.selectedConfigName.value)
+                }
+                ContextCompat.startForegroundService(context, intent)
+            } else {
+                VpnRuntimeState.setStatus("idle", "VPN 权限已授予")
+                toggleLocked = false
             }
-            ContextCompat.startForegroundService(context, intent)
         } else {
+            authorizeAutoStart = false
             VpnRuntimeState.setStatus("idle", "VPN 权限未授予")
             toggleLocked = false
         }
@@ -141,19 +156,23 @@ fun MainContainer(requestVpnPermission: Boolean = false) {
     LaunchedEffect(Unit) {
         val shouldAutoRecover = requestVpnPermission ||
             (ConfigRepository(context).shouldVpnBeRunning() && !LumineVpnService.isServiceRunning)
-        if (!shouldAutoRecover) return@LaunchedEffect
-
+        // Request VPN authorization up front at app open so the
+        // connect tap never interrupts with the system dialog.
+        // A grant auto-starts the service only on the recovery
+        // path; a plain open just records the permission.
         val vpnIntent = VpnService.prepare(context)
         if (vpnIntent != null) {
-            VpnRuntimeState.setStatus("authorizing", "需要重新授权 VPN 权限")
+            authorizeAutoStart = shouldAutoRecover
+            VpnRuntimeState.setStatus("authorizing", "需要授权 VPN 权限")
             vpnRequestLauncher.launch(vpnIntent)
-        } else {
-            VpnRuntimeState.setStatus("starting", "正在恢复代理")
-            val intent = Intent(context, LumineVpnService::class.java).apply {
-                putExtra("CONFIG_NAME", viewModel.selectedConfigName.value)
-            }
-            ContextCompat.startForegroundService(context, intent)
+            return@LaunchedEffect
         }
+        if (!shouldAutoRecover) return@LaunchedEffect
+        VpnRuntimeState.setStatus("starting", "正在恢复代理")
+        val intent = Intent(context, LumineVpnService::class.java).apply {
+            putExtra("CONFIG_NAME", viewModel.selectedConfigName.value)
+        }
+        ContextCompat.startForegroundService(context, intent)
     }
 
     fun startVpn() {
@@ -165,6 +184,7 @@ fun MainContainer(requestVpnPermission: Boolean = false) {
         lastToggleAt = now
         val vpnIntent = VpnService.prepare(context)
         if (vpnIntent != null) {
+            authorizeAutoStart = true
             VpnRuntimeState.setStatus("authorizing", "等待 VPN 权限授权")
             vpnRequestLauncher.launch(vpnIntent)
         } else {

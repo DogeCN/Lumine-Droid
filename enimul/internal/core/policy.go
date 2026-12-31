@@ -430,16 +430,6 @@ func (p *Policy) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// HasHostPin reports whether the policy pins a concrete host endpoint.
-func (p Policy) HasHostPin() bool {
-	return p.Host != "" && p.Host != unsetString
-}
-
-// HasMapTo reports whether the policy redirects to a mapped endpoint.
-func (p Policy) HasMapTo() bool {
-	return p.MapTo != "" && p.MapTo != unsetString
-}
-
 func (p Policy) String() string {
 	fields := make([]string, 0, 16)
 	if p.NAT64.IsTrue() {

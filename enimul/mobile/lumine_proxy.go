@@ -22,27 +22,6 @@ type LumineProxy struct{}
 
 var tcpDialID, udpDialID lumine.Counter
 
-// ruleLearnEligible reports whether a rule-matched plan may still
-// learn from hard dial failures: only policies that pin no concrete
-// endpoint (no host pin, no ip redirect) and select no special mode.
-func ruleLearnEligible(plan lumine.DialPlan) bool {
-	if plan.Policy.HasHostPin() || plan.Policy.HasMapTo() {
-		return false
-	}
-	switch plan.Policy.Mode {
-	case lumine.ModeUnset, lumine.ModeRaw, lumine.ModeDirect:
-		return true
-	case lumine.ModeTLSRF:
-		// Default-mode rules without explicit desync parameters may
-		// still learn a NAT64 fallback for hard dial failures; the
-		// fragmentation wrap in finish() still applies on top of the
-		// synthesized target.
-		return plan.Policy.NumRecords == 0 && plan.Policy.NumSegments == 0 &&
-			!plan.Policy.OOB.IsTrue() && !plan.Policy.OOBEx.IsTrue()
-	}
-	return false
-}
-
 func (p *LumineProxy) Addr() string {
 	return "lumine"
 }
@@ -118,16 +97,9 @@ func (p *LumineProxy) DialContext(ctx context.Context, m *metadata.Metadata) (re
 	}
 
 	// Learned egress escalation (see exit_learn.go) fills the exit
-	// choice where no user rule matched. A matched rule that pins
-	// no concrete endpoint (no host pin, no ip redirect) and picks
-	// no special mode still gets a learning safety net (ruleLearn),
-	// capped below WARP: the rule expresses a routing preference,
-	// not a guarantee the direct exit works, and a hard dial failure
-	// (e.g. TCP fallback after a UDP/443 drop) must be able to
-	// escalate direct->NAT64 instead of failing forever. WARP stays
-	// off-limits for matched rules: the WARP egress geolocates to
-	// the mainland, which geo-refusing services reject outright.
-	// Pinned rules keep learning fully out.
+	// choice only where no user rule matched: a matched rule is the
+	// user's explicit decision for this flow, so learning stays out
+	// of it entirely (no touch, no escalation, no win/fail records).
 	domainKey, ipKey := learnKeysOf(plan)
 	ruleMatched := plan.RuleMatched
 	level, probeDue := levelDirect, false
@@ -135,15 +107,11 @@ func (p *LumineProxy) DialContext(ctx context.Context, m *metadata.Metadata) (re
 	// this app: force synthesis regardless of rules/learning, and
 	// never record it as learning evidence for other apps.
 	forcedNAT64 := route == 2
-	ruleLearn := ruleMatched && !forcedNAT64 && ruleLearnEligible(plan)
 	if forcedNAT64 {
 		level = levelNAT64
 		logger.Info("App route: NAT64 forced for ", domainKey)
-	} else if !ruleMatched || ruleLearn {
+	} else if !ruleMatched {
 		level, probeDue = learnTouch(domainKey, ipKey)
-		if ruleLearn && level > levelNAT64 {
-			level = levelNAT64
-		}
 	}
 	// Learned fragmentation shift applies only on top of the default
 	// tls-rf behavior, never over an explicit rule's mode.
@@ -175,7 +143,11 @@ func (p *LumineProxy) DialContext(ctx context.Context, m *metadata.Metadata) (re
 	}
 	warpTargetOf := func() string {
 		wt := plan.TargetAddress()
-		if len(plan.NAT64Prefixes) > 0 || lumine.IsFakeIP(plan.TargetHost) {
+		if plan.Policy.Mode == lumine.ModeWarp || len(plan.NAT64Prefixes) > 0 || lumine.IsFakeIP(plan.TargetHost) {
+			// WARP egress connects to the pure-resolved origin like
+			// the app-route bypass: the planner target may carry a
+			// relay pin (a hostname) that is not the destination,
+			// and CONNECTing to it lands the app TLS on the relay.
 			wt = net.JoinHostPort(realHost(), fmt.Sprintf("%d", targetPort))
 		}
 		return wt
@@ -186,7 +158,7 @@ func (p *LumineProxy) DialContext(ctx context.Context, m *metadata.Metadata) (re
 		logDialPlan(logger, "TCP", plan, dialTarget)
 		var winSeen atomic.Bool
 		sc := lumine.NewSessionConnFull(conn, logger, dialTarget, func(terr error) {
-			if (ruleMatched && !ruleLearn) || forcedNAT64 || !strings.Contains(terr.Error(), "reset by peer") {
+			if ruleMatched || forcedNAT64 || !strings.Contains(terr.Error(), "reset by peer") {
 				return
 			}
 			if winSeen.Load() {
@@ -198,7 +170,7 @@ func (p *LumineProxy) DialContext(ctx context.Context, m *metadata.Metadata) (re
 			}
 		}, func() {
 			winSeen.Store(true)
-			if (ruleMatched && !ruleLearn) || forcedNAT64 {
+			if ruleMatched || forcedNAT64 {
 				return
 			}
 			recordWin(domainKey, ipKey, usedLevel)
@@ -371,16 +343,6 @@ func (p *LumineProxy) DialContext(ctx context.Context, m *metadata.Metadata) (re
 			}
 			return nil, serr
 		}
-		if ruleLearn {
-			logger.Error("Learned NAT64 failed:", serr, " (rule-learn fallback to plan targets for ", domainKey, ")")
-			fctx, fcancel := stageCtx()
-			conn, addr, derr := dialPlanTargets(fctx)
-			fcancel()
-			if derr == nil {
-				return finish(conn, levelDirect, false, addr)
-			}
-			return nil, serr
-		}
 		logger.Error("Learned NAT64 failed:", serr, " (escalating to WARP for ", domainKey, ")")
 		recordStrongFail(domainKey, ipKey)
 		wt := warpTargetOf()
@@ -401,7 +363,7 @@ func (p *LumineProxy) DialContext(ctx context.Context, m *metadata.Metadata) (re
 			}
 			return finish(conn, used, false, addr)
 		}
-		if isDialBlockError(derr) && (!ruleMatched || ruleLearn) {
+		if isDialBlockError(derr) && !ruleMatched {
 			recordStrongFail(domainKey, ipKey)
 			logger.Error("Connection failed:", derr, " (dial-blocked for ", domainKey, "; escalating)")
 			sctx, scancel := stageCtx()
@@ -410,18 +372,14 @@ func (p *LumineProxy) DialContext(ctx context.Context, m *metadata.Metadata) (re
 			if err2 == nil {
 				return finish(conn2, levelNAT64, false, addr2)
 			}
-			if ruleLearn {
-				logger.Error("WARP fallback skipped for rule-learn flow:", domainKey)
-			} else {
-				wt := warpTargetOf()
-				fctx, fcancel := stageCtx()
-				wconn, werr := dialWarpTCP(fctx, wt)
-				fcancel()
-				if werr == nil {
-					return finish(wconn, levelWarp, true, wt)
-				}
-				logger.Error("WARP fallback failed:", werr)
+			wt := warpTargetOf()
+			fctx, fcancel := stageCtx()
+			wconn, werr := dialWarpTCP(fctx, wt)
+			fcancel()
+			if werr == nil {
+				return finish(wconn, levelWarp, true, wt)
 			}
+			logger.Error("WARP fallback failed:", werr)
 		}
 		logger.Error("Connection failed:", derr)
 		return nil, derr
@@ -797,9 +755,17 @@ func (pc *luminePacketConn) planOf(cacheKey, host string, port int) (*net.UDPAdd
 		return nil, plan, nil
 	}
 	targetAddr := plan.TargetAddress()
-	if len(plan.TargetCandidates) > 0 {
+	if plan.Policy.Mode == lumine.ModeWarp {
+		real := plan.OriginHost
+		if lumine.IsFakeIP(real) {
+			if pure, ok := lumine.PureResolveForWarp(real); ok {
+				real = pure
+			}
+		}
+		targetAddr = net.JoinHostPort(real, F.Int(port))
+	} else if len(plan.TargetCandidates) > 0 {
 		targetAddr = plan.TargetCandidates[0]
-	} else if pc.forceNAT64 || ((!plan.RuleMatched || ruleLearnEligible(plan)) && learnedLevelForPlan(plan) == levelNAT64) {
+	} else if pc.forceNAT64 || (!plan.RuleMatched && learnedLevelForPlan(plan) == levelNAT64) {
 		if mapped, _ := lumine.NAT64SynthesizeFor(plan.TargetHost); len(mapped) > 0 {
 			targetAddr = net.JoinHostPort(mapped[0], F.Int(port))
 		}
