@@ -327,7 +327,7 @@
       "mode": "tls-rf"
     },
     "*.pixiv.net;pixiv.net;*.pximg.net;pximg.net;a.pixiv.org;d.pixiv.org": {
-      "nat64": true
+      "mode": "warp"
     },
     "abs-0.twimg.com": {
       "host": "146.75.48.159"
