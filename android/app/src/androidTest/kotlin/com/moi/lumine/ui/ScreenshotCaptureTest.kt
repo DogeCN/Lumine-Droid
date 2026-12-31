@@ -28,7 +28,6 @@ import androidx.compose.ui.test.performTouchInput
 import com.moi.lumine.ui.components.BrushController
 import com.moi.lumine.ui.components.selectionBrush
 import sh.calvin.reorderable.ReorderableItem
-import sh.calvin.reorderable.draggableHandle
 import sh.calvin.reorderable.rememberReorderableLazyListState
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.unit.dp
@@ -324,7 +323,7 @@ class ScreenshotCaptureTest {
     private fun captureAfterGesture(
         name: String,
         content: @Composable () -> Unit,
-        gesture: androidx.compose.ui.test.TouchInjectionScope.() -> Unit
+        gesture: (Float, Float) -> androidx.compose.ui.test.TouchInjectionScope.() -> Unit
     ) {
         val activity = composeRule.activity
         composeRule.setContent {
@@ -338,7 +337,10 @@ class ScreenshotCaptureTest {
             }
         }
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("brushList").performTouchInput(gesture)
+        val nodeBounds = composeRule.onNodeWithTag("brushList").fetchSemanticsNode()!!.boundsInRoot
+        composeRule.onNodeWithTag("brushList").performTouchInput(
+            gesture(nodeBounds.width, nodeBounds.height)
+        )
         composeRule.waitForIdle()
         val decor = activity.window.decorView
         val width = decor.width
@@ -374,12 +376,14 @@ class ScreenshotCaptureTest {
         captureAfterGesture(
             "brush_paint_in",
             content = { BrushHarness(initial = null) },
-            gesture = {
-                down(Offset(size.width / 2f, size.height * 0.06f))
-                advanceEventTime(700)
-                moveTo(Offset(size.width / 2f, size.height * 0.30f))
-                moveTo(Offset(size.width / 2f, size.height * 0.55f))
-                up()
+            gesture = { w, h ->
+                {
+                    down(Offset(w / 2f, h * 0.06f))
+                    advanceEventTime(700)
+                    moveTo(Offset(w / 2f, h * 0.30f))
+                    moveTo(Offset(w / 2f, h * 0.55f))
+                    up()
+                }
             }
         )
     }
@@ -389,11 +393,13 @@ class ScreenshotCaptureTest {
         captureAfterGesture(
             "brush_paint_out",
             content = { BrushHarness(initial = setOf(0, 1, 2, 3)) },
-            gesture = {
-                down(Offset(size.width / 2f, size.height * 0.06f))
-                advanceEventTime(700)
-                moveTo(Offset(size.width / 2f, size.height * 0.30f))
-                up()
+            gesture = { w, h ->
+                {
+                    down(Offset(w / 2f, h * 0.06f))
+                    advanceEventTime(700)
+                    moveTo(Offset(w / 2f, h * 0.30f))
+                    up()
+                }
             }
         )
     }
