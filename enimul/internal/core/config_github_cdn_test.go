@@ -18,10 +18,11 @@ import (
 //     names a concrete endpoint; NAT64 synthesis would rewrite it),
 //   - the app-layer refusal marks survive: targets that reject
 //     mainland IPs at the HTTP layer (AI services, Meta, Microsoft
-//     login) cannot be fixed by L4 learning, because the TCP
-//     connection succeeds and the refusal is an HTTP 403. Pixiv is
-//     intentionally not in that list: its groups pin a vetted host
-//     instead of riding NAT64.
+//     login, Pixiv) cannot be fixed by L4 learning, because the TCP
+//     connection succeeds and the refusal is an HTTP 403. Pixiv
+//     joins the list with the plain nat64 mark over real DNS: its
+//     origin-IP pins rotted when Pixiv moved behind Cloudflare, and
+//     the WARP egress country is refused by its app layer.
 func TestSeedConfigShipsFullRuleTable(t *testing.T) {
 	raw, err := os.ReadFile(configDefaultPath)
 	if err != nil {
@@ -62,6 +63,7 @@ func TestSeedConfigShipsFullRuleTable(t *testing.T) {
 		"chatgpt.com", "claude.ai", "openai.com",
 		"facebook.com", "fbcdn.net",
 		"login.microsoftonline.com", "login.live.com",
+		"pixiv.net", "pximg.net",
 	} {
 		found := false
 		for key, policy := range conf.DomainPolicies {

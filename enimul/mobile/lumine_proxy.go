@@ -32,6 +32,13 @@ func ruleLearnEligible(plan lumine.DialPlan) bool {
 	switch plan.Policy.Mode {
 	case lumine.ModeUnset, lumine.ModeRaw, lumine.ModeDirect:
 		return true
+	case lumine.ModeTLSRF:
+		// Default-mode rules without explicit desync parameters may
+		// still learn a NAT64 fallback for hard dial failures; the
+		// fragmentation wrap in finish() still applies on top of the
+		// synthesized target.
+		return plan.Policy.NumRecords == 0 && plan.Policy.NumSegments == 0 &&
+			!plan.Policy.OOB.IsTrue() && !plan.Policy.OOBEx.IsTrue()
 	}
 	return false
 }

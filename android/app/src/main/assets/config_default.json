@@ -204,7 +204,8 @@
     },
     "*.googlevideo.com": {
       "dns_mode": "prefer_ipv4",
-      "block_udp_443": false
+      "block_udp_443": false,
+      "mode": "warp"
     },
     "*.indiatimes.com;*.instagram.com;*.istockphoto.com;*.jtvnw.net;*.lemonde.fr;*.libgen.li;*.linkedin.com;*.m.me;*.matrix.org;*.messenger.com;*.nadeko.net;*.nerdvpn.de;*.netflix.com;*.nicovideo.jp;*.npmjs.com;*.nyaa.si;*.oculus.com;*.openstreetmap.org;*.osm.org;*.playboyplus.com;*.playstation.com;*.private-user-images.githubusercontent.com;*.prod-publishers-content.s3.us-east-1.amazonaws.com": {
       "mode": "tls-rf"
@@ -326,7 +327,7 @@
       "mode": "tls-rf"
     },
     "*.pixiv.net;pixiv.net;*.pximg.net;pximg.net;a.pixiv.org;d.pixiv.org": {
-      "mode": "warp"
+      "nat64": true
     },
     "abs-0.twimg.com": {
       "host": "146.75.48.159"

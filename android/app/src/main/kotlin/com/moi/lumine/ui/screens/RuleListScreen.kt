@@ -393,6 +393,7 @@ private fun RulePage(
     val currentRules by rememberUpdatedState(rules)
     val currentSelected by rememberUpdatedState(selected)
     val currentOnSelectedChange by rememberUpdatedState(onSelectedChange)
+    val currentOnOpenRule by rememberUpdatedState(onOpenRule)
     val gridState = rememberLazyStaggeredGridState()
     val brush = remember {
         BrushController<String>(
@@ -426,20 +427,29 @@ private fun RulePage(
     ) {
         items(rules, key = { "$tab:$it" }) { key ->
             val composite = "$tab:$key"
+            // Stable per-key callbacks: fresh lambdas every recompose
+            // would defeat RuleCard skipping and re-measure the whole
+            // page on each search keystroke / selection change.
+            val onRuleClick = remember(composite) {
+                {
+                    val cur = currentSelected
+                    if (cur != null) {
+                        val next = if (composite in cur) cur - composite else cur + composite
+                        currentOnSelectedChange(next.takeIf { it.isNotEmpty() })
+                    } else {
+                        currentOnOpenRule(key)
+                    }
+                }
+            }
+            val onRuleLongClick = remember(composite) {
+                { currentOnSelectedChange(setOf(composite)) }
+            }
             RuleCard(
                 ruleKey = key,
                 enabled = rulePolicyOf(key)?.enabled != false,
-                selected = selected?.contains(composite) == true,
-                onClick = {
-                    val cur = selected
-                    if (cur != null) {
-                        val next = if (composite in cur) cur - composite else cur + composite
-                        onSelectedChange(next.takeIf { it.isNotEmpty() })
-                    } else {
-                        onOpenRule(key)
-                    }
-                },
-                onLongClick = { onSelectedChange(setOf(composite)) }
+                selected = currentSelected?.contains(composite) == true,
+                onClick = onRuleClick,
+                onLongClick = onRuleLongClick
             )
         }
     }

@@ -11,6 +11,19 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.lazy.LazyColumn
@@ -253,7 +266,6 @@ class ScreenshotCaptureTest {
             }
         }
     }
-
     // Gesture harness replicating the DNS screen structure exactly
     // (LazyColumn + ReorderableItem + DnsNodeCard + container brush)
     // so selection painting regressions become visible in the
@@ -320,10 +332,111 @@ class ScreenshotCaptureTest {
         }
     }
 
+    // Replica of the app-routing screen structure (two-column grid,
+    // cards with a clickable exit capsule child, container brush):
+    // the app page historically ignored brush gestures while the
+    // list screens worked, so the grid path gets its own capture.
+    @OptIn(ExperimentalFoundationApi::class)
+    @Composable
+    private fun BrushGridHarness(initial: Set<String>?) {
+        var selected by remember { mutableStateOf(initial) }
+        val apps = remember { (0 until 10).map { "com.example.app$it" to "应用 $it" } }
+        val currentApps by rememberUpdatedState(apps)
+        val gridState = rememberLazyGridState()
+        val brush = remember {
+            BrushController<String>(
+                rects = {
+                    gridState.layoutInfo.visibleItemsInfo.mapNotNull { info ->
+                        currentApps.getOrNull(info.index)?.let { app ->
+                            app.first to Rect(
+                                info.offset.x.toFloat(),
+                                info.offset.y.toFloat(),
+                                (info.offset.x + info.size.width).toFloat(),
+                                (info.offset.y + info.size.height).toFloat()
+                            )
+                        }
+                    }
+                },
+                selected = { selected },
+                onChange = { selected = it }
+            )
+        }
+        fun toggle(pkg: String) {
+            val sel = selected
+            if (sel == null) {
+                selected = setOf(pkg)
+                return
+            }
+            val next = if (pkg in sel) sel - pkg else sel + pkg
+            selected = next.takeIf { it.isNotEmpty() }
+        }
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(2),
+            state = gridState,
+            modifier = Modifier
+                .fillMaxSize()
+                .testTag("brushGrid")
+                .selectionBrush(brush),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            contentPadding = PaddingValues(16.dp)
+        ) {
+            items(items = apps, key = { it.first }) { app ->
+                val isSelected = selected?.contains(app.first) == true
+                val scheme = MaterialTheme.colorScheme
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .then(
+                            if (isSelected) {
+                                Modifier.border(1.5.dp, scheme.primary, MaterialTheme.shapes.extraLarge)
+                            } else {
+                                Modifier
+                            }
+                        )
+                        .clip(MaterialTheme.shapes.extraLarge)
+                        .combinedClickable(
+                            onClick = { if (selected != null) toggle(app.first) },
+                            onLongClick = { selected = setOf(app.first) }
+                        ),
+                    shape = MaterialTheme.shapes.extraLarge,
+                    colors = CardDefaults.cardColors(
+                        containerColor = if (isSelected) scheme.primaryContainer else scheme.surfaceContainer
+                    ),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+                ) {
+                    Column(modifier = Modifier.padding(12.dp)) {
+                        Text(app.second, style = MaterialTheme.typography.bodyLarge, maxLines = 1)
+                        Text(app.first, style = MaterialTheme.typography.bodySmall, maxLines = 1)
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Surface(
+                            onClick = {},
+                            shape = MaterialTheme.shapes.extraLarge,
+                            color = scheme.surfaceContainerHigh
+                        ) {
+                            Text(
+                                "跟随",
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                style = MaterialTheme.typography.labelMedium
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Two-phase touch injection with the test clock held still
+    // between phases: phase 1 presses, the clock advances past the
+    // long-press timeout (detectors' withTimeoutOrNull timers run
+    // on the test clock), phase 2 drags and releases. A single
+    // performTouchInput block cannot express this reliably.
     private fun captureAfterGesture(
         name: String,
-        content: @Composable () -> Unit,
-        gesture: (Float, Float) -> androidx.compose.ui.test.TouchInjectionScope.() -> Unit
+        tag: String,
+        downPhase: (Float, Float) -> androidx.compose.ui.test.TouchInjectionScope.() -> Unit,
+        dragPhase: (Float, Float) -> androidx.compose.ui.test.TouchInjectionScope.() -> Unit,
+        content: @Composable () -> Unit
     ) {
         val activity = composeRule.activity
         composeRule.setContent {
@@ -337,10 +450,17 @@ class ScreenshotCaptureTest {
             }
         }
         composeRule.waitForIdle()
-        val nodeBounds = composeRule.onNodeWithTag("brushList").fetchSemanticsNode()!!.boundsInRoot
-        composeRule.onNodeWithTag("brushList").performTouchInput(
-            gesture(nodeBounds.width, nodeBounds.height)
-        )
+        val bounds = composeRule.onNodeWithTag(tag).fetchSemanticsNode()!!.boundsInRoot
+        val w = bounds.width
+        val h = bounds.height
+        composeRule.mainClock.autoAdvance = false
+        try {
+            composeRule.onNodeWithTag(tag).performTouchInput(downPhase(w, h))
+            composeRule.mainClock.advanceTimeBy(700)
+            composeRule.onNodeWithTag(tag).performTouchInput(dragPhase(w, h))
+        } finally {
+            composeRule.mainClock.autoAdvance = true
+        }
         composeRule.waitForIdle()
         val decor = activity.window.decorView
         val width = decor.width
@@ -374,33 +494,50 @@ class ScreenshotCaptureTest {
     @Test
     fun captureBrushPaintIn() {
         captureAfterGesture(
-            "brush_paint_in",
-            content = { BrushHarness(initial = null) },
-            gesture = { w, h ->
+            name = "brush_paint_in",
+            tag = "brushList",
+            downPhase = { w, h -> { down(Offset(w / 2f, h * 0.06f)) } },
+            dragPhase = { w, h ->
                 {
-                    down(Offset(w / 2f, h * 0.06f))
-                    advanceEventTime(700)
                     moveTo(Offset(w / 2f, h * 0.30f))
                     moveTo(Offset(w / 2f, h * 0.55f))
                     up()
                 }
-            }
+            },
+            content = { BrushHarness(initial = null) }
         )
     }
 
     @Test
     fun captureBrushPaintOut() {
         captureAfterGesture(
-            "brush_paint_out",
-            content = { BrushHarness(initial = setOf(0, 1, 2, 3)) },
-            gesture = { w, h ->
+            name = "brush_paint_out",
+            tag = "brushList",
+            downPhase = { w, h -> { down(Offset(w / 2f, h * 0.06f)) } },
+            dragPhase = { w, h ->
                 {
-                    down(Offset(w / 2f, h * 0.06f))
-                    advanceEventTime(700)
                     moveTo(Offset(w / 2f, h * 0.30f))
                     up()
                 }
-            }
+            },
+            content = { BrushHarness(initial = setOf(0, 1, 2, 3)) }
+        )
+    }
+
+    @Test
+    fun captureBrushGridPaint() {
+        captureAfterGesture(
+            name = "brush_grid_paint",
+            tag = "brushGrid",
+            downPhase = { w, h -> { down(Offset(w * 0.25f, h * 0.10f)) } },
+            dragPhase = { w, h ->
+                {
+                    moveTo(Offset(w * 0.75f, h * 0.30f))
+                    moveTo(Offset(w * 0.75f, h * 0.50f))
+                    up()
+                }
+            },
+            content = { BrushGridHarness(initial = null) }
         )
     }
 }
