@@ -318,7 +318,7 @@ internal fun DnsNodeCard(
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
-                    imageVector = Icons.Default.DragHandle,
+                    imageVector = com.moi.lumine.ui.components.VerticalGripIcon,
                     contentDescription = "拖动排序",
                     tint = scheme.onSurfaceVariant.copy(alpha = 0.65f),
                     modifier = Modifier.size(20.dp)

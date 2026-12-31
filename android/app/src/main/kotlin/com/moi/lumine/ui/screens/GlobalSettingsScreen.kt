@@ -92,7 +92,7 @@ fun GlobalSettingsScreen(navController: NavController, viewModel: ConfigViewMode
 
             SettingsCard {
                 Column {
-                SettingRow(icon = Icons.Default.Security, title = "阻断 UDP/443") {
+                SettingRow(icon = Icons.Default.Security, title = "阻断 UDP 443") {
                     Switch(
                         checked = config.blockUdp443 == true,
                         onCheckedChange = { enabled ->

@@ -244,7 +244,6 @@ private fun SessionBadges(active: Boolean) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .horizontalScroll(rememberScrollState())
             .padding(horizontal = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -253,6 +252,7 @@ private fun SessionBadges(active: Boolean) {
         StatBadge(icon = Icons.Default.PlayArrow, iconRotation = -90f, value = up)
         StatBadge(label = "TCP", value = tcp)
         StatBadge(label = "UDP", value = udp)
+        Spacer(Modifier.weight(1f))
         Ipv6Badge(networkStatus.ipv6Available)
         WarpBadge(warpState)
     }
@@ -332,6 +332,8 @@ private fun StatBadge(
             }
             Text(
                 text = value,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
                 style = MaterialTheme.typography.labelLarge,
                 color = if (highlighted) scheme.onTertiaryContainer else scheme.onSurface
             )

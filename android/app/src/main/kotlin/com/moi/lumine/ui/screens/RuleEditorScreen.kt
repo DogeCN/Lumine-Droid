@@ -44,6 +44,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
 import com.moi.lumine.model.Policy
@@ -472,6 +475,7 @@ internal fun ValueRow(label: String, value: String?, onClick: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .clip(MaterialTheme.shapes.medium)
             .clickable { onClick() }
             .padding(vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -479,15 +483,19 @@ internal fun ValueRow(label: String, value: String?, onClick: () -> Unit) {
         Text(
             text = label,
             style = MaterialTheme.typography.bodyLarge,
-            color = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.weight(1f)
+            color = MaterialTheme.colorScheme.onSurface
         )
         Text(
             text = value?.takeIf { it.isNotEmpty() } ?: "—",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             fontFamily = FontFamily.Monospace,
-            maxLines = 1
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.End,
+            modifier = Modifier
+                .weight(1f)
+                .padding(start = 12.dp)
         )
     }
 }
@@ -510,7 +518,9 @@ private fun TextEditDialog(
                 },
                 modifier = Modifier.fillMaxWidth(),
                 placeholder = { Text(request.hint) },
-                singleLine = true,
+                singleLine = request.numeric,
+                minLines = if (request.numeric) 1 else 4,
+                maxLines = if (request.numeric) 1 else 8,
                 shape = MaterialTheme.shapes.large,
                 keyboardOptions = KeyboardOptions(
                     keyboardType = if (request.numeric) KeyboardType.Number else KeyboardType.Text
@@ -554,6 +564,7 @@ internal fun SwitchRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .clip(MaterialTheme.shapes.medium)
             .padding(vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
