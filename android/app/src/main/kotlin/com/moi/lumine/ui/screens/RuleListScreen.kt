@@ -2,8 +2,15 @@ package com.moi.lumine.ui.screens
 
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.border
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerState
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -44,7 +51,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.LaunchedEffect
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
@@ -52,6 +66,7 @@ import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
 import com.moi.lumine.ui.ConfigViewModel
 import com.moi.lumine.ui.Screen
+import com.moi.lumine.ui.components.BrushController
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
@@ -61,28 +76,15 @@ fun RuleListScreen(navController: NavController, viewModel: ConfigViewModel) {
     val searchText by viewModel.ruleSearchQuery.collectAsState()
     var showCreateDialog by remember { mutableStateOf(false) }
     var showDeleteSelected by remember { mutableStateOf(false) }
-    var tab by remember { mutableStateOf("domain") }
+    val pagerState = rememberPagerState(initialPage = viewModel.ruleListPage, pageCount = { 2 })
+    LaunchedEffect(pagerState.currentPage) { viewModel.ruleListPage = pagerState.currentPage }
+    val tab = if (pagerState.currentPage == 0) "domain" else "ip"
     var selected by remember { mutableStateOf<Set<String>?>(null) }
 
     val domainRules = ruleList.domainRules
     val ipRules = ruleList.ipRules
-    val currentRules = if (tab == "domain") domainRules else ipRules
 
     Scaffold(
-        bottomBar = {
-            TabRow(selectedTabIndex = if (tab == "domain") 0 else 1) {
-                Tab(
-                    selected = tab == "domain",
-                    onClick = { tab = "domain" },
-                    text = { Text("域名规则 (${domainRules.size})") }
-                )
-                Tab(
-                    selected = tab == "ip",
-                    onClick = { tab = "ip" },
-                    text = { Text("IP 规则 (${ipRules.size})") }
-                )
-            }
-        },
         topBar = {
             TopAppBar(
                 title = { Text("分流规则") },
@@ -101,13 +103,22 @@ fun RuleListScreen(navController: NavController, viewModel: ConfigViewModel) {
                     val sel = selected
                     if (sel != null) {
                         val keys = sel.map { it.substringAfter(':') }
-                        IconButton(onClick = { viewModel.setRulesEnabled(keys, true) }) {
+                        IconButton(onClick = {
+                            viewModel.setRulesEnabled(keys, true)
+                            selected = null
+                        }) {
                             Icon(Icons.Default.CheckCircle, contentDescription = "启用选中")
                         }
-                        IconButton(onClick = { viewModel.setRulesEnabled(keys, false) }) {
+                        IconButton(onClick = {
+                            viewModel.setRulesEnabled(keys, false)
+                            selected = null
+                        }) {
                             Icon(Icons.Default.Block, contentDescription = "禁用选中")
                         }
-                        IconButton(onClick = { viewModel.setRulesMode(keys, "warp") }) {
+                        IconButton(onClick = {
+                            viewModel.setRulesMode(keys, "warp")
+                            selected = null
+                        }) {
                             Icon(Icons.Default.Cloud, contentDescription = "设为 WARP 出口")
                         }
                         IconButton(onClick = { showDeleteSelected = true }) {
@@ -143,48 +154,44 @@ fun RuleListScreen(navController: NavController, viewModel: ConfigViewModel) {
                 shape = MaterialTheme.shapes.large
             )
 
-            val sel = selected
+            RulePageTabs(
+                pagerState = pagerState,
+                domainCount = domainRules.size,
+                ipCount = ipRules.size
+            )
 
-            if (currentRules.isEmpty()) {
-                Text(
-                    text = if (searchText.isNotBlank()) "未找到结果" else "暂无规则",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(16.dp)
-                )
-            } else {
-                LazyVerticalStaggeredGrid(
-                    columns = StaggeredGridCells.Fixed(2),
-                    modifier = Modifier.weight(1f),
-                    contentPadding = PaddingValues(16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalItemSpacing = 8.dp
-                ) {
-                    items(currentRules, key = { "$tab:$it" }) { key ->
-                        val composite = "$tab:$key"
-                        val isSel = sel?.contains(composite) == true
-                        val rulePolicy = if (tab == "domain") {
-                            config.domainPolicies[key]
-                        } else {
-                            config.ipPolicies[key]
-                        }
-                        RuleCard(
-                            ruleKey = key,
-                            enabled = rulePolicy?.enabled != false,
-                            selected = isSel,
-                            onClick = {
-                                val cur = selected
-                                if (cur != null) {
-                                    val next = if (composite in cur) cur - composite else cur + composite
-                                    selected = next.takeIf { it.isNotEmpty() }
-                                } else {
-                                    viewModel.setEditingRule(key)
-                                    navController.navigate(Screen.RuleDetail.createRoute(tab))
-                                }
-                            },
-                            onLongClick = { selected = setOf(composite) }
-                        )
-                    }
+            HorizontalPager(
+                state = pagerState,
+                modifier = Modifier.weight(1f),
+                beyondViewportPageCount = 1,
+                userScrollEnabled = selected == null
+            ) { page ->
+                if (page == 0) {
+                    RulePage(
+                        tab = "domain",
+                        rules = domainRules,
+                        searchActive = searchText.isNotBlank(),
+                        selected = selected,
+                        onSelectedChange = { selected = it },
+                        onOpenRule = { key ->
+                            viewModel.setEditingRule(key)
+                            navController.navigate(Screen.RuleDetail.createRoute("domain"))
+                        },
+                        rulePolicyOf = { key -> config.domainPolicies[key] }
+                    )
+                } else {
+                    RulePage(
+                        tab = "ip",
+                        rules = ipRules,
+                        searchActive = searchText.isNotBlank(),
+                        selected = selected,
+                        onSelectedChange = { selected = it },
+                        onOpenRule = { key ->
+                            viewModel.setEditingRule(key)
+                            navController.navigate(Screen.RuleDetail.createRoute("ip"))
+                        },
+                        rulePolicyOf = { key -> config.ipPolicies[key] }
+                    )
                 }
             }
         }
@@ -266,11 +273,12 @@ internal fun RuleCard(
     enabled: Boolean,
     selected: Boolean,
     onClick: () -> Unit,
-    onLongClick: () -> Unit
+    onLongClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val scheme = MaterialTheme.colorScheme
     Card(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .then(
                 if (selected) {
@@ -294,6 +302,139 @@ internal fun RuleCard(
                 color = if (enabled) scheme.onSurface else scheme.onSurfaceVariant.copy(alpha = 0.6f),
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun RulePageTabs(
+    pagerState: PagerState,
+    domainCount: Int,
+    ipCount: Int
+) {
+    val primary = MaterialTheme.colorScheme.primary
+    val secondaryContainer = MaterialTheme.colorScheme.secondaryContainer
+    val onSecondaryContainer = MaterialTheme.colorScheme.onSecondaryContainer
+    val surfaceVariant = MaterialTheme.colorScheme.surfaceVariant
+    val onSurfaceVariant = MaterialTheme.colorScheme.onSurfaceVariant
+    val scope = rememberCoroutineScope()
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        val pages = listOf("域名规则 ($domainCount)", "IP 规则 ($ipCount)")
+        pages.forEachIndexed { index, title ->
+            val isCurrent = pagerState.currentPage == index
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(MaterialTheme.shapes.large)
+                    .background(if (isCurrent) secondaryContainer else surfaceVariant)
+                    .then(
+                        if (isCurrent) {
+                            Modifier.border(1.dp, primary, MaterialTheme.shapes.large)
+                        } else {
+                            Modifier
+                        }
+                    )
+                    .clickable { scope.launch { pagerState.animateScrollToPage(index) } }
+                    .padding(vertical = 8.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = if (isCurrent) onSecondaryContainer else onSurfaceVariant
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun RulePage(
+    tab: String,
+    rules: List<String>,
+    searchActive: Boolean,
+    selected: Set<String>?,
+    onSelectedChange: (Set<String>?) -> Unit,
+    onOpenRule: (String) -> Unit,
+    rulePolicyOf: (String) -> com.moi.lumine.model.Policy?
+) {
+    if (rules.isEmpty()) {
+        Text(
+            text = if (searchActive) "未找到结果" else "暂无规则",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(16.dp)
+        )
+        return
+    }
+
+    // Item rects (x, y, w, h) in grid coordinates, for brush hit-testing.
+    val itemRects = remember { mutableStateMapOf<String, FloatArray>() }
+    val brush = BrushController<String>(
+        ids = { rules.map { "$tab:$it" } },
+        selected = { selected },
+        onChange = onSelectedChange
+    )
+
+    fun indexAt(posX: Float, posY: Float): Int? {
+        val hit = itemRects.entries.firstOrNull { (_, r) ->
+            posX >= r[0] - 4f && posX < r[0] + r[2] + 4f &&
+                posY >= r[1] - 4f && posY < r[1] + r[3] + 4f
+        }?.key ?: return null
+        val idx = rules.indexOf(hit.removePrefix("$tab:"))
+        return idx.takeIf { it >= 0 }
+    }
+
+    LazyVerticalStaggeredGrid(
+        columns = StaggeredGridCells.Fixed(2),
+        modifier = Modifier
+            .fillMaxSize()
+            .pointerInput(rules, tab) {
+                detectDragGesturesAfterLongPress(
+                    onDragStart = { off -> indexAt(off.x, off.y)?.let { brush.start(it) } },
+                    onDrag = { change, _ ->
+                        change.consume()
+                        indexAt(change.position.x, change.position.y)?.let { brush.dragTo(it) }
+                    }
+                )
+            },
+        userScrollEnabled = selected == null,
+        contentPadding = PaddingValues(16.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalItemSpacing = 8.dp
+    ) {
+        items(rules, key = { "$tab:$it" }) { key ->
+            val composite = "$tab:$key"
+            RuleCard(
+                ruleKey = key,
+                enabled = rulePolicyOf(key)?.enabled != false,
+                selected = selected?.contains(composite) == true,
+                onClick = {
+                    val cur = selected
+                    if (cur != null) {
+                        val next = if (composite in cur) cur - composite else cur + composite
+                        onSelectedChange(next.takeIf { it.isNotEmpty() })
+                    } else {
+                        onOpenRule(key)
+                    }
+                },
+                onLongClick = { onSelectedChange(setOf(composite)) },
+                modifier = Modifier.onGloballyPositioned { coord ->
+                    val pos = coord.positionInParent()
+                    itemRects[composite] = floatArrayOf(
+                        pos.x, pos.y,
+                        coord.size.width.toFloat(), coord.size.height.toFloat()
+                    )
+                }
             )
         }
     }

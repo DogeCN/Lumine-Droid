@@ -8,6 +8,8 @@ import androidx.activity.ComponentActivity
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -213,22 +215,34 @@ fun MainContainer(requestVpnPermission: Boolean = false) {
             startDestination = Screen.Home.route,
             modifier = Modifier.padding(innerPadding),
             enterTransition = {
-                slideInHorizontally(tween(300)) { it } + fadeIn(tween(300))
+                slideInHorizontally(tween(400)) { it } +
+                    fadeIn(tween(300)) +
+                    scaleIn(tween(400), initialScale = 0.9f)
             },
             exitTransition = {
-                slideOutHorizontally(tween(300)) { -it / 3 } + fadeOut(tween(300))
+                slideOutHorizontally(tween(400)) { -it / 3 } +
+                    fadeOut(tween(300)) +
+                    scaleOut(tween(400), targetScale = 0.9f)
             },
             popEnterTransition = {
-                slideInHorizontally(tween(300)) { -it / 3 } + fadeIn(tween(300))
+                slideInHorizontally(tween(400)) { -it / 3 } +
+                    fadeIn(tween(300)) +
+                    scaleIn(tween(400), initialScale = 0.9f)
             },
             popExitTransition = {
-                slideOutHorizontally(tween(300)) { it } + fadeOut(tween(300))
+                slideOutHorizontally(tween(400)) { it } +
+                    fadeOut(tween(300)) +
+                    scaleOut(tween(400), targetScale = 0.9f)
             },
             predictivePopEnterTransition = {
-                slideInHorizontally(tween(300)) { -it / 3 } + fadeIn(tween(300))
+                slideInHorizontally(tween(400)) { -it / 3 } +
+                    fadeIn(tween(300)) +
+                    scaleIn(tween(400), initialScale = 0.9f)
             },
             predictivePopExitTransition = {
-                slideOutHorizontally(tween(300)) { it } + fadeOut(tween(300))
+                slideOutHorizontally(tween(400)) { it } +
+                    fadeOut(tween(300)) +
+                    scaleOut(tween(400), targetScale = 0.9f)
             }
         ) {
             composable(Screen.Home.route) {

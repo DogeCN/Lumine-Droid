@@ -74,6 +74,9 @@ class ConfigViewModel(application: Application) : AndroidViewModel(application) 
     val currentConfig: StateFlow<LumineConfig> = _currentConfig
 
     private val _ruleSearchQuery = MutableStateFlow("")
+
+    /** Last rule-list page (0=domain, 1=ip); kept across navigation. */
+    var ruleListPage: Int = 0
     val ruleSearchQuery: StateFlow<String> = _ruleSearchQuery
 
     // These indexes are accessed only by the serial mapLatest transform below.
