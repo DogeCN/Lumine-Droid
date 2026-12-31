@@ -140,6 +140,7 @@ fun AppRoutingScreen(navController: NavController, viewModel: ConfigViewModel) {
     var query by remember { mutableStateOf("") }
     var selected by remember { mutableStateOf<Set<String>?>(null) }
     var detailApp by remember { mutableStateOf<RoutingAppInfo?>(null) }
+    var brushDebug by remember { mutableStateOf("") }
 
     var appList by remember { mutableStateOf<List<RoutingAppInfo>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
@@ -242,6 +243,15 @@ fun AppRoutingScreen(navController: NavController, viewModel: ConfigViewModel) {
                 shape = MaterialTheme.shapes.large
             )
 
+            if (brushDebug.isNotEmpty()) {
+                Text(
+                    text = "框选诊断：$brushDebug",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 6.dp)
+                )
+            }
+
             val sel = selected
 
             if (loading) {
@@ -289,7 +299,7 @@ fun AppRoutingScreen(navController: NavController, viewModel: ConfigViewModel) {
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .selectionBrush(brush)
+                        .selectionBrush(brush, onDebug = { brushDebug = it })
                         .onGloballyPositioned { containerOrigin = it.positionInWindow() }
                 ) {
                     LazyVerticalGrid(

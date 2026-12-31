@@ -723,10 +723,10 @@ class LumineVpnService : VpnService() {
                         else -> "IPv6 检测中"
                     }
                     val warpText = when (warp) {
-                        "on" -> "WARP 已连接"
-                        "starting" -> "WARP 连接中"
-                        "failed" -> "WARP 连接失败"
-                        else -> "WARP 未开启"
+                        "on" -> "已连接"
+                        "starting" -> "连接中"
+                        "failed" -> "连接失败"
+                        else -> "未开启"
                     }
                     val collapsed = "下行 $down，上行 $up"
                     val expanded = "下行 $down\n" +
@@ -745,6 +745,7 @@ class LumineVpnService : VpnService() {
                     expandedViews.setTextViewText(R.id.notif_udp, udp.toString())
                     expandedViews.setTextViewText(R.id.notif_ipv6, ipv6Text)
                     expandedViews.setTextViewText(R.id.notif_warp, warpText)
+                    runCatching {
                     if (Build.VERSION.SDK_INT >= 31) {
                         // RemoteViews day/night color resources resolve
                         // inverted under SystemUI inflation; set the
@@ -770,6 +771,7 @@ class LumineVpnService : VpnService() {
                             R.id.notif_ipv6_label, R.id.notif_ipv6,
                             R.id.notif_warp_label, R.id.notif_warp
                         ).forEach { expandedViews.setTextColor(it, textColor) }
+                    }
                     }
                     Triple(collapsed, expanded, collapsedViews to expandedViews)
                 }.getOrNull() ?: continue

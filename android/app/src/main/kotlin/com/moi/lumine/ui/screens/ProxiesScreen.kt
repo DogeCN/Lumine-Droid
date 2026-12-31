@@ -559,6 +559,7 @@ private suspend fun nat64ProbeLabel(prefix: String): String {
         var connectOK = 0
         var tlsOK = 0
         var best: Long? = null
+        var hsCause: String? = null
         var sawUnreachable = false
         for ((ip, port, sni) in targets) {
             val mapped = mapNat64ForTest(ip, prefix)
@@ -575,7 +576,7 @@ private suspend fun nat64ProbeLabel(prefix: String): String {
                 continue
             }
             connectOK++
-            val ok = runCatching {
+            val hsError = runCatching {
                 Socket().use { raw ->
                     raw.connect(InetSocketAddress(mapped, port), 3000)
                     val ssl = factory.createSocket(raw, mapped, port, true) as SSLSocket
@@ -587,7 +588,17 @@ private suspend fun nat64ProbeLabel(prefix: String): String {
                     ssl.close()
                 }
                 true
-            }.getOrDefault(false)
+            }.exceptionOrNull()
+            if (hsError != null && hsCause == null) {
+                val m = hsError.message.orEmpty().lowercase()
+                hsCause = when {
+                    "timed out" in m || "timeout" in m -> "超时"
+                    "reset" in m || "broken pipe" in m -> "重置"
+                    "certificate" in m || "pkix" in m -> "证书"
+                    else -> "其他"
+                }
+            }
+            val ok = hsError == null
             if (ok) {
                 tlsOK++
                 val ms = (System.nanoTime() - start) / 1_000_000
@@ -597,7 +608,7 @@ private suspend fun nat64ProbeLabel(prefix: String): String {
         }
         when {
             tlsOK >= 2 -> "${best}ms"
-            connectOK > 0 -> "握手失败"
+            connectOK > 0 -> "握手失败·${hsCause ?: "未知"}"
             sawUnreachable -> "无IPv6路由"
             else -> "连接失败"
         }

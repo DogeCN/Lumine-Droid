@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	lumine "github.com/lzpls/enimul/internal/core"
@@ -16,6 +17,7 @@ import (
 	"github.com/miekg/dns"
 	"github.com/xjasonlyu/tun2socks/v2/metadata"
 	"github.com/xjasonlyu/tun2socks/v2/proxy/proto"
+	"golang.org/x/sys/unix"
 )
 
 type LumineProxy struct{}
@@ -127,6 +129,20 @@ func (p *LumineProxy) DialContext(ctx context.Context, m *metadata.Metadata) (re
 		targetPort = int(m.DstPort)
 	}
 	dialer := &net.Dialer{Timeout: lumine.DefaultDialTimeout(plan.Policy)}
+	// NAT64 candidates dial through public translators whose
+	// effective MTU is smaller and PMTUD is filtered on the way:
+	// TCP connects but large TLS flights blackhole (observed on
+	// device: connect answered, handshake dies). Clamp MSS so
+	// flights stay under the translated path MTU.
+	nat64Dialer := &net.Dialer{
+		Timeout: lumine.DefaultDialTimeout(plan.Policy),
+		Control: func(network, address string, c syscall.RawConn) error {
+			_ = c.Control(func(fd uintptr) {
+				_ = unix.SetsockoptInt(int(fd), unix.IPPROTO_TCP, unix.TCP_MAXSEG, 1220)
+			})
+			return nil
+		},
+	}
 
 	// realHost is the underlying real IP behind a fake or
 	// NAT64-synthesized plan target.
@@ -198,7 +214,11 @@ func (p *LumineProxy) DialContext(ctx context.Context, m *metadata.Metadata) (re
 		}
 		var lastErr error
 		for i, cand := range targets {
-			c, err := dialer.DialContext(ctx, "tcp", cand)
+			d := dialer
+			if i < len(plan.NAT64Prefixes) {
+				d = nat64Dialer
+			}
+			c, err := d.DialContext(ctx, "tcp", cand)
 			if err == nil {
 				if i < len(plan.NAT64Prefixes) {
 					lumine.ReportNAT64DialResult(plan.NAT64Prefixes[i], true)
@@ -225,7 +245,7 @@ func (p *LumineProxy) DialContext(ctx context.Context, m *metadata.Metadata) (re
 		var lastErr error
 		for i, cand := range mapped {
 			addr := net.JoinHostPort(cand, fmt.Sprintf("%d", targetPort))
-			c, err := dialer.DialContext(ctx, "tcp", addr)
+			c, err := nat64Dialer.DialContext(ctx, "tcp", addr)
 			if err == nil {
 				lumine.ReportNAT64DialResult(prefixes[i], true)
 				return c, addr, nil

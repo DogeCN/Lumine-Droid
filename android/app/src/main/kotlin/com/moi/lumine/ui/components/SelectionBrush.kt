@@ -39,7 +39,7 @@ internal class BrushController<T>(
         pos.x >= r.left && pos.x < r.right && pos.y >= r.top && pos.y < r.bottom
     }
 
-    fun start(pos: Offset) {
+    fun start(pos: Offset): Int {
         val list = rects()
         val hit = list.firstOrNull { (_, r) ->
             pos.x >= r.left && pos.x < r.right && pos.y >= r.top && pos.y < r.bottom
@@ -48,7 +48,7 @@ internal class BrushController<T>(
         anchor = pos
         base = selected() ?: emptySet()
         value = hit.first !in base
-        paint(pos)
+        return paint(pos)
     }
 
     fun dragTo(pos: Offset) {
@@ -59,7 +59,7 @@ internal class BrushController<T>(
         anchored = false
     }
 
-    private fun paint(pos: Offset) {
+    private fun paint(pos: Offset): Int {
         // Inflate by a couple of px so the zero-area box at drag
         // start still covers the anchor item.
         val box = Rect(
@@ -73,6 +73,7 @@ internal class BrushController<T>(
             .map { it.first }
         val next = if (value) base + hit else base - hit.toSet()
         onChange(next.takeIf { it.isNotEmpty() })
+        return hit.size
     }
 }
 
@@ -90,7 +91,10 @@ internal class BrushController<T>(
  * brush mode and consumes the rest of the stroke.
  */
 @Composable
-internal fun Modifier.selectionBrush(controller: BrushController<*>): Modifier {
+internal fun Modifier.selectionBrush(
+    controller: BrushController<*>,
+    onDebug: ((String) -> Unit)? = null
+): Modifier {
     val currentController = rememberUpdatedState(controller)
     val haptic = LocalHapticFeedback.current
     return pointerInput(Unit) {
@@ -99,7 +103,10 @@ internal fun Modifier.selectionBrush(controller: BrushController<*>): Modifier {
                 val downEvent = awaitPointerEvent(PointerEventPass.Initial)
                 val down = downEvent.changes.firstOrNull() ?: continue
                 if (!down.pressed) continue
-                if (!currentController.value.covers(down.position)) continue
+                if (!currentController.value.covers(down.position)) {
+                    onDebug?.invoke("按下未命中卡片区域")
+                    continue
+                }
 
                 var last: PointerInputChange = down
                 var released = false
@@ -121,8 +128,12 @@ internal fun Modifier.selectionBrush(controller: BrushController<*>): Modifier {
                         }
                     }
                 }
-                if (released) continue
+                if (released) {
+                    onDebug?.invoke("未达长按时长即松开")
+                    continue
+                }
                 if (aborted) {
+                    onDebug?.invoke("长按中滑动放弃（当作滚动）")
                     // Drain until the pointer lifts so the aborted
                     // gesture (a scroll or a handle drag) cannot
                     // restart as a phantom fresh down.
@@ -137,7 +148,8 @@ internal fun Modifier.selectionBrush(controller: BrushController<*>): Modifier {
                 // Long-press reached: enter brush mode, claim the
                 // rest of the stroke.
                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                currentController.value.start(down.position)
+                val hitCount = currentController.value.start(down.position)
+                onDebug?.invoke("进入框选，命中 $hitCount 项")
                 last.consume()
                 while (true) {
                     val ev = awaitPointerEvent(PointerEventPass.Initial)
