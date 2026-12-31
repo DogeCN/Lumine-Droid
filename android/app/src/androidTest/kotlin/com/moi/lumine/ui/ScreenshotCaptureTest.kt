@@ -129,7 +129,6 @@ class ScreenshotCaptureTest {
                 result = "12 ms",
                 dragHandleModifier = Modifier,
                 onClick = {},
-                onDelete = {}
             )
         }
     }
@@ -143,7 +142,6 @@ class ScreenshotCaptureTest {
                 result = "连接失败：i/o timeout",
                 dragHandleModifier = Modifier,
                 onClick = {},
-                onDelete = {}
             )
         }
     }
@@ -157,7 +155,6 @@ class ScreenshotCaptureTest {
                 testing = false,
                 dragHandleModifier = Modifier,
                 onClick = {},
-                onDelete = {}
             )
         }
     }
@@ -220,7 +217,6 @@ class ScreenshotCaptureTest {
                 result = "12 ms",
                 dragHandleModifier = Modifier,
                 onClick = {},
-                onDelete = {}
             )
         }
     }
@@ -235,7 +231,6 @@ class ScreenshotCaptureTest {
                     result = null,
                     dragHandleModifier = Modifier,
                     onClick = {},
-                    onDelete = {}
                 )
             }
         }
