@@ -93,9 +93,8 @@
       "dns_mode": "prefer_ipv4"
     },
     "*.ai.dev;*.android.com;*.blogblog.com;*.blogger.com;*.blogspot.com;*.chrome.com;*.chromium.org;*.ggpht.com;*.gmail.com;*.golang.org;*.goo.gl;*.google;*.google.com;*.google.com.hk;*.google.dev;*.googleapis.com;*.googlesource.com;*.googleusercontent.com;*.gstatic.com;*.gvt1.com;*.translate.goog;*.withgoogle.com;*.youtu.be;*.youtube-nocookie.com;*.youtube.com;*.ytimg.com;ai.dev;android.com": {
-      "host": "8.137.102.117,47.102.115.14",
-      "http_status": 302,
-      "tls13_only": true
+      "mode": "warp",
+      "block_udp_443": false
     },
     "*.amazontrust.com;amazontrust.com;chomium.org;dl.google.com;o.pki.goog;ocsp-certum.com;ocsp.comodoca.com;ocsp.digicert.cn;ocsp.digicert.com;ocsp.sectigo.com;ocsps.ssl.com;safebrowsing.googleapis.com": {
       "host": "self",
@@ -147,8 +146,8 @@
       "mode": "tls-rf"
     },
     "*.clients6.google.com;clients6.google.com": {
-      "host": "47.102.115.14,8.137.102.117",
-      "mode": "tls-rf"
+      "mode": "warp",
+      "block_udp_443": false
     },
     "*.cms-assets.xboxservices.com;cms-assets.xboxservices.com": {
       "host": "150.171.110.131",
@@ -349,9 +348,8 @@
       "mode": "tls-rf"
     },
     "blogblog.com;blogger.com;blogspot.com;chrome.com;chromium.org;gmail.com;golang.org;goo.gl;google.com;google.com.hk;google.dev;googleapis.com;googlesource.com;googleusercontent.com;gstatic.com;gvt1.com;translate.goog;withgoogle.com;youtu.be;youtube-nocookie.com;youtube.com": {
-      "host": "8.137.102.117,47.102.115.14",
-      "http_status": 302,
-      "tls13_only": true
+      "mode": "warp",
+      "block_udp_443": false
     },
     "cn.nytimes.com;et.nytimes.com;purr.nytimes.com": {},
     "codeload.github.com": {

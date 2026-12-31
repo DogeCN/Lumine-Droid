@@ -64,26 +64,29 @@ func TestDefaultDNSUpstreamsAndMicroGDomainPolicy(t *testing.T) {
 
 	// Rules are the primary routing mechanism again (learning is
 	// only a fallback for unmatched traffic), so the full shipped
-	// rule table is back in the seed. The Google wildcard group pins
-	// traffic to the vetted relay host with TLS 1.3-only and an
-	// HTTP->HTTPS 302; the exact mtalk.google.com rule must win over
-	// that wildcard so FCM push (TCP 5228) is never pinned to the
-	// relay: it stays direct with DNS resolution.
+	// rule table is back in the seed. The Google family groups used
+	// to pin to a vetted relay host, but device logs show the relay
+	// transfers timing out mid-stream and QUIC to the relay IP
+	// blackholing (the global UDP/443 block drops the app's first
+	// flight), so they now ride the WARP exit like googlevideo
+	// (block_udp_443 off so QUIC passes through the tunnel). The
+	// exact mtalk.google.com rule must still win over the wildcard
+	// so FCM push (TCP 5228) stays direct with DNS resolution.
 	googlePolicy, ok := matcher.Find("www.google.com")
 	if !ok {
 		t.Fatal("www.google.com has no domain policy")
 	}
-	if googlePolicy.Host != "8.137.102.117,47.102.115.14" {
-		t.Errorf("www.google.com pinned host = %q, want the relay host", googlePolicy.Host)
+	if googlePolicy.Mode != ModeWarp {
+		t.Errorf("www.google.com mode = %q, want warp", googlePolicy.Mode)
 	}
-	if !googlePolicy.TLS13Only.IsTrue() {
-		t.Errorf("www.google.com tls13_only = %v, want true", googlePolicy.TLS13Only)
+	if googlePolicy.Host != "" && googlePolicy.Host != unsetString {
+		t.Errorf("www.google.com host = %q, want no relay pin", googlePolicy.Host)
 	}
-	if googlePolicy.HttpStatus != 302 {
-		t.Errorf("www.google.com http_status = %d, want 302", googlePolicy.HttpStatus)
+	if googlePolicy.BlockUDP443.IsTrue() {
+		t.Errorf("www.google.com block_udp_443 = %v, want false (QUIC via WARP)", googlePolicy.BlockUDP443)
 	}
-	if merged := mergePolicies(googlePolicy, &conf.DefaultPolicy); merged.Mode != ModeTLSRF {
-		t.Errorf("www.google.com mode = %q, want inherited tls-rf", merged.Mode)
+	if merged := mergePolicies(googlePolicy, &conf.DefaultPolicy); merged.Mode != ModeWarp {
+		t.Errorf("www.google.com merged mode = %q, want warp", merged.Mode)
 	}
 
 	mtalkPolicy, ok := matcher.Find("mtalk.google.com")

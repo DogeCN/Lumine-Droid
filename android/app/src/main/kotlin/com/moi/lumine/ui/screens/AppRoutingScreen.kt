@@ -62,6 +62,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -70,12 +71,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -253,38 +258,63 @@ fun AppRoutingScreen(navController: NavController, viewModel: ConfigViewModel) {
                 // capsule cycles the exit state.
                 val currentFiltered by rememberUpdatedState(filtered)
                 val gridState = rememberLazyGridState()
+                // Item bounds are tracked in window coordinates and
+                // re-based onto the brush container on every read.
+                // LazyGridItemInfo.offset is in content coordinates
+                // (it does not subtract the scroll position), so
+                // offset-derived rects drift by the scroll delta
+                // and the brush never hits once the grid scrolled.
+                val itemBounds = remember { mutableStateMapOf<String, Rect>() }
+                var containerOrigin by remember { mutableStateOf(Offset.Zero) }
                 val brush = remember {
                     BrushController<String>(
                         rects = {
                             gridState.layoutInfo.visibleItemsInfo.mapNotNull { info ->
-                                currentFiltered.getOrNull(info.index)?.let { app ->
-                                    app.packageName to Rect(
-                                        info.offset.x.toFloat(),
-                                        info.offset.y.toFloat(),
-                                        (info.offset.x + info.size.width).toFloat(),
-                                        (info.offset.y + info.size.height).toFloat()
-                                    )
-                                }
+                                val app = currentFiltered.getOrNull(info.index)
+                                    ?: return@mapNotNull null
+                                val bounds = itemBounds[app.packageName]
+                                    ?: return@mapNotNull null
+                                app.packageName to Rect(
+                                    bounds.left - containerOrigin.x,
+                                    bounds.top - containerOrigin.y,
+                                    bounds.right - containerOrigin.x,
+                                    bounds.bottom - containerOrigin.y
+                                )
                             }
                         },
                         selected = { selected },
                         onChange = { selected = it }
                     )
                 }
-                LazyVerticalGrid(
-                    columns = GridCells.Fixed(2),
-                    state = gridState,
+                Box(
                     modifier = Modifier
                         .weight(1f)
-                        .padding(top = 10.dp)
-                        .selectionBrush(brush),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    contentPadding = PaddingValues(bottom = 16.dp)
+                        .selectionBrush(brush)
+                        .onGloballyPositioned { containerOrigin = it.positionInWindow() }
                 ) {
-                    items(items = filtered, key = { it.packageName }) { app ->
-                        RoutingAppCard(
-                            app = app,
+                    LazyVerticalGrid(
+                        columns = GridCells.Fixed(2),
+                        state = gridState,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(top = 10.dp),
+                        userScrollEnabled = selected == null,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        contentPadding = PaddingValues(bottom = 16.dp)
+                    ) {
+                        items(items = filtered, key = { it.packageName }) { app ->
+                            RoutingAppCard(
+                                app = app,
+                                modifier = Modifier.onGloballyPositioned { coords ->
+                                    val o = coords.positionInWindow()
+                                    itemBounds[app.packageName] = Rect(
+                                        o.x,
+                                        o.y,
+                                        o.x + coords.size.width.toFloat(),
+                                        o.y + coords.size.height.toFloat()
+                                    )
+                                },
                             state = exitStateOf(app.packageName, routing),
                             selected = sel?.contains(app.packageName) == true,
                             onCycle = {
@@ -306,6 +336,7 @@ fun AppRoutingScreen(navController: NavController, viewModel: ConfigViewModel) {
                         )
                     }
                 }
+                }
             }
         }
     }
@@ -322,6 +353,7 @@ fun AppRoutingScreen(navController: NavController, viewModel: ConfigViewModel) {
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun RoutingAppCard(
+    modifier: Modifier = Modifier,
     app: RoutingAppInfo,
     state: AppExitState,
     selected: Boolean,
@@ -341,7 +373,7 @@ private fun RoutingAppCard(
     }
     val scheme = MaterialTheme.colorScheme
     Card(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .then(
                 if (selected) {
