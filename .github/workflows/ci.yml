@@ -82,9 +82,9 @@ jobs:
       - name: Probe Maven repository latency
         shell: bash
         run: |
-          bash scripts/probe-repos.sh
+          bash scripts/probe-repos.sh || true
           mkdir -p ~/.gradle/init.d
-          cp scripts/repo-order.init.gradle ~/.gradle/init.d/
+          cp scripts/repo-order.init.gradle ~/.gradle/init.d/ || true
 
       - name: Cache Gradle build-cache
         uses: actions/cache@v6
@@ -267,9 +267,9 @@ jobs:
       - name: Prepare repositories
         shell: bash
         run: |
-          bash scripts/probe-repos.sh
+          bash scripts/probe-repos.sh || true
           mkdir -p ~/.gradle/init.d
-          cp scripts/repo-order.init.gradle ~/.gradle/init.d/
+          cp scripts/repo-order.init.gradle ~/.gradle/init.d/ || true
       - name: Build x86_64 Go mobile library
         working-directory: enimul
         shell: bash
