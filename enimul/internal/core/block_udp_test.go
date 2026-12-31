@@ -18,3 +18,22 @@ func TestBlockUDP443GlobalSwitch(t *testing.T) {
 		t.Fatal("expected UDP/443 blocked when the global switch is on")
 	}
 }
+
+func TestPolicyBlockUDP443Effective(t *testing.T) {
+	cases := []struct {
+		name   string
+		policy Policy
+		global bool
+		want   bool
+	}{
+		{"unset follows global on", Policy{}, true, true},
+		{"unset follows global off", Policy{}, false, false},
+		{"explicit block wins over global off", Policy{BlockUDP443: BoolTrue}, false, true},
+		{"explicit allow wins over global on", Policy{BlockUDP443: BoolFalse}, true, false},
+	}
+	for _, tc := range cases {
+		if got := tc.policy.BlockUDP443Effective(tc.global); got != tc.want {
+			t.Errorf("%s: got %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}

@@ -303,6 +303,31 @@ fun RuleEditorScreen(navController: NavController, viewModel: ConfigViewModel, t
                             checked = policy.tls13Only == true,
                             onCheckedChange = { apply(policy.copy(tls13Only = it)) }
                         )
+                        SectionCaption("UDP 443")
+                        OptionChips(
+                            options = listOf(
+                                "follow" to "跟随默认",
+                                "block" to "封锁",
+                                "allow" to "放行"
+                            ),
+                            selected = when (policy.blockUdp443) {
+                                true -> "block"
+                                false -> "allow"
+                                else -> "follow"
+                            },
+                            onSelect = { id ->
+                                apply(
+                                    policy.copy(
+                                        blockUdp443 = when (id) {
+                                            "block" -> true
+                                            "allow" -> false
+                                            else -> null
+                                        }
+                                    )
+                                )
+                            },
+                            mono = false
+                        )
                         SectionCaption("嗅探覆盖")
                         OptionChips(
                             options = SNIFF_OPTIONS,

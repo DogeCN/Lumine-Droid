@@ -119,9 +119,15 @@ fun LearnMonitorScreen(navController: NavController) {
         ) {
             Spacer(modifier = Modifier.height(12.dp))
             Text(
-                text = "共 ${rows.size} 条 · 直连 ${counts[0]} · NAT64 ${counts[1]} · WARP ${counts[2]}",
+                text = "共 ${rows.size} 条学习条目  直连 ${counts[0]}  NAT64 ${counts[1]}  WARP ${counts[2]}",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Text(
+                text = "仅记录发生过失败并升级过的目标，直连成功不留条目",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 4.dp)
             )
             Spacer(modifier = Modifier.height(4.dp))
             if (sorted.isEmpty()) {
@@ -186,9 +192,15 @@ private fun LearnedRowCard(row: LearnedRow) {
             }
             Spacer(modifier = Modifier.height(6.dp))
             Text(
-                text = "失败连击 ${row.failStreak} · 成功连击 ${row.succStreak} · 使用 ${row.uses} 次",
+                text = "失败连击 ${row.failStreak}，成功连击 ${row.succStreak}",
                 style = MaterialTheme.typography.bodySmall,
                 color = scheme.onSurfaceVariant
+            )
+            Text(
+                text = "累计使用 ${row.uses} 次",
+                style = MaterialTheme.typography.bodySmall,
+                color = scheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 2.dp)
             )
             val extra = buildList {
                 if (row.modeShift) add("干扰模式切换中")
@@ -199,7 +211,7 @@ private fun LearnedRowCard(row: LearnedRow) {
             }
             if (extra.isNotEmpty()) {
                 Text(
-                    text = extra.joinToString(" · "),
+                    text = extra.joinToString("\n"),
                     style = MaterialTheme.typography.bodySmall,
                     color = scheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 2.dp)

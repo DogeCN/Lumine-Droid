@@ -1,11 +1,16 @@
 package com.moi.lumine.ui.screens
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
 import android.graphics.drawable.BitmapDrawable
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -15,11 +20,16 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
@@ -27,6 +37,9 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.ArrowForward
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Sync
@@ -37,6 +50,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -67,6 +81,8 @@ import androidx.compose.ui.unit.dp
 import androidx.core.graphics.drawable.toBitmap
 import androidx.navigation.NavController
 import com.moi.lumine.ui.ConfigViewModel
+import com.moi.lumine.ui.components.BrushController
+import com.moi.lumine.ui.components.selectionBrush
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -117,7 +133,7 @@ fun AppRoutingScreen(navController: NavController, viewModel: ConfigViewModel) {
     LaunchedEffect(config.appRouting) { routing = config.appRouting }
     var query by remember { mutableStateOf("") }
     var selected by remember { mutableStateOf<Set<String>?>(null) }
-    val listState = rememberLazyListState()
+    var detailApp by remember { mutableStateOf<RoutingAppInfo?>(null) }
 
     var appList by remember { mutableStateOf<List<RoutingAppInfo>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
@@ -159,7 +175,7 @@ fun AppRoutingScreen(navController: NavController, viewModel: ConfigViewModel) {
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("分应用路由") },
+                title = { Text(if (selected != null) "已选 ${selected?.size ?: 0} 项" else "分应用路由") },
                 navigationIcon = {
                     if (selected != null) {
                         IconButton(onClick = { selected = null }) {
@@ -230,60 +246,37 @@ fun AppRoutingScreen(navController: NavController, viewModel: ConfigViewModel) {
                     CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
                 }
             } else {
-                // Drag-to-paint batch selection (Gmail-style): while
-                // multi-select is active, dragging across rows adds
-                // every row it passes to the selection. Observed in
-                // the Initial pass so painting claims the gesture
-                // before row clicks and list scrolling react; a
-                // plain tap still toggles through the row click.
+                // Two-column grid. Long-press-and-drag brushes a
+                // batch selection (see Modifier.selectionBrush);
+                // tapping a card opens the app detail dialog, the
+                // capsule cycles the exit state.
                 val currentFiltered by rememberUpdatedState(filtered)
-                val currentSelected by rememberUpdatedState(selected)
-                val dragSelectModifier = Modifier.pointerInput(selected != null) {
-                    if (selected == null) return@pointerInput
-                    awaitPointerEventScope {
-                        while (true) {
-                            val downEvent = awaitPointerEvent(PointerEventPass.Initial)
-                            val down = downEvent.changes.firstOrNull() ?: continue
-                            if (!down.pressed) continue
-                            var painting = false
-                            var finished = false
-                            while (!finished) {
-                                val ev = awaitPointerEvent(PointerEventPass.Initial)
-                                val ch = ev.changes.firstOrNull() ?: break
-                                if (ch.changedToUp()) {
-                                    finished = true
-                                    break
-                                }
-                                if (!painting &&
-                                    (ch.position - down.position).getDistance() > viewConfiguration.touchSlop
-                                ) {
-                                    painting = true
-                                }
-                                if (painting) {
-                                    ch.consume()
-                                    val y = ch.position.y.toInt()
-                                    val info = listState.layoutInfo.visibleItemsInfo
-                                        .firstOrNull { y >= it.offset && y < it.offset + it.size }
-                                    val pkg = info?.let {
-                                        currentFiltered.getOrNull(it.index)?.packageName
-                                    }
-                                    val selNow = currentSelected
-                                    if (pkg != null && selNow != null && pkg !in selNow) {
-                                        selected = selNow + pkg
-                                    }
-                                }
-                            }
-                        }
-                    }
+                val brush = remember {
+                    BrushController<String>(
+                        ids = { currentFiltered.map { it.packageName } },
+                        selected = { selected },
+                        onChange = { selected = it }
+                    )
                 }
-                LazyColumn(
-                    state = listState,
-                    modifier = Modifier.weight(1f).then(dragSelectModifier).padding(top = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                val gridState = rememberLazyGridState()
+                fun gridIndexAt(posX: Float, posY: Float): Int? =
+                    gridState.layoutInfo.visibleItemsInfo.firstOrNull { info ->
+                        posX >= info.offset.x && posX < info.offset.x + info.size.width &&
+                            posY >= info.offset.y && posY < info.offset.y + info.size.height
+                    }?.index
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(2),
+                    state = gridState,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(top = 10.dp)
+                        .selectionBrush(brush) { x, y -> gridIndexAt(x, y) },
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalItemSpacing = 8.dp,
                     contentPadding = PaddingValues(bottom = 16.dp)
                 ) {
                     items(items = filtered, key = { it.packageName }) { app ->
-                        RoutingAppRow(
+                        RoutingAppCard(
                             app = app,
                             state = exitStateOf(app.packageName, routing),
                             selected = sel?.contains(app.packageName) == true,
@@ -299,24 +292,31 @@ fun AppRoutingScreen(navController: NavController, viewModel: ConfigViewModel) {
                                     val next = if (app.packageName in cur) cur - app.packageName else cur + app.packageName
                                     selected = next.takeIf { it.isNotEmpty() }
                                 } else {
-                                    setExitStates(
-                                        listOf(app.packageName),
-                                        nextState(exitStateOf(app.packageName, routing))
-                                    )
+                                    detailApp = app
                                 }
                             },
                             onLongClick = { selected = setOf(app.packageName) }
                         )
                     }
                 }
+                    }
+                }
             }
         }
+    }
+
+    detailApp?.let { app ->
+        AppDetailDialog(
+            app = app,
+            state = exitStateOf(app.packageName, routing),
+            onDismiss = { detailApp = null }
+        )
     }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun RoutingAppRow(
+private fun RoutingAppCard(
     app: RoutingAppInfo,
     state: AppExitState,
     selected: Boolean,
@@ -340,7 +340,7 @@ private fun RoutingAppRow(
             .fillMaxWidth()
             .then(
                 if (selected) {
-                    Modifier.border(2.dp, scheme.primary, MaterialTheme.shapes.extraLarge)
+                    Modifier.border(1.5.dp, scheme.primary, MaterialTheme.shapes.extraLarge)
                 } else {
                     Modifier
                 }
@@ -349,16 +349,15 @@ private fun RoutingAppRow(
             .combinedClickable(onClick = onClick, onLongClick = onLongClick),
         shape = MaterialTheme.shapes.extraLarge,
         colors = CardDefaults.cardColors(
-            containerColor = if (selected) scheme.primaryContainer else scheme.surfaceContainerLow
+            containerColor = scheme.surfaceContainer
         ),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically
+        Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp)
         ) {
             Box(
-                modifier = Modifier.size(36.dp),
+                modifier = Modifier.size(40.dp),
                 contentAlignment = Alignment.Center
             ) {
                 val icon = iconState.value
@@ -366,39 +365,37 @@ private fun RoutingAppRow(
                     Image(
                         bitmap = icon,
                         contentDescription = null,
-                        modifier = Modifier.size(32.dp)
+                        modifier = Modifier.size(36.dp)
                     )
                 } else {
                     Surface(
-                        modifier = Modifier.size(32.dp),
+                        modifier = Modifier.size(36.dp),
                         shape = MaterialTheme.shapes.small,
                         color = scheme.surfaceContainerHigh
                     ) {}
                 }
             }
-            Spacer(modifier = Modifier.width(12.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = app.label,
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = scheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = app.packageName,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = scheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = app.label,
+                style = MaterialTheme.typography.bodyLarge,
+                color = scheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = app.packageName,
+                style = MaterialTheme.typography.bodySmall,
+                color = scheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(modifier = Modifier.height(10.dp))
             ExitCapsule(state = state, onClick = onCycle)
         }
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ExitCapsule(state: AppExitState, onClick: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
@@ -408,21 +405,161 @@ private fun ExitCapsule(state: AppExitState, onClick: () -> Unit) {
         AppExitState.WARP -> Triple("WARP", scheme.tertiaryContainer, scheme.onTertiaryContainer)
         AppExitState.FOLLOW -> Triple("默认", scheme.surfaceContainerHigh, scheme.onSurfaceVariant)
     }
+    // Surface's own onClick clips the ripple to the capsule shape
+    // exactly (a manual clip+clickable chain left the ripple a
+    // ring smaller than the capsule body).
     Surface(
+        onClick = onClick,
         shape = MaterialTheme.shapes.extraLarge,
-        color = container,
-        modifier = Modifier.padding(start = 8.dp)
+        color = container
     ) {
         Text(
             text = label,
             style = MaterialTheme.typography.labelLarge,
             color = content,
-            modifier = Modifier
-                .minimumInteractiveComponentSize()
-                .clip(MaterialTheme.shapes.extraLarge)
-                .combinedClickable(onClick = onClick)
-                .padding(horizontal = 16.dp, vertical = 8.dp)
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
         )
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun AppDetailDialog(
+    app: RoutingAppInfo,
+    state: AppExitState,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val pm = context.packageManager
+    val scheme = MaterialTheme.colorScheme
+    val iconState = produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, app.packageName) {
+        value = withContext(Dispatchers.IO) {
+            runCatching {
+                val drawable = pm.getApplicationIcon(app.packageName)
+                if (drawable is BitmapDrawable) drawable.bitmap.asImageBitmap() else drawable.toBitmap().asImageBitmap()
+            }.getOrNull()
+        }
+    }
+    val versionName = remember(app.packageName) {
+        runCatching { pm.getPackageInfo(app.packageName, 0).versionName }.getOrNull()
+    }
+    val stateLabel = when (state) {
+        AppExitState.DIRECT -> "直连"
+        AppExitState.NAT64 -> "NAT64 出口"
+        AppExitState.WARP -> "WARP 出口"
+        AppExitState.FOLLOW -> "跟随默认"
+    }
+    fun toast(msg: String) {
+        android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                val icon = iconState.value
+                if (icon != null) {
+                    Image(
+                        bitmap = icon,
+                        contentDescription = null,
+                        modifier = Modifier.size(40.dp)
+                    )
+                } else {
+                    Surface(
+                        modifier = Modifier.size(40.dp),
+                        shape = MaterialTheme.shapes.small,
+                        color = scheme.surfaceContainerHigh
+                    ) {}
+                }
+                Spacer(modifier = Modifier.width(12.dp))
+                Column {
+                    Text(
+                        text = app.label,
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = app.packageName,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                        color = scheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        },
+        text = {
+            Column {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        "当前出口",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = scheme.onSurfaceVariant
+                    )
+                    Text(stateLabel, style = MaterialTheme.typography.bodyMedium)
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        "版本",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = scheme.onSurfaceVariant
+                    )
+                    Text(versionName ?: "—", style = MaterialTheme.typography.bodyMedium)
+                }
+                HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+                DetailActionRow(Icons.Default.OpenInNew, "打开应用") {
+                    val intent = pm.getLaunchIntentForPackage(app.packageName)
+                    if (intent != null) {
+                        runCatching { context.startActivity(intent) }
+                            .onFailure { toast("打开失败") }
+                    } else {
+                        toast("无法打开该应用")
+                    }
+                }
+                DetailActionRow(Icons.Default.Info, "应用信息") {
+                    val intent = Intent(
+                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.parse("package:" + app.packageName)
+                    )
+                    runCatching { context.startActivity(intent) }
+                }
+                DetailActionRow(Icons.Default.ContentCopy, "复制包名") {
+                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                    cm?.setPrimaryClip(ClipData.newPlainText("package", app.packageName))
+                    toast("已复制包名")
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("关闭") }
+        }
+    )
+}
+
+@Composable
+private fun DetailActionRow(icon: ImageVector, label: String, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(MaterialTheme.shapes.medium)
+            .clickable { onClick() }
+            .padding(horizontal = 4.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            icon,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(20.dp)
+        )
+        Spacer(modifier = Modifier.width(12.dp))
+        Text(label, style = MaterialTheme.typography.bodyLarge)
+    }
+}

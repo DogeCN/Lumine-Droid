@@ -1,11 +1,14 @@
 package com.moi.lumine.ui.screens
 
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.border
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerDefaults
 import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.combinedClickable
@@ -20,6 +23,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
+import androidx.compose.foundation.lazy.staggeredgrid.rememberLazyStaggeredGridState
 import androidx.compose.foundation.lazy.staggeredgrid.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -54,6 +58,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberUpdatedState
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.input.pointer.pointerInput
@@ -67,6 +72,7 @@ import androidx.navigation.NavController
 import com.moi.lumine.ui.ConfigViewModel
 import com.moi.lumine.ui.Screen
 import com.moi.lumine.ui.components.BrushController
+import com.moi.lumine.ui.components.selectionBrush
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
@@ -164,7 +170,15 @@ fun RuleListScreen(navController: NavController, viewModel: ConfigViewModel) {
                 state = pagerState,
                 modifier = Modifier.weight(1f),
                 beyondViewportPageCount = 1,
-                userScrollEnabled = selected == null
+                userScrollEnabled = selected == null,
+                flingBehavior = PagerDefaults.flingBehavior(
+                    state = pagerState,
+                    snapPositionalThreshold = 0.35f,
+                    snapAnimationSpec = spring(
+                        dampingRatio = 0.85f,
+                        stiffness = Spring.StiffnessMedium
+                    )
+                )
             ) { page ->
                 if (page == 0) {
                     RulePage(
@@ -247,7 +261,9 @@ private fun CreateRuleDialog(
                 modifier = Modifier.fillMaxWidth(),
                 label = { Text(if (type == "domain") "域名匹配" else "IP/CIDR") },
                 placeholder = { Text(if (type == "domain") "例如 *.bing.com" else "例如 1.2.3.0/24") },
-                singleLine = true
+                singleLine = false,
+                minLines = 3,
+                maxLines = 6
             )
         },
         confirmButton = {
@@ -377,36 +393,30 @@ private fun RulePage(
         return
     }
 
-    // Item rects (x, y, w, h) in grid coordinates, for brush hit-testing.
-    val itemRects = remember { mutableStateMapOf<String, FloatArray>() }
-    val brush = BrushController<String>(
-        ids = { rules.map { "$tab:$it" } },
-        selected = { selected },
-        onChange = onSelectedChange
-    )
-
-    fun indexAt(posX: Float, posY: Float): Int? {
-        val hit = itemRects.entries.firstOrNull { (_, r) ->
-            posX >= r[0] - 4f && posX < r[0] + r[2] + 4f &&
-                posY >= r[1] - 4f && posY < r[1] + r[3] + 4f
-        }?.key ?: return null
-        val idx = rules.indexOf(hit.removePrefix("$tab:"))
-        return idx.takeIf { it >= 0 }
+    val currentRules by rememberUpdatedState(rules)
+    val currentSelected by rememberUpdatedState(selected)
+    val currentOnSelectedChange by rememberUpdatedState(onSelectedChange)
+    val brush = remember {
+        BrushController<String>(
+            ids = { currentRules.map { "$tab:$it" } },
+            selected = { currentSelected },
+            onChange = { currentOnSelectedChange(it) }
+        )
     }
+    val gridState = rememberLazyStaggeredGridState()
+
+    fun indexAt(posX: Float, posY: Float): Int? =
+        gridState.layoutInfo.visibleItemsInfo.firstOrNull { info ->
+            posX >= info.offset.x - 4 && posX < info.offset.x + info.size.width + 4 &&
+                posY >= info.offset.y - 4 && posY < info.offset.y + info.size.height + 4
+        }?.index
 
     LazyVerticalStaggeredGrid(
+        state = gridState,
         columns = StaggeredGridCells.Fixed(2),
         modifier = Modifier
             .fillMaxSize()
-            .pointerInput(rules, tab) {
-                detectDragGesturesAfterLongPress(
-                    onDragStart = { off -> indexAt(off.x, off.y)?.let { brush.start(it) } },
-                    onDrag = { change, _ ->
-                        change.consume()
-                        indexAt(change.position.x, change.position.y)?.let { brush.dragTo(it) }
-                    }
-                )
-            },
+            .selectionBrush(brush) { x, y -> indexAt(x, y) },
         userScrollEnabled = selected == null,
         contentPadding = PaddingValues(16.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -427,14 +437,7 @@ private fun RulePage(
                         onOpenRule(key)
                     }
                 },
-                onLongClick = { onSelectedChange(setOf(composite)) },
-                modifier = Modifier.onGloballyPositioned { coord ->
-                    val pos = coord.positionInParent()
-                    itemRects[composite] = floatArrayOf(
-                        pos.x, pos.y,
-                        coord.size.width.toFloat(), coord.size.height.toFloat()
-                    )
-                }
+                onLongClick = { onSelectedChange(setOf(composite)) }
             )
         }
     }

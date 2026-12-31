@@ -40,6 +40,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Assignment
 import androidx.compose.material.icons.filled.Dns
+import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.CheckCircle
@@ -70,6 +71,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.draw.drawWithContent
@@ -112,6 +114,19 @@ fun HomeScreen(
                 val msg = viewModel.importConfigUri(uri) ?: "配置导入成功"
                 Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
             }
+        }
+    }
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { }
+    fun requestNotificationPermissionIfNeeded() {
+        if (android.os.Build.VERSION.SDK_INT >= 33 &&
+            androidx.core.content.ContextCompat.checkSelfPermission(
+                context,
+                android.Manifest.permission.POST_NOTIFICATIONS
+            ) != android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
+            notificationPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
         }
     }
     var pendingExportUri by remember { mutableStateOf<android.net.Uri?>(null) }
@@ -171,7 +186,7 @@ fun HomeScreen(
                         }
                     }
                 }) {
-                    Icon(Icons.Default.Share, contentDescription = "保存配置到文件")
+                    Icon(Icons.Default.Save, contentDescription = "保存配置到文件")
                 }
             }
         }
@@ -182,6 +197,7 @@ fun HomeScreen(
                 statusMessage = vpnStatus.message,
                 isBusy = vpnStatus.phase == "authorizing" || vpnStatus.phase == "starting" || vpnStatus.phase == "stopping"
             ) {
+                if (!isConnected) requestNotificationPermissionIfNeeded()
                 onToggle()
             }
         }
@@ -193,19 +209,19 @@ fun HomeScreen(
         item {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    MenuCard(Icons.Default.Language, "NAT64 设置", Modifier.weight(1f)) {
-                        navController.navigate(Screen.Nat64.route)
-                    }
                     MenuCard(Icons.Default.Tune, "分流规则", Modifier.weight(1f)) {
                         navController.navigate(Screen.Rules.route)
                     }
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     MenuCard(Icons.Default.PhoneAndroid, "分应用路由", Modifier.weight(1f)) {
                         navController.navigate(Screen.AppRouting.route)
                     }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     MenuCard(Icons.Default.Dns, "DNS 设置", Modifier.weight(1f)) {
                         navController.navigate(Screen.Dns.route)
+                    }
+                    MenuCard(Icons.Default.Language, "NAT64 设置", Modifier.weight(1f)) {
+                        navController.navigate(Screen.Nat64.route)
                     }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -447,6 +463,7 @@ fun StatusCard(isConnected: Boolean, statusMessage: String, isBusy: Boolean, onC
     Card(
         modifier = Modifier
             .fillMaxWidth()
+            .clip(MaterialTheme.shapes.extraLarge)
             .clickable(onClick = onClick)
             .drawWithContent {
                 drawContent()
@@ -545,7 +562,7 @@ private fun MenuCard(
     onClick: () -> Unit
 ) {
     Card(
-        modifier = modifier.clickable { onClick() },
+        modifier = modifier.clip(MaterialTheme.shapes.extraLarge).clickable { onClick() },
         shape = MaterialTheme.shapes.extraLarge,
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surfaceContainerLow,

@@ -53,64 +53,6 @@ class ConfigRepository(private val context: Context) {
         full network-layer rule table (host pins, desync modes and
         their parameters) is restored in the seed, and runtime
         learning is only a fallback for unmatched traffic. */
-    private fun migrateIfNeeded(name: String, parsed: LumineConfig): LumineConfig {
-        var result = parsed
-        if (!prefs.getBoolean(KEY_NAT64_RESTORE, false)) {
-            result = restoreAppLayerNat64(result)
-            prefs.edit().putBoolean(KEY_NAT64_RESTORE, true).apply()
-        }
-        if (!prefs.getBoolean(KEY_STALE_PIN_DROP, false)) {
-            result = dropStaleSeedPins(result)
-            prefs.edit().putBoolean(KEY_STALE_PIN_DROP, true).apply()
-        }
-        if (result != parsed) saveConfigLocked(name, result)
-        return result
-    }
-
-    /** App-layer refusal marks: targets that reject mainland IPs over
-        HTTP (AI services, Meta, Microsoft login, Pixiv) — the TCP connection
-        succeeds and the refusal is an HTTP 403, so L4 learning can
-        never observe it. These nat64 marks are shipped policy; this
-        one-time top-up restores them for installs whose first rebuild
-        dropped the mark (direct-branch precedence) or started from
-        the emptied seed. User-disabled groups are left alone. */
-    private fun restoreAppLayerNat64(config: LumineConfig): LumineConfig {
-        var domains = config.domainPolicies
-        for ((key, mark) in NAT64_REFUSAL_GROUPS) {
-            if (domains[key]?.enabled == false ||
-                config.disabledRules?.containsKey(key) == true
-            ) continue
-            val cur = domains[key]
-            domains = when {
-                cur == null -> domains + (key to mark)
-                cur.nat64 == true -> domains
-                else -> domains + (key to cur.copy(nat64 = true))
-            }
-        }
-        return if (domains == config.domainPolicies) config
-            else config.copy(domainPolicies = domains)
-    }
-
-    /** One-time cleanup of stale seed pins (see STALE_PIN_HOSTS):
-        groups pinned to dead origin IPs are dropped; Pixiv coverage
-        is kept via the NAT64-marked group (restore top-up or seed
-        key, whichever is present). */
-    private fun dropStaleSeedPins(config: LumineConfig): LumineConfig {
-        fun stalePinned(host: String?): Boolean =
-            host?.split(',')?.any { it.trim().trimStart('^') in STALE_PIN_HOSTS } == true
-
-        var domains = config.domainPolicies
-        val before = domains
-        domains = domains.filterValues { !stalePinned(it.host) }
-        if (domains != before &&
-            PIXIV_SEED_KEY !in domains && PIXIV_RESTORE_KEY !in domains
-        ) {
-            domains = domains + (PIXIV_SEED_KEY to Policy(nat64 = true))
-        }
-        return if (domains == config.domainPolicies) config
-            else config.copy(domainPolicies = domains)
-    }
-
     /** Fold the legacy per-package lists into the unified app_routing
         dict (warp wins over direct, mirroring the UI tri-state;
         manual entries survive at default routing) and clear the
@@ -252,7 +194,7 @@ class ConfigRepository(private val context: Context) {
                     } else {
                         LumineConfig()
                     }
-                    val config = migrateIfNeeded("config", seeded)
+                    val config = seeded
                     saveConfigLocked("config", config)
                     return normalizeLegacy(config).also { liveConfigCache = it; liveConfigName = name }
                 }
@@ -260,8 +202,7 @@ class ConfigRepository(private val context: Context) {
             }
             val raw = AtomicFile(file).openRead().bufferedReader().use { it.readText() }
             val parsed = adapter.fromJson(raw) ?: return null
-            val migrated = migrateIfNeeded(name, parsed)
-            return normalizeLegacy(migrated).also { liveConfigCache = it; liveConfigName = name }
+            return normalizeLegacy(parsed).also { liveConfigCache = it; liveConfigName = name }
         } catch (e: Exception) {
             e.printStackTrace()
             return null
@@ -528,36 +469,6 @@ class ConfigRepository(private val context: Context) {
         private const val KEY_LAST_RUNNING_CONFIG = "last_running_config_name"
         private const val KEY_CRASH_COUNTER = "crash_restart_counter"
         private const val KEY_CRASH_WINDOW_START = "crash_restart_window_start"
-        private const val KEY_NAT64_RESTORE = "nat64_refusal_restore_v1"
-        private const val KEY_STALE_PIN_DROP = "stale_seed_pin_drop_v1"
-
-        // Pixiv's origin moved behind Cloudflare; the seed's pinned
-        // 210.140.139.x hosts no longer answer, stranding installs
-        // that carry them. The seed now marks Pixiv NAT64 without a
-        // pin (real DNS). The pornhub pin is likewise dead. Match by
-        // exact stale host so user-customized groups survive.
-        private val STALE_PIN_HOSTS = setOf(
-            "210.140.139.183", "210.140.139.152",
-            "210.140.139.135", "210.140.139.185",
-            "66.254.114.41"
-        )
-        private const val PIXIV_SEED_KEY =
-            "*.pixiv.net;pixiv.net;*.pximg.net;pximg.net;a.pixiv.org;d.pixiv.org"
-        private const val PIXIV_RESTORE_KEY = "*.pixiv.net;pixiv.net;*.pximg.net;pximg.net"
-
-        // Groups carrying the app-layer refusal nat64 mark in the seed
-        // config (see restoreAppLayerNat64). Keys must match the seed
-        // grouping verbatim.
-        private val NAT64_REFUSAL_GROUPS = listOf(
-            "*.admin.microsoft.com;*.bingapis.com;*.login.live.com;*.login.microsoftonline.com;*.m365.cloud.microsoft;*.strate.office.com;admin.microsoft.com;bingapis.com;login.live.com;login.microsoftonline.com;m365.cloud.microsoft;strate.office.com" to
-                Policy(mode = "direct", nat64 = true),
-            "*.arena.ai;*.character.ai;*.chatgpt.com;*.claude.ai;*.grok.com;*.openai.com;*.poe.com;*.x.ai;arena.ai;character.ai;chatgpt.com;claude.ai;grok.com;openai.com;poe.com;x.ai" to
-                Policy(nat64 = true),
-            "*.facebook.com;*.facebook.net;*.fb.com;*.fbcdn.net;*.fbsbx.com;*.meta.ai;*.meta.com;facebook.com;facebook.net;fb.com;fbcdn.net;fbsbx.com;meta.ai;meta.com" to
-                Policy(nat64 = true),
-            "*.pixiv.net;pixiv.net;*.pximg.net;pximg.net" to
-                Policy(nat64 = true)
-        )
         private const val CRASH_WINDOW_MS = 60_000L
     }
 }

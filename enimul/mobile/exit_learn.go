@@ -56,6 +56,10 @@ type learnEntry struct {
 	ModeFail   int       `json:"mode_fail"`
 	ModeWins   int       `json:"mode_wins"`
 	Uses       int       `json:"uses"`
+	// ProbeUses counts flows since the last probe/refresh; Uses is
+	// cumulative for display. Kept separate so the monitor counter
+	// never visibly resets.
+	ProbeUses int `json:"probe_uses,omitempty"`
 	Seq        int64     `json:"seq"`
 	UpdatedAt  int64     `json:"updated_at"` // unix seconds (legacy backstop)
 	// LastStrongAt gates recordStrongFail: parallel flows to the
@@ -178,11 +182,12 @@ func learnTouch(domainKey, ipKey string) (exitLevel, bool) {
 			continue
 		}
 		e.Uses++
+		e.ProbeUses++
 		if e.Level > best {
 			best = e.Level
-			probeDue = e.Uses >= learnProbeAge
+			probeDue = e.ProbeUses >= learnProbeAge
 			if probeDue {
-				e.Uses = 0
+				e.ProbeUses = 0
 			}
 		}
 		learnState.entries[key] = e
@@ -277,7 +282,7 @@ func recordStrongFail(domainKey, ipKey string) {
 		}
 		e.FailStreak = 0
 		e.SuccStreak = 0
-		e.Uses = 0
+		e.ProbeUses = 0
 		learnState.entries[key] = e
 		mainLogger.Info("Learned egress level ", int(e.Level), " for ", key)
 	}
@@ -302,7 +307,7 @@ func recordWeakFail(domainKey string) {
 		}
 		e.FailStreak = 0
 		e.SuccStreak = 0
-		e.Uses = 0
+		e.ProbeUses = 0
 		mainLogger.Info("Learned egress level ", int(e.Level), " for ", domainKey, " (repeated resets)")
 	}
 	learnState.entries[domainKey] = e
@@ -326,18 +331,18 @@ func recordWin(domainKey, ipKey string, used exitLevel) {
 		case used < e.Level:
 			e.Level = used
 			e.SuccStreak = 1
-			e.Uses = 0
+			e.ProbeUses = 0
 		case used == e.Level:
 			e.SuccStreak++
 			if e.SuccStreak >= 3 && e.Level > levelDirect {
 				e.Level--
 				e.SuccStreak = 0
-				e.Uses = 0
+				e.ProbeUses = 0
 			}
 		default: // used > e.Level: succeeded above the remembered level
 			e.Level = used
 			e.SuccStreak = 1
-			e.Uses = 0
+			e.ProbeUses = 0
 		}
 		e.Seq = learnState.seq
 		e.UpdatedAt = time.Now().Unix()

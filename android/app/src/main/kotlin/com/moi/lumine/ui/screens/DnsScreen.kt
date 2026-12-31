@@ -65,6 +65,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.pointer.pointerInput
 import com.moi.lumine.ui.components.BrushController
+import com.moi.lumine.ui.components.selectionBrush
 import sh.calvin.reorderable.rememberReorderableLazyListState
 import sh.calvin.reorderable.ReorderableItem
 import mobile.Mobile
@@ -233,11 +234,13 @@ fun DnsScreen(navController: NavController, viewModel: ConfigViewModel) {
                     val next = if (id in sel) sel - id else sel + id
                     selectedIds = next.takeIf { it.isNotEmpty() }
                 }
-                val brush = BrushController(
-                    ids = { entries.map { it.id } },
-                    selected = { selectedIds },
-                    onChange = { selectedIds = it }
-                )
+                val brush = remember {
+                    BrushController(
+                        ids = { entries.map { it.id } },
+                        selected = { selectedIds },
+                        onChange = { selectedIds = it }
+                    )
+                }
                 fun indexAt(posY: Float): Int? =
                     lazyListState.layoutInfo.visibleItemsInfo.firstOrNull {
                         posY >= it.offset && posY < it.offset + it.size
@@ -247,15 +250,7 @@ fun DnsScreen(navController: NavController, viewModel: ConfigViewModel) {
                     modifier = Modifier
                         .weight(1f)
                         .padding(top = 12.dp)
-                        .pointerInput(lazyListState) {
-                            detectDragGesturesAfterLongPress(
-                                onDragStart = { off -> indexAt(off.y)?.let { brush.start(it) } },
-                                onDrag = { change, _ ->
-                                    change.consume()
-                                    indexAt(change.position.y)?.let { brush.dragTo(it) }
-                                }
-                            )
-                        },
+                        .selectionBrush(brush) { _, y -> indexAt(y) },
                     contentPadding = PaddingValues(bottom = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {

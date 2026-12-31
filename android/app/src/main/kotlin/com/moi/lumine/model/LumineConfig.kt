@@ -184,6 +184,8 @@ data class Policy(
     @Json(name = "port") val port: Int? = null,
     /** true = ride the global NAT64 node pool, false = never NAT64, null = follow default_policy. */
     @Json(name = "nat64") val nat64: Boolean? = null,
+    /** Per-rule UDP/443 override: true = block (drop), false = allow relay, null = follow the global switch. */
+    @Json(name = "block_udp_443") val blockUdp443: Boolean? = null,
     /** The rule's own on/off state: false keeps the rule in the maps
         for editing but out of the engine's matchers. null/true = on. */
     @Json(name = "enabled") val enabled: Boolean? = null

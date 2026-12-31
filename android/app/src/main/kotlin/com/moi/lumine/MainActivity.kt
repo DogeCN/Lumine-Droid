@@ -215,34 +215,28 @@ fun MainContainer(requestVpnPermission: Boolean = false) {
             startDestination = Screen.Home.route,
             modifier = Modifier.padding(innerPadding),
             enterTransition = {
-                slideInHorizontally(tween(400)) { it } +
-                    fadeIn(tween(300)) +
-                    scaleIn(tween(400), initialScale = 0.9f)
+                fadeIn(tween(300)) +
+                    scaleIn(tween(400), initialScale = 0.88f)
             },
             exitTransition = {
-                slideOutHorizontally(tween(400)) { -it / 3 } +
-                    fadeOut(tween(300)) +
-                    scaleOut(tween(400), targetScale = 0.9f)
+                fadeOut(tween(300)) +
+                    scaleOut(tween(400), targetScale = 0.88f)
             },
             popEnterTransition = {
-                slideInHorizontally(tween(400)) { -it / 3 } +
-                    fadeIn(tween(300)) +
-                    scaleIn(tween(400), initialScale = 0.9f)
+                fadeIn(tween(300)) +
+                    scaleIn(tween(400), initialScale = 0.88f)
             },
             popExitTransition = {
-                slideOutHorizontally(tween(400)) { it } +
-                    fadeOut(tween(300)) +
-                    scaleOut(tween(400), targetScale = 0.9f)
+                fadeOut(tween(300)) +
+                    scaleOut(tween(400), targetScale = 0.88f)
             },
             predictivePopEnterTransition = {
-                slideInHorizontally(tween(400)) { -it / 3 } +
-                    fadeIn(tween(300)) +
-                    scaleIn(tween(400), initialScale = 0.9f)
+                fadeIn(tween(300)) +
+                    scaleIn(tween(400), initialScale = 0.88f)
             },
             predictivePopExitTransition = {
-                slideOutHorizontally(tween(400)) { it } +
-                    fadeOut(tween(300)) +
-                    scaleOut(tween(400), targetScale = 0.9f)
+                fadeOut(tween(300)) +
+                    scaleOut(tween(400), targetScale = 0.88f)
             }
         ) {
             composable(Screen.Home.route) {

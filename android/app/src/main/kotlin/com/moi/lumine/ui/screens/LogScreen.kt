@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.CircularProgressIndicator
@@ -212,7 +213,7 @@ fun LogScreen(navController: NavController, viewModel: ConfigViewModel) {
                         }
                     } else {
                         IconButton(onClick = { viewModel.exportLogs() }) {
-                            Icon(Icons.Default.Share, contentDescription = "导出")
+                            Icon(Icons.Default.Save, contentDescription = "保存日志到文件")
                         }
                     }
                 }

@@ -221,6 +221,11 @@ type Policy struct {
 	HttpStatus int
 	TLS13Only  TriBool
 	Mode       Mode
+	// BlockUDP443 is the per-rule UDP/443 override: BoolTrue drops
+	// QUIC/UDP-to-443 so the app falls back to planned TCP,
+	// BoolFalse lets it relay, BoolUnset follows the global
+	// block_udp_443 switch.
+	BlockUDP443 TriBool
 
 	NumRecords   int
 	NumSegments  int
@@ -253,6 +258,7 @@ func (p *Policy) UnmarshalJSON(data []byte) error {
 		HttpStatus        *uint             `json:"http_status"`
 		TLS13Only         TriBool           `json:"tls13_only"`
 		Mode              Mode              `json:"mode"`
+		BlockUDP443       TriBool           `json:"block_udp_443"`
 		NumRecords        *uint             `json:"num_records"`
 		NumSegments       *int              `json:"num_segs"`
 		WaitForAck        TriBool           `json:"wait_for_ack"`
@@ -277,6 +283,7 @@ func (p *Policy) UnmarshalJSON(data []byte) error {
 	p.Enabled = tmp.Enabled
 	p.TLS13Only = tmp.TLS13Only
 	p.Mode = tmp.Mode
+	p.BlockUDP443 = tmp.BlockUDP443
 	p.DNSMode = tmp.DNSMode
 	p.OOB = tmp.OOB
 	p.OOBEx = tmp.OOBEx

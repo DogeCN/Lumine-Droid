@@ -49,7 +49,6 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
-import com.moi.lumine.keepalive.KeepAliveSection
 import com.moi.lumine.model.desyncOf
 import com.moi.lumine.model.egressOf
 import com.moi.lumine.model.encodeEgressDesync
@@ -171,10 +170,6 @@ fun GlobalSettingsScreen(navController: NavController, viewModel: ConfigViewMode
                         viewModel.saveConfig()
                     }
                 )
-                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
-                Box(modifier = Modifier.padding(16.dp)) {
-                    KeepAliveSection()
-                }
                 HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
                 Box(
                     modifier = Modifier

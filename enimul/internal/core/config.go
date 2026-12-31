@@ -31,6 +31,20 @@ var globalBlockUDP443 atomic.Bool
 // ShouldBlockUDP443 reports the global UDP/443 drop switch.
 func ShouldBlockUDP443() bool { return globalBlockUDP443.Load() }
 
+// BlockUDP443Effective resolves the per-rule UDP/443 override
+// against the global switch: an explicit per-rule value wins,
+// unset follows the global.
+func (p Policy) BlockUDP443Effective(global bool) bool {
+	switch p.BlockUDP443 {
+	case BoolTrue:
+		return true
+	case BoolFalse:
+		return false
+	default:
+		return global
+	}
+}
+
 type Config struct {
 	LogLevel         log.Level          `json:"log_level"`
 	LogOutput        string             `json:"log_output"`

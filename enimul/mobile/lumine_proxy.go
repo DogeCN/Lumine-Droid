@@ -527,13 +527,6 @@ func (pc *luminePacketConn) WriteTo(b []byte, addr net.Addr) (written int, err e
 		return pc.writeWarpPassthrough(b, udpAddr)
 	}
 
-	// Global UDP/443 drop (top-level config switch): swallow QUIC
-	// packets so apps fall back to TCP, whose path is fully planned.
-	if udpAddr.Port == 443 && lumine.ShouldBlockUDP443() {
-		pc.logger.Info("Drop UDP 443 (global): ", addr.String())
-		return len(b), nil
-	}
-
 	if handled, err := pc.sniffStep(b, dstIP.String(), udpAddr.Port); handled {
 		if err != nil {
 			return 0, err
@@ -653,6 +646,21 @@ func (pc *luminePacketConn) sniffStep(payload []byte, dstIP string, port int) (b
 // writePlanned sends payload using the cached (or freshly built) plan
 // for this flow: the sniffed domain when one was recovered and
 // accepted (see sniffStep), otherwise the destination IP.
+// udp443Blocked reports whether this packet must be swallowed by
+// the UDP/443 policy: the matched rule's explicit override wins,
+// otherwise the global switch applies. The returned scope labels
+// the decision source for logging.
+func (pc *luminePacketConn) udp443Blocked(plan lumine.DialPlan, port int) (bool, string) {
+	if port != 443 {
+		return false, ""
+	}
+	scope := "global"
+	if plan.Policy.BlockUDP443 != lumine.BoolUnset {
+		scope = "policy"
+	}
+	return plan.Policy.BlockUDP443Effective(lumine.ShouldBlockUDP443()), scope
+}
+
 func (pc *luminePacketConn) writePlanned(payload []byte, dstIP string, port int) (int, error) {
 	pc.sniffMu.Lock()
 	domain := pc.sniffDomain
@@ -669,6 +677,10 @@ func (pc *luminePacketConn) writePlanned(payload []byte, dstIP string, port int)
 			lumine.AddBlockedConn()
 			return 0, fmt.Errorf("blocked by policy: %s", domain)
 		} else if plan.MatchedDomain || force {
+			if blocked, scope := pc.udp443Blocked(plan, port); blocked {
+				pc.logger.Info("Drop UDP 443 (", scope, "): ", domain)
+				return len(payload), nil
+			}
 			if plan.Policy.Mode == lumine.ModeWarp {
 				if err := pc.switchToWarpEgress(); err != nil {
 					return 0, err
@@ -693,6 +705,10 @@ func (pc *luminePacketConn) writePlanned(payload []byte, dstIP string, port int)
 	if plan.Blocked {
 		lumine.AddBlockedConn()
 		return 0, fmt.Errorf("blocked by policy: %s", dstIP)
+	}
+	if blocked, scope := pc.udp443Blocked(plan, port); blocked {
+		pc.logger.Info("Drop UDP 443 (", scope, "): ", dstIP)
+		return len(payload), nil
 	}
 	if plan.Policy.Mode == lumine.ModeWarp && !pc.warpBypass.Load() {
 		// The dial-time plan did not select WARP (e.g. the config
