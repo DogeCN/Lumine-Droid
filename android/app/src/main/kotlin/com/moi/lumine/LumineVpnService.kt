@@ -1,6 +1,7 @@
 package com.moi.lumine
 
 import android.app.Notification
+import android.widget.RemoteViews
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -628,7 +629,12 @@ class LumineVpnService : VpnService() {
     }
 
     @Suppress("DEPRECATION")
-    private fun buildNotification(contentText: String, bigText: String? = null): Notification {
+    private fun buildNotification(
+        contentText: String,
+        bigText: String? = null,
+        collapsedViews: RemoteViews? = null,
+        expandedViews: RemoteViews? = null
+    ): Notification {
         createNotificationChannel()
 
         val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -653,23 +659,38 @@ class LumineVpnService : VpnService() {
             .setContentIntent(openApp)
             .setOngoing(true)
             .apply {
-                if (bigText != null) {
+                if (collapsedViews != null && expandedViews != null) {
+                    setStyle(Notification.DecoratedCustomViewStyle())
+                    setCustomContentView(collapsedViews)
+                    setCustomBigContentView(expandedViews)
+                } else if (bigText != null) {
                     setStyle(Notification.BigTextStyle().bigText(bigText))
                 }
             }
             .build()
     }
 
-    private fun updateNotification(contentText: String, bigText: String? = null) {
+    private fun updateNotification(
+        contentText: String,
+        bigText: String? = null,
+        collapsedViews: RemoteViews? = null,
+        expandedViews: RemoteViews? = null
+    ) {
         val manager = getSystemService(NotificationManager::class.java)
-        manager.notify(NOTIFICATION_ID, buildNotification(contentText, bigText))
+        manager.notify(
+            NOTIFICATION_ID,
+            buildNotification(contentText, bigText, collapsedViews, expandedViews)
+        )
     }
 
     // Mirrors the badge row on the home screen: down/up rates,
     // TCP/UDP connection counts, IPv6 availability and WARP state.
     // Rates derive from cumulative-counter deltas between polls,
-    // exactly like HomeScreen's SessionBadges. Collapsed text shows
-    // the four traffic badges; expanded text adds IPv6 and WARP.
+    // exactly like HomeScreen's SessionBadges. The notification
+    // itself is a true two-column table (label/value rows via
+    // RemoteViews): collapsed shows the two rates, expanded adds
+    // connection counts, IPv6 and WARP. The plain text forms are
+    // kept only as fallbacks for surfaces that ignore custom views.
     private fun startNotificationStats() {
         if (notificationJob?.isActive == true) {
             return
@@ -706,18 +727,33 @@ class LumineVpnService : VpnService() {
                         "failed" -> "WARP 连接失败"
                         else -> "WARP 未开启"
                     }
-                    val collapsed = "↓ $down  ↑ $up  TCP $tcp  UDP $udp"
+                    val collapsed = "下行 $down，上行 $up"
                     val expanded = "下行 $down\n" +
                         "上行 $up\n" +
                         "TCP $tcp\n" +
                         "UDP $udp\n" +
                         ipv6Text + "\n" +
                         warpText
-                    collapsed to expanded
+                    val collapsedViews = RemoteViews(packageName, R.layout.notification_collapsed)
+                    collapsedViews.setTextViewText(R.id.notif_down, down)
+                    collapsedViews.setTextViewText(R.id.notif_up, up)
+                    val expandedViews = RemoteViews(packageName, R.layout.notification_expanded)
+                    expandedViews.setTextViewText(R.id.notif_down, down)
+                    expandedViews.setTextViewText(R.id.notif_up, up)
+                    expandedViews.setTextViewText(R.id.notif_tcp, tcp.toString())
+                    expandedViews.setTextViewText(R.id.notif_udp, udp.toString())
+                    expandedViews.setTextViewText(R.id.notif_ipv6, ipv6Text)
+                    expandedViews.setTextViewText(R.id.notif_warp, warpText)
+                    Triple(collapsed, expanded, collapsedViews to expandedViews)
                 }.getOrNull() ?: continue
                 if (snapshot.second != lastShown) {
                     lastShown = snapshot.second
-                    updateNotification(snapshot.first, snapshot.second)
+                    val views = snapshot.third
+                    runCatching {
+                        updateNotification(snapshot.first, snapshot.second, views.first, views.second)
+                    }.onFailure {
+                        updateNotification(snapshot.first, snapshot.second)
+                    }
                 }
             }
         }

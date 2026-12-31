@@ -11,6 +11,25 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performTouchInput
+import com.moi.lumine.ui.components.BrushController
+import com.moi.lumine.ui.components.selectionBrush
+import sh.calvin.reorderable.ReorderableItem
+import sh.calvin.reorderable.draggableHandle
+import sh.calvin.reorderable.rememberReorderableLazyListState
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -234,5 +253,148 @@ class ScreenshotCaptureTest {
                 )
             }
         }
+    }
+
+    // Gesture harness replicating the DNS screen structure exactly
+    // (LazyColumn + ReorderableItem + DnsNodeCard + container brush)
+    // so selection painting regressions become visible in the
+    // screenshot-lab captures instead of only on a physical device.
+    @Composable
+    private fun BrushHarness(initial: Set<Int>?) {
+        var selectedIds by remember { mutableStateOf(initial) }
+        val entries = remember {
+            (0 until 8).map { it to DnsUpstream("https", "https://dns$it.example.com/dns-query") }
+        }
+        val lazyListState = rememberLazyListState()
+        val reorderableState = rememberReorderableLazyListState(lazyListState) { _, _ -> }
+        fun toggle(id: Int) {
+            val sel = selectedIds
+            if (sel == null) {
+                selectedIds = setOf(id)
+                return
+            }
+            val next = if (id in sel) sel - id else sel + id
+            selectedIds = next.takeIf { it.isNotEmpty() }
+        }
+        val brush = remember {
+            BrushController<Int>(
+                rects = {
+                    val info = lazyListState.layoutInfo
+                    val width = info.viewportSize.width.toFloat()
+                    info.visibleItemsInfo.mapNotNull { vi ->
+                        entries.getOrNull(vi.index)?.let { entry ->
+                            entry.first to Rect(
+                                0f,
+                                vi.offset.toFloat(),
+                                width,
+                                (vi.offset + vi.size).toFloat()
+                            )
+                        }
+                    }
+                },
+                selected = { selectedIds },
+                onChange = { selectedIds = it }
+            )
+        }
+        LazyColumn(
+            state = lazyListState,
+            modifier = Modifier
+                .fillMaxSize()
+                .testTag("brushList")
+                .selectionBrush(brush),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            itemsIndexed(entries, key = { _, e -> e.first }) { _, entry ->
+                ReorderableItem(reorderableState, key = entry.first) {
+                    DnsNodeCard(
+                        upstream = entry.second,
+                        typeLabel = "https",
+                        result = null,
+                        dragHandleModifier = Modifier.draggableHandle(onDragStopped = {}),
+                        selected = selectedIds?.contains(entry.first) == true,
+                        onClick = { if (selectedIds != null) toggle(entry.first) },
+                        onLongClick = { toggle(entry.first) }
+                    )
+                }
+            }
+        }
+    }
+
+    private fun captureAfterGesture(
+        name: String,
+        content: @Composable () -> Unit,
+        gesture: androidx.compose.ui.test.TouchInjectionScope.() -> Unit
+    ) {
+        val activity = composeRule.activity
+        composeRule.setContent {
+            LumineTheme(darkTheme = false, dynamicColor = false) {
+                Surface(
+                    modifier = Modifier.fillMaxSize(),
+                    color = MaterialTheme.colorScheme.background
+                ) {
+                    content()
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("brushList").performTouchInput(gesture)
+        composeRule.waitForIdle()
+        val decor = activity.window.decorView
+        val width = decor.width
+        val height = decor.height
+        check(width > 0 && height > 0) { "decorView has no size" }
+        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        try {
+            decor.draw(Canvas(bitmap))
+            val dirs = listOfNotNull(
+                activity.filesDir?.let { File(it, "screenshots") },
+                activity.getExternalFilesDir(null)?.let { File(it, "screenshots") }
+            )
+            var wrote = false
+            for (dir in dirs) {
+                runCatching {
+                    dir.mkdirs()
+                    File(dir, "$name.png").outputStream().use { out ->
+                        check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) {
+                            "PNG compress failed"
+                        }
+                    }
+                    wrote = true
+                }
+            }
+            check(wrote) { "no writable screenshots dir" }
+        } finally {
+            bitmap.recycle()
+        }
+    }
+
+    @Test
+    fun captureBrushPaintIn() {
+        captureAfterGesture(
+            "brush_paint_in",
+            content = { BrushHarness(initial = null) },
+            gesture = {
+                down(Offset(size.width / 2f, size.height * 0.06f))
+                advanceEventTime(700)
+                moveTo(Offset(size.width / 2f, size.height * 0.30f))
+                moveTo(Offset(size.width / 2f, size.height * 0.55f))
+                up()
+            }
+        )
+    }
+
+    @Test
+    fun captureBrushPaintOut() {
+        captureAfterGesture(
+            "brush_paint_out",
+            content = { BrushHarness(initial = setOf(0, 1, 2, 3)) },
+            gesture = {
+                down(Offset(size.width / 2f, size.height * 0.06f))
+                advanceEventTime(700)
+                moveTo(Offset(size.width / 2f, size.height * 0.30f))
+                up()
+            }
+        )
     }
 }

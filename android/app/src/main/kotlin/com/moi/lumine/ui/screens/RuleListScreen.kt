@@ -66,6 +66,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
@@ -173,11 +174,7 @@ fun RuleListScreen(navController: NavController, viewModel: ConfigViewModel) {
                 userScrollEnabled = selected == null,
                 flingBehavior = PagerDefaults.flingBehavior(
                     state = pagerState,
-                    snapPositionalThreshold = 0.35f,
-                    snapAnimationSpec = spring(
-                        dampingRatio = 0.85f,
-                        stiffness = Spring.StiffnessMedium
-                    )
+                    snapPositionalThreshold = 0.5f
                 )
             ) { page ->
                 if (page == 0) {
@@ -262,8 +259,8 @@ private fun CreateRuleDialog(
                 label = { Text(if (type == "domain") "域名匹配" else "IP/CIDR") },
                 placeholder = { Text(if (type == "domain") "例如 *.bing.com" else "例如 1.2.3.0/24") },
                 singleLine = false,
-                minLines = 3,
-                maxLines = 6
+                minLines = 4,
+                maxLines = 8
             )
         },
         confirmButton = {
@@ -307,7 +304,7 @@ internal fun RuleCard(
             .combinedClickable(onClick = onClick, onLongClick = onLongClick),
         shape = MaterialTheme.shapes.extraLarge,
         colors = CardDefaults.cardColors(
-            containerColor = scheme.surfaceContainer
+            containerColor = if (selected) scheme.primaryContainer else scheme.surfaceContainer
         ),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
     ) {
@@ -396,27 +393,32 @@ private fun RulePage(
     val currentRules by rememberUpdatedState(rules)
     val currentSelected by rememberUpdatedState(selected)
     val currentOnSelectedChange by rememberUpdatedState(onSelectedChange)
+    val gridState = rememberLazyStaggeredGridState()
     val brush = remember {
         BrushController<String>(
-            ids = { currentRules.map { "$tab:$it" } },
+            rects = {
+                gridState.layoutInfo.visibleItemsInfo.mapNotNull { info ->
+                    currentRules.getOrNull(info.index)?.let { rule ->
+                        "$tab:$rule" to Rect(
+                            (info.offset.x - 4).toFloat(),
+                            (info.offset.y - 4).toFloat(),
+                            (info.offset.x + info.size.width + 4).toFloat(),
+                            (info.offset.y + info.size.height + 4).toFloat()
+                        )
+                    }
+                }
+            },
             selected = { currentSelected },
             onChange = { currentOnSelectedChange(it) }
         )
     }
-    val gridState = rememberLazyStaggeredGridState()
-
-    fun indexAt(posX: Float, posY: Float): Int? =
-        gridState.layoutInfo.visibleItemsInfo.firstOrNull { info ->
-            posX >= info.offset.x - 4 && posX < info.offset.x + info.size.width + 4 &&
-                posY >= info.offset.y - 4 && posY < info.offset.y + info.size.height + 4
-        }?.index
 
     LazyVerticalStaggeredGrid(
         state = gridState,
         columns = StaggeredGridCells.Fixed(2),
         modifier = Modifier
             .fillMaxSize()
-            .selectionBrush(brush) { x, y -> indexAt(x, y) },
+            .selectionBrush(brush),
         userScrollEnabled = selected == null,
         contentPadding = PaddingValues(16.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),

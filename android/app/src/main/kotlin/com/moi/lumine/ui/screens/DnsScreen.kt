@@ -53,6 +53,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -234,23 +236,34 @@ fun DnsScreen(navController: NavController, viewModel: ConfigViewModel) {
                     val next = if (id in sel) sel - id else sel + id
                     selectedIds = next.takeIf { it.isNotEmpty() }
                 }
+                val currentEntries by rememberUpdatedState(entries)
+                val currentSelectedIds by rememberUpdatedState(selectedIds)
                 val brush = remember {
-                    BrushController(
-                        ids = { entries.map { it.id } },
-                        selected = { selectedIds },
+                    BrushController<Int>(
+                        rects = {
+                            val info = lazyListState.layoutInfo
+                            val width = info.viewportSize.width.toFloat()
+                            info.visibleItemsInfo.mapNotNull { vi ->
+                                currentEntries.getOrNull(vi.index)?.let { entry ->
+                                    entry.id to Rect(
+                                        0f,
+                                        vi.offset.toFloat(),
+                                        width,
+                                        (vi.offset + vi.size).toFloat()
+                                    )
+                                }
+                            }
+                        },
+                        selected = { currentSelectedIds },
                         onChange = { selectedIds = it }
                     )
                 }
-                fun indexAt(posY: Float): Int? =
-                    lazyListState.layoutInfo.visibleItemsInfo.firstOrNull {
-                        posY >= it.offset && posY < it.offset + it.size
-                    }?.index
                 LazyColumn(
                     state = lazyListState,
                     modifier = Modifier
                         .weight(1f)
                         .padding(top = 12.dp)
-                        .selectionBrush(brush) { _, y -> indexAt(y) },
+                        .selectionBrush(brush),
                     contentPadding = PaddingValues(bottom = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
@@ -366,7 +379,7 @@ internal fun DnsNodeCard(
             .combinedClickable(onClick = onClick, onLongClick = onLongClick),
         shape = MaterialTheme.shapes.extraLarge,
         colors = CardDefaults.cardColors(
-            containerColor = scheme.surfaceContainer
+            containerColor = if (selected) scheme.primaryContainer else scheme.surfaceContainer
         ),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
     ) {

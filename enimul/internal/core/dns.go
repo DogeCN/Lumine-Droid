@@ -625,7 +625,7 @@ func buildDNSUpstreamExchangeWithMode(upstream DNSUpstream, c DNSConfig, timeout
 		}
 		hc := &http.Client{Transport: transport, Timeout: timeout}
 		endpoint := addr
-		exchange := func(req *dns.Msg) (*dns.Msg, error) {
+		doOnce := func(req *dns.Msg) (*dns.Msg, error) {
 			wire, err := req.Pack()
 			if err != nil {
 				return nil, E.WithStr("pack DNS request", err)
@@ -657,6 +657,19 @@ func buildDNSUpstreamExchangeWithMode(upstream DNSUpstream, c DNSConfig, timeout
 				return nil, E.WithStr("unpack DoH response", err)
 			}
 			return resp, nil
+		}
+		exchange := func(req *dns.Msg) (*dns.Msg, error) {
+			resp, err := doOnce(req)
+			if err != nil {
+				// One retry: a single DoH gateway blip (observed:
+				// dns-query deadline exceeded against the pinned
+				// gateway) must not fail the whole lookup when a
+				// second attempt usually lands.
+				if resp2, err2 := doOnce(req); err2 == nil {
+					return resp2, nil
+				}
+			}
+			return resp, err
 		}
 		return exchange, nil, hc, nil
 

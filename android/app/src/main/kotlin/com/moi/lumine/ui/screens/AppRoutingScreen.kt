@@ -70,6 +70,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -251,26 +252,32 @@ fun AppRoutingScreen(navController: NavController, viewModel: ConfigViewModel) {
                 // tapping a card opens the app detail dialog, the
                 // capsule cycles the exit state.
                 val currentFiltered by rememberUpdatedState(filtered)
+                val gridState = rememberLazyGridState()
                 val brush = remember {
                     BrushController<String>(
-                        ids = { currentFiltered.map { it.packageName } },
+                        rects = {
+                            gridState.layoutInfo.visibleItemsInfo.mapNotNull { info ->
+                                currentFiltered.getOrNull(info.index)?.let { app ->
+                                    app.packageName to Rect(
+                                        info.offset.x.toFloat(),
+                                        info.offset.y.toFloat(),
+                                        (info.offset.x + info.size.width).toFloat(),
+                                        (info.offset.y + info.size.height).toFloat()
+                                    )
+                                }
+                            }
+                        },
                         selected = { selected },
                         onChange = { selected = it }
                     )
                 }
-                val gridState = rememberLazyGridState()
-                fun gridIndexAt(posX: Float, posY: Float): Int? =
-                    gridState.layoutInfo.visibleItemsInfo.firstOrNull { info ->
-                        posX >= info.offset.x && posX < info.offset.x + info.size.width &&
-                            posY >= info.offset.y && posY < info.offset.y + info.size.height
-                    }?.index
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(2),
                     state = gridState,
                     modifier = Modifier
                         .weight(1f)
                         .padding(top = 10.dp)
-                        .selectionBrush(brush) { x, y -> gridIndexAt(x, y) },
+                        .selectionBrush(brush),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     contentPadding = PaddingValues(bottom = 16.dp)
@@ -347,7 +354,7 @@ private fun RoutingAppCard(
             .combinedClickable(onClick = onClick, onLongClick = onLongClick),
         shape = MaterialTheme.shapes.extraLarge,
         colors = CardDefaults.cardColors(
-            containerColor = scheme.surfaceContainer
+            containerColor = if (selected) scheme.primaryContainer else scheme.surfaceContainer
         ),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
     ) {
