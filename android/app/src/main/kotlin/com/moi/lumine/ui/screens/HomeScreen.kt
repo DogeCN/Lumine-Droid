@@ -265,11 +265,20 @@ private fun SessionBadges(active: Boolean) {
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        StatBadge(icon = Icons.Default.PlayArrow, iconRotation = 90f, value = down)
-        StatBadge(icon = Icons.Default.PlayArrow, iconRotation = -90f, value = up)
-        StatBadge(label = "TCP", value = tcp)
-        StatBadge(label = "UDP", value = udp)
-        Spacer(Modifier.weight(1f))
+        // Traffic badges scroll on very narrow screens; the IPv6 and
+        // WARP capsules stay pinned to the right edge.
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            StatBadge(icon = Icons.Default.PlayArrow, iconRotation = 90f, value = down)
+            StatBadge(icon = Icons.Default.PlayArrow, iconRotation = -90f, value = up)
+            StatBadge(label = "TCP", value = tcp)
+            StatBadge(label = "UDP", value = udp)
+        }
         Ipv6Badge(networkStatus.ipv6Available)
         WarpBadge(warpState)
     }
