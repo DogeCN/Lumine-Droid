@@ -377,15 +377,16 @@ jobs:
           if [[ -f "$device_log/shots.tar" ]]; then
             tar -xf "$device_log/shots.tar" -C "$extract_dir" || true
           fi
-          # Keep PNGs pulled directly from the device and unpack the
-          # run-as fallback archive without publishing another branch.
-          if [[ -d "$device_log" ]]; then
-            find "$device_log" -path "$shots_dir" -prune -o \
-              -type f -name '*.png' -exec cp -n {} "$shots_dir/" \;
-          fi
-          if [[ -d "$extract_dir" ]]; then
-            find "$extract_dir" -type f -name '*.png' -exec cp -n {} "$shots_dir/" \;
-          fi
+          # `adb pull <dir> <existing dir>/` nests the pulled directory one
+          # level deeper (screenshots/screenshots/*.png), so collect every
+          # PNG under the device log (plus the run-as archive, when it could
+          # be created) and flatten them into $shots_dir; first copy wins.
+          while IFS= read -r -d '' png; do
+            target="$shots_dir/$(basename "$png")"
+            if [[ "$(dirname "$png")" != "$shots_dir" && ! -e "$target" ]]; then
+              cp "$png" "$target"
+            fi
+          done < <(find "$device_log" "$extract_dir" -type f -name '*.png' -print0)
           count="$(find "$shots_dir" -maxdepth 1 -type f -name '*.png' | wc -l)"
           echo "Staged $count emulator screenshot(s)"
           if [[ "$count" -eq 0 ]]; then
@@ -404,9 +405,10 @@ jobs:
 
       # Review transport for sandboxes that can reach api.github.com but not
       # the Actions artifact blob host. Opt-in via "[shots]" in the commit
-      # message. Uploads the PNGs as ONE unreferenced git blob (no branch or
-      # ref is created or updated) and prints its SHA; fetch it with
-      #   gh api repos/<owner>/<repo>/git/blobs/<sha> --jq .content | base64 -d | tar -x
+      # message. Uploads the PNGs (plus the device listing and Gradle log) as
+      # ONE unreferenced git blob (no branch or ref is created or updated)
+      # and prints its SHA; fetch it with
+      #   gh api repos/<owner>/<repo>/git/blobs/<sha> --jq .content | base64 -d | tar -xz
       - name: Publish screenshot bundle as an unreferenced git blob
         if: always() && contains(github.event.head_commit.message, '[shots]')
         continue-on-error: true
@@ -415,9 +417,11 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          shots_dir="android/app/build/reports/device-log/screenshots"
-          tar -C "$shots_dir" -cf "$RUNNER_TEMP/shots.tar" .
-          python3 - "$RUNNER_TEMP/shots.tar" "$RUNNER_TEMP/blob.json" <<'PYCODE'
+          device_log="android/app/build/reports/device-log"
+          tar -czf "$RUNNER_TEMP/shots.tgz" -C "$device_log" --ignore-failed-read \
+            --exclude='screenshots/screenshots' \
+            screenshots device-listing.txt gradle.txt
+          python3 - "$RUNNER_TEMP/shots.tgz" "$RUNNER_TEMP/blob.json" <<'PYCODE'
           import base64, json, sys
           with open(sys.argv[1], 'rb') as src:
               payload = base64.b64encode(src.read()).decode()
