@@ -94,6 +94,8 @@ fun LumineFilterChip(
                 fontFamily = if (mono) FontFamily.Monospace else FontFamily.Default
             )
         },
+        // filterChipColors has no disabledSelectedLabelColor: a disabled chip
+        // uses disabledLabelColor whether or not it is selected.
         colors = FilterChipDefaults.filterChipColors(
             containerColor = scheme.surfaceContainer,
             selectedContainerColor = scheme.surfaceContainer,
@@ -101,8 +103,7 @@ fun LumineFilterChip(
             selectedLabelColor = scheme.onSurface,
             disabledContainerColor = scheme.surfaceContainer,
             disabledSelectedContainerColor = scheme.surfaceContainer,
-            disabledLabelColor = scheme.onSurfaceVariant.copy(alpha = 0.38f),
-            disabledSelectedLabelColor = scheme.onSurfaceVariant.copy(alpha = 0.38f)
+            disabledLabelColor = scheme.onSurfaceVariant.copy(alpha = 0.38f)
         ),
         border = FilterChipDefaults.filterChipBorder(
             enabled = enabled,

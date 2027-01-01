@@ -54,6 +54,7 @@ import com.moi.lumine.ui.theme.LumineTheme
 import sh.calvin.reorderable.ReorderableItem
 import sh.calvin.reorderable.rememberReorderableLazyListState
 import java.io.File
+import kotlin.math.pow
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -498,6 +499,4 @@ class ScreenshotCaptureTest {
         }
         return 0.2126f * linear(color.red) + 0.7152f * linear(color.green) + 0.0722f * linear(color.blue)
     }
-
-    private fun Float.pow(exponent: Float): Float = kotlin.math.pow(this.toDouble(), exponent.toDouble()).toFloat()
 }
