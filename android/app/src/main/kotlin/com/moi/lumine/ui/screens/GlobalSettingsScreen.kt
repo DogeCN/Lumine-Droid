@@ -80,9 +80,11 @@ import com.moi.lumine.ui.theme.ThemeMode
 import com.moi.lumine.ui.theme.ThemePrefs
 import com.moi.lumine.ui.theme.ThemeSettings
 import com.moi.lumine.ui.theme.isDark
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import mobile.Mobile
 
 private val THEME_OPTIONS = listOf(
@@ -193,13 +195,15 @@ fun GlobalSettingsScreen(navController: NavController, viewModel: ConfigViewMode
                 TextButton(onClick = {
                     confirmClear = false
                     scope.launch {
-                        val cleared = runCatching {
-                            // The learned table lives in the service's working
-                            // directory; point the core at it even when the
-                            // proxy is stopped.
-                            Mobile.setWorkingDir(context.filesDir.absolutePath)
-                            Mobile.clearLearnedEntries()
-                        }.getOrNull()
+                        val cleared = withContext(Dispatchers.IO) {
+                            runCatching {
+                                // The learned table lives in the service's working
+                                // directory; point the core at it even when the
+                                // proxy is stopped.
+                                Mobile.setWorkingDir(context.filesDir.absolutePath)
+                                Mobile.clearLearnedEntries()
+                            }.getOrNull()
+                        }
                         snackbar.showSnackbar(
                             if (cleared == null) "清空失败" else "已清空 $cleared 条"
                         )
@@ -297,7 +301,7 @@ internal fun SettingsContent(
                     )
                 }
                 WarpRow(
-                    enabled = config.warpEnabled,
+                    enabled = config.warpOn,
                     state = warpState,
                     onToggle = { on ->
                         // A default exit of WARP cannot survive WARP being
@@ -311,7 +315,7 @@ internal fun SettingsContent(
                                 )
                             )
                         } else {
-                            onConfigChange(config.copy(warpEnabled = on))
+                            onConfigChange(config.copy(warpEnabled = if (on) null else false))
                         }
                     },
                     onRetry = onRetryWarp
@@ -330,7 +334,7 @@ internal fun SettingsContent(
                         val (mode, nat64) = encodeEgressDesync(id, defaultDesync)
                         editDefaults { it.copy(mode = mode, nat64 = nat64) }
                     },
-                    optionEnabled = { id -> id != "warp" || config.warpEnabled },
+                    optionEnabled = { id -> id != "warp" || config.warpOn },
                     mono = false
                 )
                 SectionCaption("解析")
