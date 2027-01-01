@@ -118,19 +118,11 @@ private fun sanitizeHost(raw: String): String {
     return if (hasSingleColon) t.substringBefore(':').trim() else t
 }
 
-internal class TextEditRequest(
-    val title: String,
-    val initial: String,
-    val hint: String,
-    val numeric: Boolean = false,
-    val allowZero: Boolean = false,
-    val onConfirm: (String) -> Unit
-)
-
 private fun numberEdit(
     title: String,
     value: Int?,
     allowZero: Boolean = false,
+    max: Int? = null,
     onValue: (Int?) -> Unit
 ) = TextEditRequest(
     title = title,
@@ -138,21 +130,21 @@ private fun numberEdit(
     hint = "留空跟随默认",
     numeric = true,
     allowZero = allowZero,
-    onConfirm = { raw ->
-        val parsed = raw.toIntOrNull()?.takeIf { if (allowZero) it >= 0 else it > 0 }
-        onValue(parsed)
-    }
+    max = max,
+    onConfirm = { raw -> onValue(raw.toIntOrNull()) }
 )
 
 private fun textEdit(
     title: String,
     value: String?,
     hint: String,
+    duration: DurationRule? = null,
     onValue: (String?) -> Unit
 ) = TextEditRequest(
     title = title,
     initial = value ?: "",
     hint = hint,
+    duration = duration,
     onConfirm = { raw -> onValue(raw.trim().ifEmpty { null }) }
 )
 
@@ -573,14 +565,14 @@ private fun AdvancedParameters(
         }
         ValueRow(label = "发送间隔", value = policy.sendInterval, enabled = gates.fragmentDetails) {
             onEdit(
-                textEdit("发送间隔", policy.sendInterval, "例如 10ms，留空跟随默认") { v ->
+                textEdit("发送间隔", policy.sendInterval, "例如 10ms，留空跟随默认", DurationRule.NonNegative) { v ->
                     onPolicyChange(policy.copy(sendInterval = v))
                 }
             )
         }
         ValueRow(label = "记录版本", value = policy.minorVer?.toString(), enabled = gates.fragmentDetails) {
             onEdit(
-                numberEdit("记录版本", policy.minorVer, allowZero = true) { v ->
+                numberEdit("记录版本", policy.minorVer, allowZero = true, max = 255) { v ->
                     onPolicyChange(policy.copy(minorVer = v))
                 }
             )
@@ -607,31 +599,31 @@ private fun AdvancedParameters(
         CardDivider()
         SectionCaption("假包")
         ValueRow(label = "假 TTL", value = policy.fakeTtl?.toString(), enabled = gates.network) {
-            onEdit(numberEdit("假 TTL", policy.fakeTtl, allowZero = true) { v -> onPolicyChange(policy.copy(fakeTtl = v)) })
+            onEdit(numberEdit("假 TTL", policy.fakeTtl, allowZero = true, max = 255) { v -> onPolicyChange(policy.copy(fakeTtl = v)) })
         }
         ValueRow(label = "假包休眠", value = policy.fakeSleep, enabled = gates.network) {
             onEdit(
-                textEdit("假包休眠", policy.fakeSleep, "例如 50ms，留空跟随默认") { v ->
+                textEdit("假包休眠", policy.fakeSleep, "例如 50ms，留空跟随默认", DurationRule.Positive) { v ->
                     onPolicyChange(policy.copy(fakeSleep = v))
                 }
             )
         }
         ValueRow(label = "最大 TTL", value = policy.maxTtl?.toString(), enabled = gates.network) {
-            onEdit(numberEdit("最大 TTL", policy.maxTtl, allowZero = true) { v -> onPolicyChange(policy.copy(maxTtl = v)) })
+            onEdit(numberEdit("最大 TTL", policy.maxTtl, max = 255) { v -> onPolicyChange(policy.copy(maxTtl = v)) })
         }
 
         CardDivider()
         SectionCaption("超时与重试")
         ValueRow(label = "连接超时", value = policy.connectTimeout, enabled = gates.network) {
             onEdit(
-                textEdit("连接超时", policy.connectTimeout, "例如 10s，留空跟随默认") { v ->
+                textEdit("连接超时", policy.connectTimeout, "例如 10s，留空跟随默认", DurationRule.Positive) { v ->
                     onPolicyChange(policy.copy(connectTimeout = v))
                 }
             )
         }
         ValueRow(label = "单次超时", value = policy.singleTimeout, enabled = gates.network) {
             onEdit(
-                textEdit("单次超时", policy.singleTimeout, "例如 3s，留空跟随默认") { v ->
+                textEdit("单次超时", policy.singleTimeout, "例如 3s，留空跟随默认", DurationRule.Positive) { v ->
                     onPolicyChange(policy.copy(singleTimeout = v))
                 }
             )
@@ -644,14 +636,14 @@ private fun AdvancedParameters(
         SectionCaption("缓存")
         ValueRow(label = "DNS 缓存", value = policy.dnsCacheTtl, enabled = gates.dns) {
             onEdit(
-                textEdit("DNS 缓存", policy.dnsCacheTtl, "例如 5m，留空跟随默认") { v ->
+                textEdit("DNS 缓存", policy.dnsCacheTtl, "例如 5m，留空跟随默认", DurationRule.NonNegative) { v ->
                     onPolicyChange(policy.copy(dnsCacheTtl = v))
                 }
             )
         }
         ValueRow(label = "TTL 缓存", value = policy.ttlCacheTtl, enabled = gates.network) {
             onEdit(
-                textEdit("TTL 缓存", policy.ttlCacheTtl, "例如 5m，留空跟随默认") { v ->
+                textEdit("TTL 缓存", policy.ttlCacheTtl, "例如 5m，留空跟随默认", DurationRule.NonNegative) { v ->
                     onPolicyChange(policy.copy(ttlCacheTtl = v))
                 }
             )
@@ -699,14 +691,8 @@ private fun PortChips(port: Int?, onPort: (Int?) -> Unit, onEdit: (TextEditReque
                         initial = port?.toString() ?: "",
                         hint = "1 到 65535",
                         numeric = true,
-                        onConfirm = { raw ->
-                            val typed = raw.trim()
-                            if (typed.isEmpty()) {
-                                onPort(null)
-                            } else {
-                                typed.toIntOrNull()?.takeIf { it in 1..65535 }?.let(onPort)
-                            }
-                        }
+                        max = 65535,
+                        onConfirm = { raw -> onPort(raw.toIntOrNull()) }
                     )
                 )
             },
@@ -795,47 +781,6 @@ internal fun ValueRow(
                 .padding(start = 12.dp)
         )
     }
-}
-
-@Composable
-internal fun TextEditDialog(
-    request: TextEditRequest,
-    onDismiss: () -> Unit,
-    onConfirm: (String) -> Unit
-) {
-    var value by remember(request) { mutableStateOf(request.initial) }
-    AlertDialog(
-        shape = MaterialTheme.shapes.extraLarge,
-        onDismissRequest = onDismiss,
-        title = { Text(request.title) },
-        text = {
-            OutlinedTextField(
-                value = value,
-                onValueChange = { raw ->
-                    value = if (request.numeric) raw.filter(Char::isDigit) else raw
-                },
-                modifier = Modifier.fillMaxWidth(),
-                placeholder = { Text(request.hint) },
-                singleLine = request.numeric,
-                minLines = if (request.numeric) 1 else 4,
-                maxLines = if (request.numeric) 1 else 8,
-                shape = MaterialTheme.shapes.extraLarge,
-                keyboardOptions = KeyboardOptions(
-                    keyboardType = if (request.numeric) KeyboardType.Number else KeyboardType.Text
-                )
-            )
-        },
-        confirmButton = {
-            TextButton(onClick = { onConfirm(value) }) {
-                Text("确定")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("取消")
-            }
-        }
-    )
 }
 
 @Composable

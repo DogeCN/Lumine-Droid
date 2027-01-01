@@ -520,9 +520,20 @@ class ScreenshotCaptureTest {
     }
 
     @Test
+    fun captureRuleEditorCollapsedBottom() {
+        capture("rule_editor_collapsed_bottom") {
+            RuleEditorHarness(
+                Policy(mode = "direct", nat64 = false),
+                expanded = false,
+                scrollPx = 100_000
+            )
+        }
+    }
+
+    @Test
     fun captureRuleEditorExpandedTop() {
         capture("rule_editor_expanded_top") {
-            RuleEditorHarness(filledPolicy, expanded = true)
+            RuleEditorHarness(filledPolicy, expanded = true, scrollPx = 450)
         }
     }
 
@@ -557,7 +568,7 @@ class ScreenshotCaptureTest {
             RuleEditorHarness(
                 filledPolicy.copy(mode = "warp", nat64 = null),
                 expanded = true,
-                scrollPx = 1_000
+                scrollPx = 780
             )
         }
     }
@@ -568,7 +579,18 @@ class ScreenshotCaptureTest {
             RuleEditorHarness(
                 filledPolicy.copy(mode = "direct", nat64 = false),
                 expanded = true,
-                scrollPx = 1_800
+                scrollPx = 1_380
+            )
+        }
+    }
+
+    @Test
+    fun captureRuleEditorExpandedAmoled() {
+        capture("rule_editor_expanded_amoled", dark = true, amoled = true) {
+            RuleEditorHarness(
+                filledPolicy.copy(mode = "direct", nat64 = false),
+                expanded = true,
+                scrollPx = 1_100
             )
         }
     }
@@ -640,12 +662,39 @@ class ScreenshotCaptureTest {
     }
 
     @Test
+    fun captureSettingsTopDark() {
+        capture("settings_top_dark", dark = true) {
+            SettingsHarness(
+                theme = ThemeSettings(mode = ThemeMode.Dark, dynamicColor = false),
+                darkActive = true,
+                warpState = "failed",
+                initial = shippedConfig.copy(
+                    defaultPolicy = shippedConfig.defaultPolicy.copy(sniffOverride = "always")
+                )
+            )
+        }
+    }
+
+    @Test
     fun captureSettingsTopAmoled() {
         capture("settings_top_amoled", dark = true, amoled = true) {
             SettingsHarness(
                 theme = ThemeSettings(mode = ThemeMode.Dark, dynamicColor = false, amoled = true),
                 darkActive = true,
                 warpState = "starting",
+                initial = shippedConfig
+            )
+        }
+    }
+
+    @Test
+    fun captureSettingsMiddle() {
+        capture("settings_middle") {
+            SettingsHarness(
+                theme = ThemeSettings(),
+                darkActive = false,
+                warpState = "on",
+                scrollPx = 330,
                 initial = shippedConfig
             )
         }
@@ -684,7 +733,7 @@ class ScreenshotCaptureTest {
                 theme = ThemeSettings(),
                 darkActive = false,
                 warpState = "off",
-                scrollPx = 600,
+                scrollPx = 300,
                 initial = shippedConfig.copy(warpEnabled = false)
             )
         }

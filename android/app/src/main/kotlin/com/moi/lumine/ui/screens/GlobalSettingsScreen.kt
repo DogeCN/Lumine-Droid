@@ -188,7 +188,7 @@ fun GlobalSettingsScreen(navController: NavController, viewModel: ConfigViewMode
             shape = MaterialTheme.shapes.extraLarge,
             onDismissRequest = { confirmClear = false },
             title = { Text("清空学习记录") },
-            text = { Text("已学习的出口将全部忘记，之后重新学习。") },
+            text = { Text("已学习的出口将被清空。") },
             confirmButton = {
                 TextButton(onClick = {
                     confirmClear = false
@@ -350,6 +350,7 @@ internal fun SettingsContent(
                                 title = "连接超时",
                                 initial = defaults.connectTimeout ?: "",
                                 hint = "例如 10s",
+                                duration = DurationRule.Positive,
                                 onConfirm = { raw ->
                                     val typed = raw.trim()
                                     editDefaults { it.copy(connectTimeout = typed.ifEmpty { null }) }
