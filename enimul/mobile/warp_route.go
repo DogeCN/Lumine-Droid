@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	lumine "github.com/lzpls/enimul/internal/core"
 	"github.com/lzpls/enimul/mobile/masque"
 	"golang.zx2c4.com/wireguard/tun/netstack"
 )
@@ -143,9 +144,34 @@ func SetWarpRoutingEnabled(enabled bool) {
 // EnsureWarpRoute starts the WARP tunnel if it is not already up.
 // The tunnel normally starts with the engine; this remains for
 // callers that want to bring it up mid-session (and no-ops when it
-// is already running).
+// is already running or the WARP switch is off).
 func EnsureWarpRoute() {
+	if !lumine.WarpEnabled() {
+		return
+	}
 	startWarpRoute(getWorkingDir())
+}
+
+// applyWarpSwitch reconciles the tunnel with the global WARP switch of the
+// config that was just loaded: on starts it (idempotent while a live
+// tunnel exists), off tears it down so no tunnel, probe loop or SOCKS
+// listener keeps running for a route nobody may use.
+func applyWarpSwitch() {
+	if lumine.WarpEnabled() {
+		startWarpRoute(getWorkingDir())
+		return
+	}
+	if warpRouteRunning() {
+		mainLogger.Info("WARP switch is off: stopping the WARP route")
+	}
+	stopWarpRoute()
+	warpRouteFailed.Store(false)
+}
+
+func warpRouteRunning() bool {
+	warpRouteMu.RLock()
+	defer warpRouteMu.RUnlock()
+	return warpRoute != nil
 }
 
 // StopWarpRoute tears the WARP tunnel down mid-session once no WARP
@@ -189,6 +215,9 @@ func WarpRouteStatus() string {
 // A dead runner cannot be fixed by endpoint rotation — restart the
 // whole route instead.
 func RetryWarpRoute() {
+	if !lumine.WarpEnabled() {
+		return
+	}
 	warpRouteMu.RLock()
 	state := warpRoute
 	warpRouteMu.RUnlock()
@@ -551,7 +580,14 @@ const warpProbeInterval = 3 * time.Second
 // genuinely dead endpoint.
 const warpProbePauseFailures = 6
 
+// errWarpDisabled is what every WARP dial fails with while the global WARP
+// switch is off: immediately, never after the readiness wait below.
+var errWarpDisabled = errors.New("WARP is turned off")
+
 func currentWarpRouteWait(ctx context.Context) (*warpRouteState, error) {
+	if !lumine.WarpEnabled() {
+		return nil, errWarpDisabled
+	}
 	if ctx == nil {
 		ctx = context.Background()
 	}

@@ -70,6 +70,24 @@ type learnEntry struct {
 	LastStrongAt int64 `json:"last_strong_at,omitempty"`
 }
 
+// maxLearnLevel is the highest rung the ladder may use: WARP only while the
+// global WARP switch is on. Entries learned while it was on stay in the table
+// (and come back when it is switched on again) but are clamped at decision
+// time.
+func maxLearnLevel() exitLevel {
+	if lumine.WarpEnabled() {
+		return levelWarp
+	}
+	return levelNAT64
+}
+
+func clampLearnLevel(l exitLevel) exitLevel {
+	if m := maxLearnLevel(); l > m {
+		return m
+	}
+	return l
+}
+
 var learnState = struct {
 	sync.Mutex
 	loaded  bool
@@ -251,10 +269,10 @@ func learnDecisionLocked(domainKey, ipKey string) (exitLevel, bool) {
 			continue
 		}
 		e, ok := learnLookupLocked(key)
-		if !ok || e.Level <= best {
+		if !ok || clampLearnLevel(e.Level) <= best {
 			continue
 		}
-		best = e.Level
+		best = clampLearnLevel(e.Level)
 		// learnTouch increments after the first response. A probe on
 		// the third flow therefore starts with two prior responses.
 		probeDue = e.ProbeUses >= learnProbeAge-1
@@ -308,8 +326,8 @@ func learnTouchLocked(domainKey, ipKey string) (exitLevel, bool, bool) {
 		}
 		e.Uses++
 		e.ProbeUses++
-		if e.Level > best {
-			best = e.Level
+		if clampLearnLevel(e.Level) > best {
+			best = clampLearnLevel(e.Level)
 			if e.ProbeUses >= learnProbeAge {
 				probeDue = true
 				e.ProbeUses = 0
@@ -375,6 +393,26 @@ func LearnedEntriesSnapshot() []LearnedEntryExport {
 	return out
 }
 
+// ClearLearnedEntries forgets everything learned about exits (the learned
+// table, in memory and on disk) and returns how many entries were dropped.
+// Flows that already dialed keep their egress; the next flow to each
+// destination starts from the plain plan again. It works regardless of the
+// post-start grace window, which only guards learning writes.
+func ClearLearnedEntries() int {
+	learnState.Lock()
+	defer learnState.Unlock()
+	learnLoadLocked()
+	n := len(learnState.entries)
+	learnState.entries = make(map[string]learnEntry)
+	learnState.seq = 0
+	if dir := getWorkingDir(); dir != "" {
+		_ = os.Remove(filepath.Join(dir, learnFileName))
+		_ = os.Remove(filepath.Join(dir, learnFileName+".tmp"))
+	}
+	mainLogger.Info("Learned egress table cleared (", n, " entries)")
+	return n
+}
+
 // learnedLevel is the read-only variant for UDP paths (no counting).
 func learnedLevel(domainKey, ipKey string) (exitLevel, bool) {
 	learnState.Lock()
@@ -385,8 +423,8 @@ func learnedLevel(domainKey, ipKey string) (exitLevel, bool) {
 		if key == "" || learnKeyNoise(key) {
 			continue
 		}
-		if e, ok := learnLookupLocked(key); ok && e.Level > best {
-			best = e.Level
+		if e, ok := learnLookupLocked(key); ok && clampLearnLevel(e.Level) > best {
+			best = clampLearnLevel(e.Level)
 		}
 	}
 	return best, false
@@ -439,7 +477,7 @@ func recordStrongFail(domainKey, ipKey string) {
 			continue
 		}
 		e.LastStrongAt = now
-		if e.Level < levelWarp {
+		if e.Level < maxLearnLevel() {
 			e.Level++
 		}
 		e.FailStreak = 0
@@ -467,7 +505,7 @@ func recordWeakFail(domainKey string) {
 	e := learnTouchEntryLocked(domainKey)
 	e.FailStreak++
 	if e.FailStreak >= 2 {
-		if e.Level < levelWarp {
+		if e.Level < maxLearnLevel() {
 			e.Level++
 		}
 		e.FailStreak = 0

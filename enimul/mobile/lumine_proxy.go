@@ -7,7 +7,6 @@ import (
 	"net/netip"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 
 	lumine "github.com/lzpls/enimul/internal/core"
@@ -16,7 +15,6 @@ import (
 	"github.com/miekg/dns"
 	"github.com/xjasonlyu/tun2socks/v2/metadata"
 	"github.com/xjasonlyu/tun2socks/v2/proxy/proto"
-	"golang.org/x/sys/unix"
 )
 
 type LumineProxy struct{}
@@ -132,20 +130,9 @@ func (p *LumineProxy) DialContext(ctx context.Context, m *metadata.Metadata) (re
 		targetPort = int(m.DstPort)
 	}
 	dialer := &net.Dialer{Timeout: lumine.DefaultDialTimeout(plan.Policy)}
-	// NAT64 candidates dial through public translators whose
-	// effective MTU is smaller and PMTUD is filtered on the way:
-	// TCP connects but large TLS flights blackhole (observed on
-	// device: connect answered, handshake dies). Clamp MSS so
-	// flights stay under the translated path MTU.
-	nat64Dialer := &net.Dialer{
-		Timeout: lumine.DefaultDialTimeout(plan.Policy),
-		Control: func(network, address string, c syscall.RawConn) error {
-			_ = c.Control(func(fd uintptr) {
-				_ = unix.SetsockoptInt(int(fd), unix.IPPROTO_TCP, unix.TCP_MAXSEG, 1220)
-			})
-			return nil
-		},
-	}
+	// Every NAT64 candidate dials through the MSS-clamped dialer shared
+	// with the node probe (see nat64_dial.go).
+	nat64Dialer := newNAT64Dialer(lumine.DefaultDialTimeout(plan.Policy))
 
 	// realHost is the underlying real IP behind a fake or
 	// NAT64-synthesized plan target.
@@ -198,20 +185,17 @@ func (p *LumineProxy) DialContext(ctx context.Context, m *metadata.Metadata) (re
 			// bytes, after dial and any proxy handshake have succeeded.
 			recordResponse(domainKey, ipKey, usedLevel)
 		})
-		if viaWarp || explicitAppRoute {
+		// Translated legs get reset on an unfragmented, SNI-bearing
+		// ClientHello (probe: handshake reset with SNI, success
+		// without), so every leg that egressed through a NAT64 node is
+		// record fragmented, explicit per-app NAT64 routes included.
+		wrapPlan, passthrough := legWrapPlan(plan, usedLevel, viaWarp, explicitAppRoute)
+		if passthrough {
 			// WrapTCPConn still performs the explicit SNI block check,
 			// but ModeDirect/ModeWarp writes the record unchanged. This
 			// keeps Block ahead of an app/WARP exit without applying
 			// lower-priority routing or desync transforms.
 			return lumine.WrapTCPConn(sc, plan, logger), nil
-		}
-		wrapPlan := plan
-		if usedLevel == levelNAT64 && wrapPlan.Policy.Mode != lumine.ModeTLSRF {
-			// Translated legs get reset on an unfragmented,
-			// SNI-bearing ClientHello (probe: handshake reset
-			// with SNI, success without); force record
-			// fragmentation on every NAT64 connection.
-			wrapPlan.Policy.Mode = lumine.ModeTLSRF
 		}
 		switch wrapPlan.Policy.Mode {
 		case lumine.ModeTTLD:
@@ -230,28 +214,12 @@ func (p *LumineProxy) DialContext(ctx context.Context, m *metadata.Metadata) (re
 		if len(targets) == 0 {
 			targets = []string{target}
 		}
-		var lastErr error
-		for i, cand := range targets {
-			d := dialer
-			if i < len(plan.NAT64Prefixes) {
-				d = nat64Dialer
-			}
-			c, err := d.DialContext(ctx, "tcp", cand)
-			if err == nil {
-				if i < len(plan.NAT64Prefixes) {
-					lumine.ReportNAT64DialResult(plan.NAT64Prefixes[i], true)
-				}
-				return c, cand, nil
-			}
-			lastErr = err
-			if i < len(plan.NAT64Prefixes) {
-				lumine.ReportNAT64DialResult(plan.NAT64Prefixes[i], false)
-				logger.Info("NAT64 node failed, trying next: ", plan.NAT64Prefixes[i], ": ", err)
-			} else if len(targets) > 1 && i+1 < len(targets) {
-				logger.Info("pinned host failed, trying next: ", cand, ": ", err)
-			}
+		conn, addr, err := dialCandidates(ctx, logger, targets, plan.NAT64Prefixes,
+			dialer, nat64Dialer, lumine.ReportNAT64DialResult)
+		if err != nil {
+			return nil, target, err
 		}
-		return nil, target, lastErr
+		return conn, addr, nil
 	}
 
 	dialSynth := func(ctx context.Context) (net.Conn, string, error) {
@@ -268,31 +236,14 @@ func (p *LumineProxy) DialContext(ctx context.Context, m *metadata.Metadata) (re
 			}
 			prefixes = mappedPrefixes
 		}
-		var lastErr error
-		for i, addr := range targets {
-			d := nat64Dialer
-			if i >= len(prefixes) {
-				// An empty pool deliberately falls back to the resolved
-				// IPv4 target rather than dropping the flow.
-				d = dialer
-			}
-			c, err := d.DialContext(ctx, "tcp", addr)
-			if err == nil {
-				if i < len(prefixes) {
-					lumine.ReportNAT64DialResult(prefixes[i], true)
-				}
-				return c, addr, nil
-			}
-			lastErr = err
-			if i < len(prefixes) {
-				lumine.ReportNAT64DialResult(prefixes[i], false)
-				logger.Info("NAT64 node failed, trying next: ", prefixes[i], ": ", err)
-			}
+		if len(targets) == 0 {
+			return nil, "", fmt.Errorf("NAT64: no candidates for %s", plan.TargetHost)
 		}
-		if lastErr == nil {
-			lastErr = fmt.Errorf("NAT64: no candidates for %s", plan.TargetHost)
-		}
-		return nil, "", lastErr
+		// An empty pool deliberately falls back to the resolved IPv4
+		// target (an ordinary, unclamped dial) rather than dropping the
+		// flow; candidates beyond the node list use the plain dialer.
+		return dialCandidates(ctx, logger, targets, prefixes,
+			dialer, nat64Dialer, lumine.ReportNAT64DialResult)
 	}
 
 	dialWarp := func(ctx context.Context) (net.Conn, string, error) {
@@ -394,12 +345,23 @@ func (p *LumineProxy) DialContext(ctx context.Context, m *metadata.Metadata) (re
 			conn, addr, derr := dialPlanTargets(fctx)
 			fcancel()
 			if derr == nil {
-				return finish(conn, levelDirect, false, addr)
+				// The plan's own targets are the NAT64 candidates of
+				// this route: the leg is still a translated one and
+				// keeps its ClientHello fragmentation.
+				used := levelDirect
+				if len(plan.NAT64Prefixes) > 0 {
+					used = levelNAT64
+				}
+				return finish(conn, used, false, addr)
 			}
 			return nil, serr
 		}
-		logger.Error("Learned NAT64 failed:", serr, " (escalating to WARP for ", domainKey, ")")
 		recordDialFailure(serr)
+		if !lumine.WarpEnabled() {
+			logger.Error("Learned NAT64 failed:", serr, " (WARP is off for ", domainKey, ")")
+			return nil, serr
+		}
+		logger.Error("Learned NAT64 failed:", serr, " (escalating to WARP for ", domainKey, ")")
 		wt := warpTargetOf()
 		fctx, fcancel := stageCtx()
 		wconn, werr := dialWarpTCP(fctx, wt)
@@ -427,14 +389,16 @@ func (p *LumineProxy) DialContext(ctx context.Context, m *metadata.Metadata) (re
 			if err2 == nil {
 				return finish(conn2, levelNAT64, false, addr2)
 			}
-			wt := warpTargetOf()
-			fctx, fcancel := stageCtx()
-			wconn, werr := dialWarpTCP(fctx, wt)
-			fcancel()
-			if werr == nil {
-				return finish(wconn, levelWarp, true, wt)
+			if lumine.WarpEnabled() {
+				wt := warpTargetOf()
+				fctx, fcancel := stageCtx()
+				wconn, werr := dialWarpTCP(fctx, wt)
+				fcancel()
+				if werr == nil {
+					return finish(wconn, levelWarp, true, wt)
+				}
+				logger.Error("WARP fallback failed:", werr)
 			}
-			logger.Error("WARP fallback failed:", werr)
 		}
 		logger.Error("Connection failed:", derr)
 		return nil, derr

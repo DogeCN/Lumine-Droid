@@ -454,18 +454,29 @@ private fun ProfileDialog(
 }
 
 private suspend fun nat64ProbeLabel(prefix: String): String = withContext(Dispatchers.IO) {
-    val raw = runCatching { Mobile.testNAT64Node(prefix) }.getOrNull()
-    if (raw.isNullOrBlank()) return@withContext "连接失败"
-    val result = runCatching { JSONObject(raw) }.getOrNull() ?: return@withContext "连接失败"
+    nat64ProbeLabelOf(runCatching { Mobile.testNAT64Node(prefix) }.getOrNull())
+}
+
+/**
+ * Chip label for a NAT64 probe result. ok/rtt_ms/error are the result under
+ * the current fragmentation policy; hint `sni_filtered` means only the
+ * reference probe without SNI got through.
+ */
+internal fun nat64ProbeLabelOf(raw: String?): String {
+    if (raw.isNullOrBlank()) return "连接失败"
+    val result = runCatching { JSONObject(raw) }.getOrNull() ?: return "连接失败"
     if (result.optBoolean("ok")) {
         val rtt = result.optLong("rtt_ms", -1)
-        return@withContext if (rtt >= 0) "${rtt}ms" else "已连接"
+        return if (rtt >= 0) "${rtt}ms" else "已连接"
     }
+    if (result.optString("hint") == "sni_filtered") return "仅无SNI可达"
     val error = result.optString("error", "连接失败")
-    when {
-        "unreachable" in error.lowercase() || "network is unreachable" in error.lowercase() -> "无IPv6路由"
-        "timeout" in error.lowercase() || "timed out" in error.lowercase() -> "超时"
-        "certificate" in error.lowercase() || "pkix" in error.lowercase() -> "证书失败"
+    val lower = error.lowercase()
+    return when {
+        "unreachable" in lower -> "无IPv6路由"
+        "timeout" in lower || "timed out" in lower -> "超时"
+        "certificate" in lower || "pkix" in lower -> "证书失败"
+        "reset" in lower -> "连接重置"
         else -> error
     }
 }

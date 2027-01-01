@@ -188,7 +188,7 @@ func StartLumine(fd int, configName string) (ret string) {
 		return fmt.Sprintf("engine start error: %v", err)
 	}
 	isRunning = true
-	startWarpRoute(getWorkingDir())
+	applyWarpSwitch()
 
 	return ""
 }
@@ -291,6 +291,7 @@ func ReloadLumine(configName string) (ret string) {
 	// mid-session save while traffic kept flowing).
 	lumine.SetLogWriter(&LogWriter{})
 	setLogFilesEnabled(true)
+	applyWarpSwitch()
 	mainLogger.Info("config reloaded: ", configName)
 	return ""
 }

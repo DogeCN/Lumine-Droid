@@ -36,6 +36,18 @@ func init() {
 // ShouldBlockUDP443 reports the global UDP/443 drop switch.
 func ShouldBlockUDP443() bool { return globalBlockUDP443.Load() }
 
+// warpDisabled is the top-level WARP switch, stored inverted so the zero
+// value keeps WARP on: existing configs (no warp_enabled key) behave as
+// before. Refreshed by every LoadConfig, including hot reloads.
+var warpDisabled atomic.Bool
+
+// WarpEnabled reports the global WARP switch. Off means the WARP tunnel is
+// not run and learning never escalates to it.
+func WarpEnabled() bool { return !warpDisabled.Load() }
+
+// SetWarpEnabled overrides the WARP switch until the next LoadConfig.
+func SetWarpEnabled(on bool) { warpDisabled.Store(!on) }
+
 // BlockUDP443Effective resolves the per-rule UDP/443 override
 // against the global switch: an explicit per-rule value wins,
 // unset follows the global.
@@ -72,16 +84,19 @@ type Config struct {
 	IpPolicies       map[string]Policy  `json:"ip_policies"`
 	NAT64Nodes       []NAT64Node        `json:"nat64_nodes,omitempty"`
 	BlockUDP443      bool               `json:"block_udp_443,omitempty"`
+	WarpEnabled      bool               `json:"warp_enabled"`
 }
 
-// UnmarshalJSON gives the top-level UDP/443 switch a true default when
-// the field is absent or null. The alias avoids recursively invoking this
-// method while the shadowed pointer distinguishes an explicit false.
+// UnmarshalJSON gives the top-level UDP/443 and WARP switches a true
+// default when the field is absent or null. The alias avoids recursively
+// invoking this method while the shadowed pointers distinguish an explicit
+// false.
 func (c *Config) UnmarshalJSON(data []byte) error {
 	type configAlias Config
 	aux := struct {
 		*configAlias
 		BlockUDP443 *bool `json:"block_udp_443"`
+		WarpEnabled *bool `json:"warp_enabled"`
 	}{configAlias: (*configAlias)(c)}
 	if err := json.Unmarshal(data, &aux); err != nil {
 		return err
@@ -90,6 +105,11 @@ func (c *Config) UnmarshalJSON(data []byte) error {
 		c.BlockUDP443 = true
 	} else {
 		c.BlockUDP443 = *aux.BlockUDP443
+	}
+	if aux.WarpEnabled == nil {
+		c.WarpEnabled = true
+	} else {
+		c.WarpEnabled = *aux.WarpEnabled
 	}
 	return nil
 }
@@ -241,9 +261,16 @@ func LoadConfig(filePath string) (string, string, error) {
 		return "", "", err
 	}
 
-	globalBlockUDP443.Store(conf.BlockUDP443)
+	conf.publishSwitches()
 
 	return conf.Socks5Addr, conf.HttpAddr, nil
+}
+
+// publishSwitches installs the top-level on/off switches of a freshly
+// loaded config (hot reloads included).
+func (c *Config) publishSwitches() {
+	globalBlockUDP443.Store(c.BlockUDP443)
+	warpDisabled.Store(!c.WarpEnabled)
 }
 
 // for freelru

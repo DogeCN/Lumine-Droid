@@ -1,9 +1,22 @@
 package mobile
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
+
+	lumine "github.com/lzpls/enimul/internal/core"
 )
+
+// setWarpSwitchForTest flips the global WARP switch and restores the
+// previous value when the test ends.
+func setWarpSwitchForTest(t *testing.T, on bool) {
+	t.Helper()
+	prev := lumine.WarpEnabled()
+	lumine.SetWarpEnabled(on)
+	t.Cleanup(func() { lumine.SetWarpEnabled(prev) })
+}
 
 func resetLearnState(t *testing.T) {
 	t.Helper()
@@ -145,5 +158,96 @@ func TestLearnPersistenceRoundTrip(t *testing.T) {
 	learnState.Unlock()
 	if lvl, _ := learnedLevel("persist.example", ""); lvl != levelNAT64 {
 		t.Fatalf("after reload level=%d want NAT64", lvl)
+	}
+}
+
+func TestClearLearnedEntriesForgetsTableAndFile(t *testing.T) {
+	resetLearnState(t)
+	recordStrongFail("example.com", "93.184.216.34")
+	if lvl, _ := learnedLevel("example.com", ""); lvl != levelNAT64 {
+		t.Fatalf("setup: level=%d want NAT64", lvl)
+	}
+	file := filepath.Join(getWorkingDir(), learnFileName)
+	if _, err := os.Stat(file); err != nil {
+		t.Fatalf("learning table was not persisted: %v", err)
+	}
+
+	if n := ClearLearnedEntries(); n != 2 {
+		t.Fatalf("ClearLearnedEntries() = %d, want the 2 entries (domain and ip)", n)
+	}
+	if got := LearnedEntriesSnapshot(); len(got) != 0 {
+		t.Fatalf("entries after clear: %+v", got)
+	}
+	if lvl, _ := learnedLevel("example.com", "93.184.216.34"); lvl != levelDirect {
+		t.Fatalf("level after clear = %d, want direct", lvl)
+	}
+	if _, err := os.Stat(file); !os.IsNotExist(err) {
+		t.Fatalf("learning file still on disk after clear: %v", err)
+	}
+	if n := ClearLearnedEntries(); n != 0 {
+		t.Fatalf("second clear dropped %d entries", n)
+	}
+}
+
+func TestClearLearnedEntriesWorksInsideGraceWindow(t *testing.T) {
+	resetLearnState(t)
+	recordStrongFail("grace.example", "")
+	learnEngineStarted() // a restart or network change freezes learning writes
+	if n := ClearLearnedEntries(); n != 1 {
+		t.Fatalf("ClearLearnedEntries() = %d, want 1", n)
+	}
+	if _, err := os.Stat(filepath.Join(getWorkingDir(), learnFileName)); !os.IsNotExist(err) {
+		t.Fatalf("clear must also remove the file during grace: %v", err)
+	}
+	// The next process start must not resurrect the cleared table.
+	learnState.Lock()
+	learnState.loaded = false
+	learnState.Unlock()
+	if got := LearnedEntriesSnapshot(); len(got) != 0 {
+		t.Fatalf("cleared entries came back from disk: %+v", got)
+	}
+}
+
+func TestWarpSwitchOffCapsTheLearningLadder(t *testing.T) {
+	resetLearnState(t)
+	// Learn up to WARP while the switch is on.
+	recordStrongFail("cap.example", "")
+	learnState.Lock()
+	e := learnState.entries["cap.example"]
+	e.LastStrongAt = time.Now().Add(-time.Minute).Unix()
+	learnState.entries["cap.example"] = e
+	learnState.Unlock()
+	recordStrongFail("cap.example", "")
+	if lvl, _ := learnedLevel("cap.example", ""); lvl != levelWarp {
+		t.Fatalf("setup: level=%d want WARP", lvl)
+	}
+
+	setWarpSwitchForTest(t, false)
+	if lvl, _ := learnedLevel("cap.example", ""); lvl != levelNAT64 {
+		t.Fatalf("WARP off: level=%d, want the ladder capped at NAT64", lvl)
+	}
+	if lvl, _ := learnDecision("cap.example", ""); lvl != levelNAT64 {
+		t.Fatalf("WARP off: decision level=%d, want NAT64", lvl)
+	}
+
+	// A new strong failure must not climb past NAT64 either.
+	recordStrongFail("fresh.example", "")
+	learnState.Lock()
+	f := learnState.entries["fresh.example"]
+	f.LastStrongAt = time.Now().Add(-time.Minute).Unix()
+	learnState.entries["fresh.example"] = f
+	learnState.Unlock()
+	recordStrongFail("fresh.example", "")
+	learnState.Lock()
+	stored := learnState.entries["fresh.example"].Level
+	learnState.Unlock()
+	if stored != levelNAT64 {
+		t.Fatalf("WARP off: stored level=%d, want NAT64", stored)
+	}
+
+	// Switching WARP back on restores what was learned.
+	setWarpSwitchForTest(t, true)
+	if lvl, _ := learnedLevel("cap.example", ""); lvl != levelWarp {
+		t.Fatalf("WARP on again: level=%d want WARP", lvl)
 	}
 }

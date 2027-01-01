@@ -63,3 +63,47 @@ func TestPolicyBlockUDP443Effective(t *testing.T) {
 		}
 	}
 }
+
+func TestConfigWarpEnabledDefaultTrue(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		json string
+		want bool
+	}{
+		{"missing", `{}`, true},
+		{"null", `{"warp_enabled":null}`, true},
+		{"explicit false", `{"warp_enabled":false}`, false},
+		{"explicit true", `{"warp_enabled":true}`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var conf Config
+			if err := json.Unmarshal([]byte(tc.json), &conf); err != nil {
+				t.Fatal(err)
+			}
+			if conf.WarpEnabled != tc.want {
+				t.Fatalf("WarpEnabled = %v, want %v", conf.WarpEnabled, tc.want)
+			}
+		})
+	}
+}
+
+func TestWarpSwitchFollowsLoadedConfig(t *testing.T) {
+	old := warpDisabled.Load()
+	defer warpDisabled.Store(old)
+	load := func(body string) {
+		t.Helper()
+		var conf Config
+		if err := json.Unmarshal([]byte(body), &conf); err != nil {
+			t.Fatal(err)
+		}
+		conf.publishSwitches()
+	}
+	load(`{"warp_enabled": false}`)
+	if WarpEnabled() {
+		t.Fatal("warp_enabled=false must turn the global WARP switch off")
+	}
+	load(`{}`)
+	if !WarpEnabled() {
+		t.Fatal("an absent warp_enabled must keep WARP on")
+	}
+}

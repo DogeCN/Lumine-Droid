@@ -279,12 +279,15 @@ func planNat64Candidates(logger log.Logger, host string, p *Policy) (mapped []st
 	return mapped, used, nil
 }
 
-// NAT64SynthesizeFor maps host (an IPv4 literal) across the healthy
-// pool in effective trial order (health, load-balance shuffle and
-// the failover gate all applied), for dialers that reached NAT64
-// egress by learning rather than by policy opt-in. The returned
-// prefixes parallel addrs for ReportNAT64DialResult.
+// NAT64SynthesizeFor maps host across the healthy pool in effective
+// trial order (health, load-balance shuffle and the failover gate all
+// applied), for dialers that reached NAT64 egress by learning rather
+// than by policy opt-in. host is an IPv4 literal, or an address a DNS64
+// resolver already synthesized under the well-known or a pool prefix,
+// whose embedded IPv4 is re-mapped. The returned prefixes parallel
+// addrs for ReportNAT64DialResult.
 func NAT64SynthesizeFor(host string) (addrs []string, prefixes []string) {
+	host = nat64EmbeddedIPv4(host)
 	for _, prefix := range nat64CandidatePrefixes(&Policy{NAT64: BoolTrue}) {
 		if m, ok := mapNAT64Addr(host, prefix); ok && m != host {
 			addrs = append(addrs, m)
