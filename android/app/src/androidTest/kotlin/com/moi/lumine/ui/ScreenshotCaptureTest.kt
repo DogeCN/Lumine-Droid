@@ -460,7 +460,11 @@ class ScreenshotCaptureTest {
         var scheme by mutableStateOf<ColorScheme?>(null)
         composeRule.setContent {
             LumineTheme(darkTheme = dark, dynamicColor = dynamic) {
-                SideEffect { scheme = MaterialTheme.colorScheme }
+                // MaterialTheme.colorScheme is a @Composable getter: read it
+                // during composition, publish it from the (non-composable)
+                // SideEffect lambda.
+                val current = MaterialTheme.colorScheme
+                SideEffect { scheme = current }
                 Surface(modifier = Modifier.fillMaxSize()) {}
             }
         }
