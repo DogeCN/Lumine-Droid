@@ -3,86 +3,81 @@ package com.moi.lumine.ui
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.runtime.Composable
-import androidx.compose.ui.Modifier
-import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.border
-import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.lazy.grid.rememberLazyGridState
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.Text
-import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.ui.draw.clip
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items as gridItems
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
+import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
+import androidx.compose.foundation.lazy.staggeredgrid.items as staggeredItems
+import androidx.compose.material3.ColorScheme
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.test.onNodeWithTag
-import androidx.compose.ui.test.performTouchInput
-import com.moi.lumine.ui.components.BrushController
-import com.moi.lumine.ui.components.selectionBrush
-import sh.calvin.reorderable.ReorderableItem
-import sh.calvin.reorderable.rememberReorderableLazyListState
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.moi.lumine.model.DnsUpstream
+import com.moi.lumine.ui.screens.AppExitState
 import com.moi.lumine.ui.screens.DnsNodeCard
 import com.moi.lumine.ui.screens.Nat64Profile
 import com.moi.lumine.ui.screens.Nat64ProfileCard
 import com.moi.lumine.ui.screens.OptionChips
+import com.moi.lumine.ui.screens.RoutingAppCard
+import com.moi.lumine.ui.screens.RoutingAppInfo
 import com.moi.lumine.ui.screens.RuleCard
-import com.moi.lumine.ui.screens.StatusCard
 import com.moi.lumine.ui.screens.SectionCaption
 import com.moi.lumine.ui.screens.SettingsCard
+import com.moi.lumine.ui.screens.StatusCard
 import com.moi.lumine.ui.screens.SwitchRow
 import com.moi.lumine.ui.screens.ValueRow
 import com.moi.lumine.ui.theme.LumineTheme
+import sh.calvin.reorderable.ReorderableItem
+import sh.calvin.reorderable.rememberReorderableLazyListState
 import java.io.File
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
- * Visual tuning loop: renders representative components on the
- * emulator and writes PNGs to the app's external files dir. The
- * instrumentation workflow pulls them via adb into the
- * android-instrumentation-results artifact for human/agent review.
- * These are not golden-image assertions — capture failures are the
- * only way this test goes red.
- *
- * One scene per @Test: the compose rule allows a single setContent
- * per activity instance, so captures cannot share one test method.
+ * Emulator visual checks. Each test captures the real components into the
+ * debug app's files directory; CI pulls those PNGs as an artifact. These are
+ * visual review captures, not golden-image assertions.
  */
 @RunWith(AndroidJUnit4::class)
 class ScreenshotCaptureTest {
     @get:Rule
     val composeRule = createAndroidComposeRule<ComponentActivity>()
 
-    private fun capture(name: String, dark: Boolean = false, content: @Composable () -> Unit) {
+    private fun capture(
+        name: String,
+        dark: Boolean = false,
+        dynamicColor: Boolean = false,
+        content: @Composable () -> Unit
+    ) {
         val activity = composeRule.activity
         composeRule.setContent {
-            LumineTheme(darkTheme = dark, dynamicColor = false) {
+            LumineTheme(darkTheme = dark, dynamicColor = dynamicColor) {
                 Surface(
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background
@@ -94,6 +89,10 @@ class ScreenshotCaptureTest {
             }
         }
         composeRule.waitForIdle()
+        writeScreenshot(activity, name)
+    }
+
+    private fun writeScreenshot(activity: ComponentActivity, name: String) {
         val decor = activity.window.decorView
         val width = decor.width
         val height = decor.height
@@ -101,9 +100,6 @@ class ScreenshotCaptureTest {
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         try {
             decor.draw(Canvas(bitmap))
-            // Internal files dir is the reliable channel (pullable via
-            // run-as on debuggable builds regardless of sdcard path
-            // quirks); mirror to external files dir best-effort.
             val dirs = listOfNotNull(
                 activity.filesDir?.let { File(it, "screenshots") },
                 activity.getExternalFilesDir(null)?.let { File(it, "screenshots") }
@@ -129,13 +125,7 @@ class ScreenshotCaptureTest {
     @Test
     fun captureRuleCardEnabled() {
         capture("rule_card_enabled") {
-            RuleCard(
-                ruleKey = "*.example.com",
-                enabled = true,
-                selected = false,
-                onClick = {},
-                onLongClick = {}
-            )
+            RuleCard("*.example.com", enabled = true, selected = false, onClick = {}, onLongClick = {})
         }
     }
 
@@ -143,7 +133,7 @@ class ScreenshotCaptureTest {
     fun captureRuleCardDisabledSelected() {
         capture("rule_card_disabled_selected") {
             RuleCard(
-                ruleKey = "very.long.domain.name.that.keeps.going.example.com",
+                "very.long.domain.name.that.keeps.going.example.com",
                 enabled = false,
                 selected = true,
                 onClick = {},
@@ -160,7 +150,7 @@ class ScreenshotCaptureTest {
                 typeLabel = "Cloudflare DoH",
                 result = "12 ms",
                 dragHandleModifier = Modifier,
-                onClick = {},
+                onClick = {}
             )
         }
     }
@@ -173,7 +163,7 @@ class ScreenshotCaptureTest {
                 typeLabel = "UDP",
                 result = "连接失败：i/o timeout",
                 dragHandleModifier = Modifier,
-                onClick = {},
+                onClick = {}
             )
         }
     }
@@ -182,11 +172,11 @@ class ScreenshotCaptureTest {
     fun captureNat64Card() {
         capture("nat64_card") {
             Nat64ProfileCard(
-                profile = Nat64Profile("1", "主网关", "64:ff9b:1::/48"),
-                resultLabel = "8 ms · 出口 2a09:bac5::1",
+                profile = Nat64Profile("64:ff9b:1::/48", "主网关", "64:ff9b:1::/48"),
+                resultLabel = "8 ms",
                 testing = false,
                 dragHandleModifier = Modifier,
-                onClick = {},
+                onClick = {}
             )
         }
     }
@@ -219,24 +209,14 @@ class ScreenshotCaptureTest {
     @Test
     fun captureStatusCardConnected() {
         capture("status_card_connected") {
-            StatusCard(
-                isConnected = true,
-                statusMessage = "代理运行中",
-                isBusy = false,
-                onClick = {}
-            )
+            StatusCard(true, "代理运行中", isBusy = false, onClick = {})
         }
     }
 
     @Test
     fun captureStatusCardIdle() {
         capture("status_card_idle") {
-            StatusCard(
-                isConnected = false,
-                statusMessage = "点此启动服务",
-                isBusy = false,
-                onClick = {}
-            )
+            StatusCard(false, "点此启动服务", isBusy = false, onClick = {})
         }
     }
 
@@ -248,7 +228,33 @@ class ScreenshotCaptureTest {
                 typeLabel = "Cloudflare DoH",
                 result = "12 ms",
                 dragHandleModifier = Modifier,
-                onClick = {},
+                onClick = {}
+            )
+        }
+    }
+
+    @Test
+    fun captureDnsCardDynamicLight() {
+        capture("dns_card_dynamic_light", dynamicColor = true) {
+            DnsNodeCard(
+                upstream = DnsUpstream("https", "https://dns.example.com/dns-query"),
+                typeLabel = "Cloudflare DoH",
+                result = "12 ms",
+                dragHandleModifier = Modifier,
+                onClick = {}
+            )
+        }
+    }
+
+    @Test
+    fun captureDnsCardDynamicDark() {
+        capture("dns_card_dynamic_dark", dark = true, dynamicColor = true) {
+            DnsNodeCard(
+                upstream = DnsUpstream("https", "https://dns.example.com/dns-query"),
+                typeLabel = "Cloudflare DoH",
+                result = "12 ms",
+                dragHandleModifier = Modifier,
+                onClick = {}
             )
         }
     }
@@ -256,76 +262,49 @@ class ScreenshotCaptureTest {
     @Test
     fun captureDnsCardFullWidth() {
         capture("dns_card_full_width") {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                DnsNodeCard(
-                    upstream = DnsUpstream("https", "one.one.one.one"),
-                    typeLabel = "Cloudflare DoH",
-                    result = null,
-                    dragHandleModifier = Modifier,
-                    onClick = {},
-                )
-            }
-        }
-    }
-    // Gesture harness replicating the DNS screen structure exactly
-    // (LazyColumn + ReorderableItem + DnsNodeCard + container brush)
-    // so selection painting regressions become visible in the
-    // screenshot-lab captures instead of only on a physical device.
-    @Composable
-    private fun BrushHarness(initial: Set<Int>?) {
-        var selectedIds by remember { mutableStateOf(initial) }
-        val entries = remember {
-            (0 until 8).map { it to DnsUpstream("https", "https://dns$it.example.com/dns-query") }
-        }
-        val lazyListState = rememberLazyListState()
-        val reorderableState = rememberReorderableLazyListState(lazyListState) { _, _ -> }
-        fun toggle(id: Int) {
-            val sel = selectedIds
-            if (sel == null) {
-                selectedIds = setOf(id)
-                return
-            }
-            val next = if (id in sel) sel - id else sel + id
-            selectedIds = next.takeIf { it.isNotEmpty() }
-        }
-        val brush = remember {
-            BrushController<Int>(
-                rects = {
-                    val info = lazyListState.layoutInfo
-                    val width = info.viewportSize.width.toFloat()
-                    info.visibleItemsInfo.mapNotNull { vi ->
-                        entries.getOrNull(vi.index)?.let { entry ->
-                            entry.first to Rect(
-                                0f,
-                                vi.offset.toFloat(),
-                                width,
-                                (vi.offset + vi.size).toFloat()
-                            )
-                        }
-                    }
-                },
-                selected = { selectedIds },
-                onChange = { selectedIds = it }
+            DnsNodeCard(
+                upstream = DnsUpstream("https", "one.one.one.one"),
+                typeLabel = "Cloudflare DoH",
+                result = null,
+                dragHandleModifier = Modifier,
+                onClick = {}
             )
         }
+    }
+
+    @OptIn(ExperimentalFoundationApi::class)
+    @Composable
+    private fun DnsListHarness(initial: Set<Int>?) {
+        var selected by remember { mutableStateOf(initial) }
+        val entries = remember {
+            (0 until 6).map { it to DnsUpstream("https", "https://dns$it.example.com/dns-query") }
+        }
+        val listState = rememberLazyListState()
+        val reorderableState = rememberReorderableLazyListState(listState) { _, _ -> }
+        fun toggle(id: Int) {
+            val current = selected
+            val next = when {
+                current == null -> setOf(id)
+                id in current -> current - id
+                else -> current + id
+            }
+            selected = next.takeIf { it.isNotEmpty() }
+        }
         LazyColumn(
-            state = lazyListState,
-            modifier = Modifier
-                .fillMaxSize()
-                .testTag("brushList")
-                .selectionBrush(brush),
-            contentPadding = PaddingValues(16.dp),
+            state = listState,
+            modifier = Modifier.fillMaxWidth().height(560.dp),
+            contentPadding = PaddingValues(bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            itemsIndexed(entries, key = { _, e -> e.first }) { _, entry ->
+            itemsIndexed(entries, key = { _, entry -> entry.first }) { _, entry ->
                 ReorderableItem(reorderableState, key = entry.first) {
                     DnsNodeCard(
                         upstream = entry.second,
-                        typeLabel = "https",
-                        result = null,
+                        typeLabel = "DoH",
+                        result = if (entry.first == 0) "12 ms" else null,
                         dragHandleModifier = Modifier.draggableHandle(onDragStopped = {}),
-                        selected = selectedIds?.contains(entry.first) == true,
-                        onClick = { if (selectedIds != null) toggle(entry.first) },
+                        selected = selected?.contains(entry.first) == true,
+                        onClick = { if (selected != null) toggle(entry.first) },
                         onLongClick = { toggle(entry.first) }
                     )
                 }
@@ -333,212 +312,192 @@ class ScreenshotCaptureTest {
         }
     }
 
-    // Replica of the app-routing screen structure (two-column grid,
-    // cards with a clickable exit capsule child, container brush):
-    // the app page historically ignored brush gestures while the
-    // list screens worked, so the grid path gets its own capture.
+    @Test
+    fun captureDnsListSelected() {
+        capture("dns_list_selected") { DnsListHarness(initial = setOf(0, 2)) }
+    }
+
     @OptIn(ExperimentalFoundationApi::class)
     @Composable
-    private fun BrushGridHarness(initial: Set<String>?) {
+    private fun Nat64ListHarness(initial: Set<String>?) {
         var selected by remember { mutableStateOf(initial) }
-        val apps = remember { (0 until 10).map { "com.example.app$it" to "应用 $it" } }
-        val currentApps by rememberUpdatedState(apps)
-        val gridState = rememberLazyGridState()
-        val brush = remember {
-            BrushController<String>(
-                rects = {
-                    gridState.layoutInfo.visibleItemsInfo.mapNotNull { info ->
-                        currentApps.getOrNull(info.index)?.let { app ->
-                            app.first to Rect(
-                                info.offset.x.toFloat(),
-                                info.offset.y.toFloat(),
-                                (info.offset.x + info.size.width).toFloat(),
-                                (info.offset.y + info.size.height).toFloat()
-                            )
-                        }
-                    }
-                },
-                selected = { selected },
-                onChange = { selected = it }
+        val profiles = remember {
+            listOf(
+                Nat64Profile("64:ff9b::/96", "主网关", "64:ff9b::/96"),
+                Nat64Profile("64:ff9b:1::/48", "备网关", "64:ff9b:1::/48"),
+                Nat64Profile("2001:db8::/96", "测试网关", "2001:db8::/96")
             )
         }
-        fun toggle(pkg: String) {
-            val sel = selected
-            if (sel == null) {
-                selected = setOf(pkg)
-                return
+        val listState = rememberLazyListState()
+        val reorderableState = rememberReorderableLazyListState(listState) { _, _ -> }
+        fun toggle(id: String) {
+            val current = selected
+            val next = when {
+                current == null -> setOf(id)
+                id in current -> current - id
+                else -> current + id
             }
-            val next = if (pkg in sel) sel - pkg else sel + pkg
+            selected = next.takeIf { it.isNotEmpty() }
+        }
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxWidth().height(560.dp),
+            contentPadding = PaddingValues(bottom = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            itemsIndexed(profiles, key = { _, profile -> profile.id }) { _, profile ->
+                ReorderableItem(reorderableState, key = profile.id) {
+                    Nat64ProfileCard(
+                        profile = profile,
+                        resultLabel = if (profile.id == profiles.first().id) "18 ms" else null,
+                        testing = false,
+                        dragHandleModifier = Modifier.draggableHandle(onDragStopped = {}),
+                        selected = selected?.contains(profile.id) == true,
+                        onClick = { if (selected != null) toggle(profile.id) },
+                        onLongClick = { toggle(profile.id) }
+                    )
+                }
+            }
+        }
+    }
+
+    @Test
+    fun captureNat64ListSelected() {
+        capture("nat64_list_selected") {
+            Nat64ListHarness(initial = setOf("64:ff9b::/96"))
+        }
+    }
+
+    @Composable
+    private fun RoutingGridHarness(initial: Set<String>?) {
+        var selected by remember { mutableStateOf(initial) }
+        val apps = remember {
+            (0 until 6).map { RoutingAppInfo("应用 $it", "com.example.app$it") }
+        }
+        val gridState = rememberLazyGridState()
+        fun toggle(pkg: String) {
+            val current = selected
+            val next = when {
+                current == null -> setOf(pkg)
+                pkg in current -> current - pkg
+                else -> current + pkg
+            }
             selected = next.takeIf { it.isNotEmpty() }
         }
         LazyVerticalGrid(
             columns = GridCells.Fixed(2),
             state = gridState,
-            modifier = Modifier
-                .fillMaxSize()
-                .testTag("brushGrid")
-                .selectionBrush(brush),
+            modifier = Modifier.fillMaxWidth().height(560.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
-            contentPadding = PaddingValues(16.dp)
+            contentPadding = PaddingValues(bottom = 16.dp)
         ) {
-            items(items = apps, key = { it.first }) { app ->
-                val isSelected = selected?.contains(app.first) == true
-                val scheme = MaterialTheme.colorScheme
-                Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .then(
-                            if (isSelected) {
-                                Modifier.border(1.5.dp, scheme.primary, MaterialTheme.shapes.extraLarge)
-                            } else {
-                                Modifier
-                            }
-                        )
-                        .clip(MaterialTheme.shapes.extraLarge)
-                        .combinedClickable(
-                            onClick = { if (selected != null) toggle(app.first) },
-                            onLongClick = { selected = setOf(app.first) }
-                        ),
-                    shape = MaterialTheme.shapes.extraLarge,
-                    colors = CardDefaults.cardColors(
-                        containerColor = if (isSelected) scheme.primaryContainer else scheme.surfaceContainer
-                    ),
-                    elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
-                ) {
-                    Column(modifier = Modifier.padding(12.dp)) {
-                        Text(app.second, style = MaterialTheme.typography.bodyLarge, maxLines = 1)
-                        Text(app.first, style = MaterialTheme.typography.bodySmall, maxLines = 1)
-                        Spacer(modifier = Modifier.height(10.dp))
-                        Surface(
-                            onClick = {},
-                            shape = MaterialTheme.shapes.extraLarge,
-                            color = scheme.surfaceContainerHigh
-                        ) {
-                            Text(
-                                "跟随",
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                                style = MaterialTheme.typography.labelMedium
-                            )
-                        }
-                    }
-                }
+            gridItems(apps, key = { it.packageName }) { app ->
+                RoutingAppCard(
+                    app = app,
+                    state = if (app.packageName.endsWith("1")) AppExitState.WARP else AppExitState.FOLLOW,
+                    selected = selected?.contains(app.packageName) == true,
+                    onCycle = {},
+                    onClick = { if (selected != null) toggle(app.packageName) },
+                    onLongClick = { toggle(app.packageName) }
+                )
             }
         }
     }
 
-    // Two-phase touch injection with the test clock held still
-    // between phases: phase 1 presses, the clock advances past the
-    // long-press timeout (detectors' withTimeoutOrNull timers run
-    // on the test clock), phase 2 drags and releases. A single
-    // performTouchInput block cannot express this reliably.
-    private fun captureAfterGesture(
-        name: String,
-        tag: String,
-        downPhase: (Float, Float) -> androidx.compose.ui.test.TouchInjectionScope.() -> Unit,
-        dragPhase: (Float, Float) -> androidx.compose.ui.test.TouchInjectionScope.() -> Unit,
-        content: @Composable () -> Unit
-    ) {
-        val activity = composeRule.activity
+    @Test
+    fun captureRoutingGridSelected() {
+        capture("routing_grid_selected") {
+            RoutingGridHarness(initial = setOf("com.example.app1"))
+        }
+    }
+
+    @Test
+    fun captureRoutingGridDynamicDark() {
+        capture("routing_grid_dynamic_dark", dark = true, dynamicColor = true) {
+            RoutingGridHarness(initial = setOf("com.example.app1"))
+        }
+    }
+
+    @Composable
+    private fun RuleListHarness() {
+        val rules = listOf("*.example.com", "very.long.domain.name.that.keeps.going.example.com", "192.0.2.0/24")
+        LazyVerticalStaggeredGrid(
+            columns = StaggeredGridCells.Fixed(2),
+            modifier = Modifier.fillMaxWidth().height(360.dp),
+            contentPadding = PaddingValues(bottom = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalItemSpacing = 8.dp
+        ) {
+            staggeredItems(rules, key = { it }) { rule ->
+                RuleCard(
+                    ruleKey = rule,
+                    enabled = rule != rules[1],
+                    selected = rule == rules[0],
+                    onClick = {},
+                    onLongClick = {}
+                )
+            }
+        }
+    }
+
+    @Test
+    fun captureRuleListSelected() {
+        capture("rule_list_selected") { RuleListHarness() }
+    }
+
+    @Test
+    fun captureRuleListDynamicDark() {
+        capture("rule_list_dynamic_dark", dark = true, dynamicColor = true) { RuleListHarness() }
+    }
+
+    /** Check the actual roles used by cards, not just the PNGs. */
+    @Test
+    fun colorSchemesMeetContrast() {
+        var dark by mutableStateOf(false)
+        var dynamic by mutableStateOf(false)
+        var scheme by mutableStateOf<ColorScheme?>(null)
         composeRule.setContent {
-            LumineTheme(darkTheme = false, dynamicColor = false) {
-                Surface(
-                    modifier = Modifier.fillMaxSize(),
-                    color = MaterialTheme.colorScheme.background
-                ) {
-                    content()
-                }
+            LumineTheme(darkTheme = dark, dynamicColor = dynamic) {
+                SideEffect { scheme = MaterialTheme.colorScheme }
+                Surface(modifier = Modifier.fillMaxSize()) {}
             }
         }
-        composeRule.waitForIdle()
-        val bounds = composeRule.onNodeWithTag(tag).fetchSemanticsNode()!!.boundsInRoot
-        val w = bounds.width
-        val h = bounds.height
-        composeRule.mainClock.autoAdvance = false
-        try {
-            composeRule.onNodeWithTag(tag).performTouchInput(downPhase(w, h))
-            composeRule.mainClock.advanceTimeBy(700)
-            composeRule.onNodeWithTag(tag).performTouchInput(dragPhase(w, h))
-        } finally {
-            composeRule.mainClock.autoAdvance = true
-        }
-        composeRule.waitForIdle()
-        val decor = activity.window.decorView
-        val width = decor.width
-        val height = decor.height
-        check(width > 0 && height > 0) { "decorView has no size" }
-        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-        try {
-            decor.draw(Canvas(bitmap))
-            val dirs = listOfNotNull(
-                activity.filesDir?.let { File(it, "screenshots") },
-                activity.getExternalFilesDir(null)?.let { File(it, "screenshots") }
-            )
-            var wrote = false
-            for (dir in dirs) {
-                runCatching {
-                    dir.mkdirs()
-                    File(dir, "$name.png").outputStream().use { out ->
-                        check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) {
-                            "PNG compress failed"
-                        }
-                    }
-                    wrote = true
-                }
+        val combinations = listOf(
+            false to false,
+            false to true,
+            true to false,
+            true to true
+        )
+        for ((darkMode, dynamicMode) in combinations) {
+            composeRule.runOnIdle {
+                dark = darkMode
+                dynamic = dynamicMode
             }
-            check(wrote) { "no writable screenshots dir" }
-        } finally {
-            bitmap.recycle()
+            composeRule.waitForIdle()
+            val current = scheme ?: error("color scheme was not published")
+            val label = "dark=$darkMode dynamic=$dynamicMode"
+            assertTrue("onSurface/background $label", contrast(current.onSurface, current.background) >= 4.5f)
+            assertTrue("onSurface/surfaceContainer $label", contrast(current.onSurface, current.surfaceContainer) >= 4.5f)
+            assertTrue("onSurfaceVariant/surfaceContainer $label", contrast(current.onSurfaceVariant, current.surfaceContainer) >= 4.5f)
+            assertTrue("primary border/surfaceContainer $label", contrast(current.primary, current.surfaceContainer) >= 3.0f)
         }
     }
 
-    @Test
-    fun captureBrushPaintIn() {
-        captureAfterGesture(
-            name = "brush_paint_in",
-            tag = "brushList",
-            downPhase = { w, h -> { down(Offset(w / 2f, h * 0.06f)) } },
-            dragPhase = { w, h ->
-                {
-                    moveTo(Offset(w / 2f, h * 0.30f))
-                    moveTo(Offset(w / 2f, h * 0.55f))
-                    up()
-                }
-            },
-            content = { BrushHarness(initial = null) }
-        )
+    private fun contrast(first: Color, second: Color): Float {
+        val a = luminance(first)
+        val b = luminance(second)
+        return (maxOf(a, b) + 0.05f) / (minOf(a, b) + 0.05f)
     }
 
-    @Test
-    fun captureBrushPaintOut() {
-        captureAfterGesture(
-            name = "brush_paint_out",
-            tag = "brushList",
-            downPhase = { w, h -> { down(Offset(w / 2f, h * 0.06f)) } },
-            dragPhase = { w, h ->
-                {
-                    moveTo(Offset(w / 2f, h * 0.30f))
-                    up()
-                }
-            },
-            content = { BrushHarness(initial = setOf(0, 1, 2, 3)) }
-        )
+    private fun luminance(color: Color): Float {
+        fun linear(value: Float): Float = if (value <= 0.04045f) {
+            value / 12.92f
+        } else {
+            ((value + 0.055f) / 1.055f).pow(2.4f)
+        }
+        return 0.2126f * linear(color.red) + 0.7152f * linear(color.green) + 0.0722f * linear(color.blue)
     }
 
-    @Test
-    fun captureBrushGridPaint() {
-        captureAfterGesture(
-            name = "brush_grid_paint",
-            tag = "brushGrid",
-            downPhase = { w, h -> { down(Offset(w * 0.25f, h * 0.10f)) } },
-            dragPhase = { w, h ->
-                {
-                    moveTo(Offset(w * 0.75f, h * 0.30f))
-                    moveTo(Offset(w * 0.75f, h * 0.50f))
-                    up()
-                }
-            },
-            content = { BrushGridHarness(initial = null) }
-        )
-    }
+    private fun Float.pow(exponent: Float): Float = kotlin.math.pow(this.toDouble(), exponent.toDouble()).toFloat()
 }

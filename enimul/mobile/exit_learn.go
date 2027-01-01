@@ -42,10 +42,11 @@ const (
 )
 
 const (
-	learnMaxSeq   = 100_000 // flows of silence before an entry expires
-	learnWallMax  = 30 * 24 * time.Hour
-	learnProbeAge = 3 // same-key flows before a hedged probe is due
-	learnFileName = "exit_learn.json"
+	learnMaxSeq      = 100_000 // flows of silence before an entry expires
+	learnWallMax     = 30 * 24 * time.Hour
+	learnProbeAge    = 3 // same-key successful responses before a hedged probe is due
+	learnGracePeriod = 15 * time.Second
+	learnFileName    = "exit_learn.json"
 )
 
 type learnEntry struct {
@@ -59,9 +60,9 @@ type learnEntry struct {
 	// ProbeUses counts flows since the last probe/refresh; Uses is
 	// cumulative for display. Kept separate so the monitor counter
 	// never visibly resets.
-	ProbeUses int `json:"probe_uses,omitempty"`
-	Seq        int64     `json:"seq"`
-	UpdatedAt  int64     `json:"updated_at"` // unix seconds (legacy backstop)
+	ProbeUses int   `json:"probe_uses,omitempty"`
+	Seq       int64 `json:"seq"`
+	UpdatedAt int64 `json:"updated_at"` // unix seconds (legacy backstop)
 	// LastStrongAt gates recordStrongFail: parallel flows to the
 	// same target failing together are one outage, not independent
 	// evidence — without the cooldown two concurrent flows jump
@@ -75,29 +76,90 @@ var learnState = struct {
 	seq     int64
 	entries map[string]learnEntry
 	// graceUntilUnix is set by learnEngineStarted at every engine
-	// start: fails recorded in the first seconds are mostly local
-	// startup congestion (DNS bootstrap, WARP not yet ready), and
-	// learning from them pins healthy destinations to the wrong
-	// egress within seconds of boot.
+	// start and network change. During this window no learning state
+	// may evolve: startup congestion and network-switch jitter are not
+	// destination evidence. This includes wins, uses, mode decay, and
+	// failure records, not just the failure paths.
 	graceUntilUnix int64
 }{entries: make(map[string]learnEntry)}
 
-// learnEngineStarted opens the post-start grace window during
-// which failure evidence is not recorded. Wins still record.
+// learnEngineStarted opens a post-start/network-change grace window
+// during which every learning write is ignored.
 func learnEngineStarted() {
 	learnState.Lock()
 	defer learnState.Unlock()
-	learnState.graceUntilUnix = time.Now().Add(15 * time.Second).Unix()
+	learnState.graceUntilUnix = time.Now().Add(learnGracePeriod).Unix()
 }
 
 func learnInGraceLocked() bool {
 	return learnState.graceUntilUnix > 0 && time.Now().Unix() < learnState.graceUntilUnix
 }
 
+// learnKeyNoise reports keys which cannot provide useful egress
+// evidence. In addition to private addresses, include loopback,
+// link-local, unspecified, multicast, and carrier-grade-NAT space;
+// these are local/LAN or translation noise rather than Internet
+// destinations. Domain noise is limited to conventional local suffixes.
+func learnKeyNoise(key string) bool {
+	key = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(key)), ".")
+	if key == "" {
+		return true
+	}
+	for _, suffix := range []string{".localhost", ".local", ".internal", ".intranet", ".lan", ".home", ".corp"} {
+		if key == strings.TrimPrefix(suffix, ".") || strings.HasSuffix(key, suffix) {
+			return true
+		}
+	}
+	ip := net.ParseIP(key)
+	if ip == nil {
+		return false
+	}
+	if v4 := ip.To4(); v4 != nil {
+		ip = v4
+		// 100.64.0.0/10 is shared/CGNAT space, not a public egress
+		// destination and especially noisy during network changes.
+		if v4[0] == 100 && v4[1] >= 64 && v4[1] <= 127 {
+			return true
+		}
+	}
+	return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() ||
+		ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast()
+}
+
+func learnKeysNoise(domainKey, ipKey string) bool {
+	return (domainKey == "" && ipKey == "") ||
+		(domainKey != "" && learnKeyNoise(domainKey)) ||
+		(ipKey != "" && learnKeyNoise(ipKey))
+}
+
+// learnFlowNoise filters local/LAN flows before either reading or
+// writing learning state. Fake IPs are not themselves noise; their
+// recovered domain and resolved target are checked through the keys.
+func learnFlowNoise(plan lumine.DialPlan) bool {
+	if plan.OriginHost != "" && !lumine.IsFakeIP(plan.OriginHost) && learnKeyNoise(plan.OriginHost) {
+		// Fake IPv6 ranges are ULA/private by design; only the recovered
+		// domain and real target below determine whether this is noise.
+		return true
+	}
+	domainKey, ipKey := learnKeysOf(plan)
+	if domainKey != "" && learnKeyNoise(domainKey) {
+		return true
+	}
+	if ipKey != "" && learnKeyNoise(ipKey) {
+		return true
+	}
+	return domainKey == "" && ipKey == ""
+}
+
 // learnKeysOf derives the evidence keys for a plan. The IP key is
 // only meaningful for a real (non-fake, non-synthesized) target.
 func learnKeysOf(plan lumine.DialPlan) (domainKey, ipKey string) {
 	domainKey = plan.RecoveredDomain
+	if domainKey == "" && net.ParseIP(plan.OriginHost) == nil {
+		// SOCKS/HTTP callers do not necessarily use fake IPs. Keep the
+		// original name as the domain evidence key in that case too.
+		domainKey = plan.OriginHost
+	}
 	ipKey = plan.TargetHost
 	if len(plan.NAT64Prefixes) > 0 {
 		ipKey = "" // TargetHost is a synthesized address here
@@ -139,6 +201,11 @@ func learnLoadLocked() {
 }
 
 func learnSaveLocked() {
+	// Defense in depth: no caller may persist a learning mutation while
+	// the startup/network-change grace window is active.
+	if learnInGraceLocked() {
+		return
+	}
 	dir := getWorkingDir()
 	if dir == "" {
 		return
@@ -162,19 +229,77 @@ func learnGetOrCreateLocked(key string) (learnEntry, bool) {
 	return e, ok
 }
 
-// learnTouch registers one real TCP flow against the keys and
-// returns the effective level plus whether a hedged downgrade probe
-// is due (this entry has served a few flows since it was last
-// refreshed by a failure).
+// learnLookupLocked is the read-only form of learnGetOrCreateLocked.
+// Expiry makes an entry ineligible, but a read must not delete or
+// otherwise evolve learning state (especially during grace).
+func learnLookupLocked(key string) (learnEntry, bool) {
+	e, ok := learnState.entries[key]
+	if ok && learnExpiredLocked(e) {
+		return learnEntry{}, false
+	}
+	return e, ok
+}
+
+// learnDecisionLocked reads the effective level and whether the next
+// flow should hedged-probe. It deliberately does not increment Uses,
+// ProbeUses, seq, or timestamps: dialing is not a successful use.
+func learnDecisionLocked(domainKey, ipKey string) (exitLevel, bool) {
+	best := levelDirect
+	probeDue := false
+	for _, key := range []string{domainKey, ipKey} {
+		if key == "" || learnKeyNoise(key) {
+			continue
+		}
+		e, ok := learnLookupLocked(key)
+		if !ok || e.Level <= best {
+			continue
+		}
+		best = e.Level
+		// learnTouch increments after the first response. A probe on
+		// the third flow therefore starts with two prior responses.
+		probeDue = e.ProbeUses >= learnProbeAge-1
+	}
+	return best, probeDue
+}
+
+// learnDecision is the dial-time, read-only counterpart of learnTouch.
+func learnDecision(domainKey, ipKey string) (exitLevel, bool) {
+	learnState.Lock()
+	defer learnState.Unlock()
+	learnLoadLocked()
+	return learnDecisionLocked(domainKey, ipKey)
+}
+
+// learnTouch registers one real TCP flow only after its first response
+// bytes arrive. It returns the effective level and whether this response
+// completed a hedged-probe cycle. In particular, callers must not use
+// this function at dial time: a dial, handshake, or timeout is not a win.
 func learnTouch(domainKey, ipKey string) (exitLevel, bool) {
 	learnState.Lock()
 	defer learnState.Unlock()
+	if learnInGraceLocked() || learnKeysNoise(domainKey, ipKey) {
+		learnLoadLocked()
+		return learnDecisionLocked(domainKey, ipKey)
+	}
+	best, probeDue, changed := learnTouchLocked(domainKey, ipKey)
+	if changed {
+		learnSaveLocked()
+	}
+	return best, probeDue
+}
+
+// learnTouchLocked applies the response-side counters. The caller holds
+// learnState and has already checked grace/noise; saving is left to the
+// enclosing transaction so a response cannot be only partially recorded.
+func learnTouchLocked(domainKey, ipKey string) (exitLevel, bool, bool) {
 	learnLoadLocked()
 	learnState.seq++
 	best := levelDirect
 	probeDue := false
+	changed := false
+	now := time.Now().Unix()
 	for _, key := range []string{domainKey, ipKey} {
-		if key == "" {
+		if key == "" || learnKeyNoise(key) {
 			continue
 		}
 		e, ok := learnGetOrCreateLocked(key)
@@ -185,14 +310,34 @@ func learnTouch(domainKey, ipKey string) (exitLevel, bool) {
 		e.ProbeUses++
 		if e.Level > best {
 			best = e.Level
-			probeDue = e.ProbeUses >= learnProbeAge
-			if probeDue {
+			if e.ProbeUses >= learnProbeAge {
+				probeDue = true
 				e.ProbeUses = 0
 			}
 		}
+		e.Seq = learnState.seq
+		e.UpdatedAt = now
 		learnState.entries[key] = e
+		changed = true
 	}
-	return best, probeDue
+	return best, probeDue, changed
+}
+
+// recordResponse atomically records the first-response use, egress win,
+// and fragmentation win. In particular, if the response arrives during
+// grace, none of these three writes can leak through after the window.
+func recordResponse(domainKey, ipKey string, used exitLevel) {
+	learnState.Lock()
+	defer learnState.Unlock()
+	if learnInGraceLocked() || learnKeysNoise(domainKey, ipKey) {
+		return
+	}
+	_, _, touchChanged := learnTouchLocked(domainKey, ipKey)
+	winChanged := recordWinLocked(domainKey, ipKey, used)
+	modeChanged := recordModeWinLocked(domainKey)
+	if touchChanged || winChanged || modeChanged {
+		learnSaveLocked()
+	}
 }
 
 // LearnedEntryExport is the JSON shape consumed by the Android
@@ -237,14 +382,30 @@ func learnedLevel(domainKey, ipKey string) (exitLevel, bool) {
 	learnLoadLocked()
 	best := levelDirect
 	for _, key := range []string{domainKey, ipKey} {
-		if e, ok := learnGetOrCreateLocked(key); ok && e.Level > best {
+		if key == "" || learnKeyNoise(key) {
+			continue
+		}
+		if e, ok := learnLookupLocked(key); ok && e.Level > best {
 			best = e.Level
 		}
 	}
 	return best, false
 }
 
+// learningEligibleForPlan is the single exemption gate used by TCP and
+// UDP. Explicit rules and explicit per-app egress skip the complete
+// connection lifecycle, not just one kind of learning write.
+func learningEligibleForPlan(plan lumine.DialPlan, explicitAppRoute bool) bool {
+	return !plan.RuleMatched && !explicitAppRoute &&
+		plan.AppRoute == lumine.AppRouteDefault && !learnFlowNoise(plan)
+}
+
 func learnedLevelForPlan(plan lumine.DialPlan) exitLevel {
+	// Explicit rules and per-app egress are a complete exemption: never
+	// let a saved learning level override either one, including UDP paths.
+	if !learningEligibleForPlan(plan, plan.AppRoute != lumine.AppRouteDefault) {
+		return levelDirect
+	}
 	d, i := learnKeysOf(plan)
 	lvl, _ := learnedLevel(d, i)
 	return lvl
@@ -263,13 +424,14 @@ func learnTouchEntryLocked(key string) learnEntry {
 func recordStrongFail(domainKey, ipKey string) {
 	learnState.Lock()
 	defer learnState.Unlock()
-	learnLoadLocked()
 	if learnInGraceLocked() {
 		return
 	}
+	learnLoadLocked()
 	now := time.Now().Unix()
+	changed := false
 	for _, key := range []string{domainKey, ipKey} {
-		if key == "" {
+		if key == "" || learnKeyNoise(key) {
 			continue
 		}
 		e := learnTouchEntryLocked(key)
@@ -284,9 +446,12 @@ func recordStrongFail(domainKey, ipKey string) {
 		e.SuccStreak = 0
 		e.ProbeUses = 0
 		learnState.entries[key] = e
+		changed = true
 		mainLogger.Info("Learned egress level ", int(e.Level), " for ", key)
 	}
-	learnSaveLocked()
+	if changed {
+		learnSaveLocked()
+	}
 }
 
 func recordWeakFail(domainKey string) {
@@ -295,10 +460,10 @@ func recordWeakFail(domainKey string) {
 	}
 	learnState.Lock()
 	defer learnState.Unlock()
-	learnLoadLocked()
-	if learnInGraceLocked() {
+	if learnInGraceLocked() || learnKeyNoise(domainKey) {
 		return
 	}
+	learnLoadLocked()
 	e := learnTouchEntryLocked(domainKey)
 	e.FailStreak++
 	if e.FailStreak >= 2 {
@@ -317,10 +482,20 @@ func recordWeakFail(domainKey string) {
 func recordWin(domainKey, ipKey string, used exitLevel) {
 	learnState.Lock()
 	defer learnState.Unlock()
+	if learnInGraceLocked() {
+		return
+	}
 	learnLoadLocked()
+	if recordWinLocked(domainKey, ipKey, used) {
+		learnSaveLocked()
+	}
+}
+
+// recordWinLocked applies an egress win while the caller holds the lock.
+func recordWinLocked(domainKey, ipKey string, used exitLevel) bool {
 	changed := false
 	for _, key := range []string{domainKey, ipKey} {
-		if key == "" {
+		if key == "" || learnKeyNoise(key) {
 			continue
 		}
 		e, ok := learnGetOrCreateLocked(key)
@@ -349,9 +524,7 @@ func recordWin(domainKey, ipKey string, used exitLevel) {
 		learnState.entries[key] = e
 		changed = true
 	}
-	if changed {
-		learnSaveLocked()
-	}
+	return changed
 }
 
 // modeShifted reports whether fragmentation for this domain should
@@ -364,7 +537,10 @@ func modeShifted(domainKey string) bool {
 	learnState.Lock()
 	defer learnState.Unlock()
 	learnLoadLocked()
-	e, ok := learnGetOrCreateLocked(domainKey)
+	if learnKeyNoise(domainKey) {
+		return false
+	}
+	e, ok := learnLookupLocked(domainKey)
 	return ok && e.ModeShift
 }
 
@@ -374,10 +550,10 @@ func recordModeFail(domainKey string) {
 	}
 	learnState.Lock()
 	defer learnState.Unlock()
-	learnLoadLocked()
-	if learnInGraceLocked() {
+	if learnInGraceLocked() || learnKeyNoise(domainKey) {
 		return
 	}
+	learnLoadLocked()
 	e := learnTouchEntryLocked(domainKey)
 	e.ModeFail++
 	if e.ModeFail >= 2 && !e.ModeShift {
@@ -396,10 +572,24 @@ func recordModeWin(domainKey string) {
 	}
 	learnState.Lock()
 	defer learnState.Unlock()
+	if learnInGraceLocked() || learnKeyNoise(domainKey) {
+		return
+	}
 	learnLoadLocked()
+	if recordModeWinLocked(domainKey) {
+		learnSaveLocked()
+	}
+}
+
+// recordModeWinLocked applies fragmentation decay while the caller holds
+// the lock. It returns false when there is no existing entry to evolve.
+func recordModeWinLocked(domainKey string) bool {
+	if domainKey == "" || learnKeyNoise(domainKey) {
+		return false
+	}
 	e, ok := learnGetOrCreateLocked(domainKey)
 	if !ok {
-		return
+		return false
 	}
 	if e.ModeShift {
 		e.ModeWins++
@@ -413,22 +603,56 @@ func recordModeWin(domainKey string) {
 		e.ModeFail = 0
 	}
 	e.Seq = learnState.seq
+	e.UpdatedAt = time.Now().Unix()
 	learnState.entries[domainKey] = e
-	learnSaveLocked()
+	return true
 }
 
 // isDialBlockError classifies stage-1 (dial-time) blocking evidence:
 // the peer/socket refused or never answered, as opposed to local
 // errors (bad address, canceled context) that retrying elsewhere
-// cannot fix.
+// cannot fix. Deadline expiry is failure evidence too; it is never a win.
 func isDialBlockError(err error) bool {
-	if errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.ETIMEDOUT) ||
-		errors.Is(err, syscall.EHOSTUNREACH) || errors.Is(err, syscall.ENETUNREACH) {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, syscall.ECONNREFUSED) ||
+		errors.Is(err, syscall.ETIMEDOUT) || errors.Is(err, syscall.EHOSTUNREACH) ||
+		errors.Is(err, syscall.ENETUNREACH) {
 		return true
 	}
 	s := err.Error()
 	return strings.Contains(s, "connection refused") || strings.Contains(s, "i/o timeout") ||
-		strings.Contains(s, "network is unreachable") || strings.Contains(s, "no route to host")
+		strings.Contains(s, "context deadline exceeded") || strings.Contains(s, "network is unreachable") ||
+		strings.Contains(s, "no route to host")
+}
+
+// isTransferFailureError reports reset/timeout evidence after a socket
+// has connected. It is deliberately separate from a successful response:
+// these errors may degrade learning, but can never call recordResponse.
+func isTransferFailureError(err error) bool {
+	if err == nil || isNetworkTransitionError(err) {
+		return false
+	}
+	return errors.Is(err, syscall.ECONNRESET) || isDialBlockError(err) ||
+		strings.Contains(strings.ToLower(err.Error()), "reset by peer")
+}
+
+// isNetworkTransitionError identifies errors caused by a network change
+// or socket teardown rather than by the destination. They must not be
+// persisted as egress evidence; the network-change grace window provides
+// an additional guard for errors observed while the transition settles.
+func isNetworkTransitionError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, net.ErrClosed) ||
+		errors.Is(err, syscall.ENETUNREACH) || errors.Is(err, syscall.EHOSTUNREACH) {
+		return true
+	}
+	s := strings.ToLower(err.Error())
+	return strings.Contains(s, "network is unreachable") || strings.Contains(s, "no route to host") ||
+		strings.Contains(s, "use of closed network connection")
 }
 
 type dialResult struct {

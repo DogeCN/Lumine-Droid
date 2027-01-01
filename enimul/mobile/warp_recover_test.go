@@ -20,6 +20,31 @@ func TestStopMasqueServerQuietlyNilSafe(t *testing.T) {
 // The status badge must not flip to failed on a handful of probe
 // flakes: only the sustained-failure pause threshold (or a dead
 // runner) reports failed.
+func TestWarpProbeFailureRotatesEverySustainedWindow(t *testing.T) {
+	state := &warpRouteState{}
+	state.ready.Store(true)
+
+	for i := 0; i < warpProbePauseFailures-1; i++ {
+		_, rotate, _ := state.recordProbeFailure()
+		if rotate {
+			t.Fatalf("rotated before threshold at failure %d", i+1)
+		}
+	}
+	_, rotate, becamePaused := state.recordProbeFailure()
+	if !rotate || !becamePaused {
+		t.Fatalf("first sustained failure window = rotate %v paused %v", rotate, becamePaused)
+	}
+
+	// ready is false now. A second window must still rotate; gating the
+	// operation on ready.Swap(false) would incorrectly stop here.
+	for i := 0; i < warpProbePauseFailures; i++ {
+		_, rotate, becamePaused = state.recordProbeFailure()
+	}
+	if !rotate || becamePaused {
+		t.Fatalf("second sustained failure window = rotate %v paused %v", rotate, becamePaused)
+	}
+}
+
 func TestWarpRouteStatusProbeThreshold(t *testing.T) {
 	warpRouteMu.Lock()
 	old := warpRoute

@@ -4,15 +4,12 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.IntrinsicSize
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -24,7 +21,6 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.DragHandle
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
@@ -53,8 +49,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Rect
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -65,9 +59,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.input.pointer.pointerInput
-import com.moi.lumine.ui.components.BrushController
-import com.moi.lumine.ui.components.selectionBrush
 import sh.calvin.reorderable.rememberReorderableLazyListState
 import sh.calvin.reorderable.ReorderableItem
 import mobile.Mobile
@@ -236,34 +227,11 @@ fun DnsScreen(navController: NavController, viewModel: ConfigViewModel) {
                     val next = if (id in sel) sel - id else sel + id
                     selectedIds = next.takeIf { it.isNotEmpty() }
                 }
-                val currentEntries by rememberUpdatedState(entries)
-                val currentSelectedIds by rememberUpdatedState(selectedIds)
-                val brush = remember {
-                    BrushController<Int>(
-                        rects = {
-                            val info = lazyListState.layoutInfo
-                            val width = info.viewportSize.width.toFloat()
-                            info.visibleItemsInfo.mapNotNull { vi ->
-                                currentEntries.getOrNull(vi.index)?.let { entry ->
-                                    entry.id to Rect(
-                                        0f,
-                                        vi.offset.toFloat(),
-                                        width,
-                                        (vi.offset + vi.size).toFloat()
-                                    )
-                                }
-                            }
-                        },
-                        selected = { currentSelectedIds },
-                        onChange = { selectedIds = it }
-                    )
-                }
                 LazyColumn(
                     state = lazyListState,
                     modifier = Modifier
                         .weight(1f)
-                        .padding(top = 12.dp)
-                        .selectionBrush(brush),
+                        .padding(top = 12.dp),
                     contentPadding = PaddingValues(bottom = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
@@ -332,6 +300,7 @@ fun DnsScreen(navController: NavController, viewModel: ConfigViewModel) {
     if (showDeleteSelected) {
         val sel = selectedIds ?: emptySet()
         AlertDialog(
+            shape = MaterialTheme.shapes.extraLarge,
             onDismissRequest = { showDeleteSelected = false },
             title = { Text("删除 DNS 节点") },
             text = { Text("删除选中的 ${sel.size} 个节点？") },
@@ -368,6 +337,7 @@ internal fun DnsNodeCard(
     Card(
         modifier = Modifier
             .fillMaxWidth()
+            .clip(MaterialTheme.shapes.extraLarge)
             .then(
                 if (selected) {
                     Modifier.border(1.5.dp, scheme.primary, MaterialTheme.shapes.extraLarge)
@@ -375,22 +345,20 @@ internal fun DnsNodeCard(
                     Modifier
                 }
             )
-            .clip(MaterialTheme.shapes.extraLarge)
             .combinedClickable(onClick = onClick, onLongClick = onLongClick),
         shape = MaterialTheme.shapes.extraLarge,
         colors = CardDefaults.cardColors(
-            containerColor = if (selected) scheme.primaryContainer else scheme.surfaceContainer
+            containerColor = scheme.surfaceContainer
         ),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
     ) {
         Row(
-            modifier = Modifier.height(IntrinsicSize.Max),
+            modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
                 modifier = Modifier
-                    .width(26.dp)
-                    .fillMaxHeight()
+                    .size(48.dp)
                     .then(dragHandleModifier),
                 contentAlignment = Alignment.Center
             ) {
@@ -472,6 +440,7 @@ private fun NodeDialog(
         "udp" to "UDP"
     )
     AlertDialog(
+        shape = MaterialTheme.shapes.extraLarge,
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = {
@@ -497,6 +466,7 @@ private fun NodeDialog(
                     }
                 }
                 OutlinedTextField(
+                    shape = MaterialTheme.shapes.extraLarge,
                     value = value,
                     onValueChange = { value = it },
                     label = { Text("节点地址") },

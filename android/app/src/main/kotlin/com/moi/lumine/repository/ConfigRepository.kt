@@ -13,7 +13,8 @@ import com.squareup.moshi.JsonReader
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.text.SimpleDateFormat
@@ -24,7 +25,7 @@ import okio.source
 import com.moi.lumine.model.DnsConfig
 import com.moi.lumine.model.DnsUpstream
 
-class ConfigRepository(private val context: Context) {
+class ConfigRepository private constructor(private val context: Context) {
 
     private val moshi by lazy { Moshi.Builder().add(KotlinJsonAdapterFactory()).build() }
 
@@ -33,8 +34,9 @@ class ConfigRepository(private val context: Context) {
     private val adapter by lazy { moshi.adapter(LumineConfig::class.java).failOnUnknown().indent("    ") }
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
-    /** Every successful save, for live consumers (VpnService WARP routing). */
-    val savedConfigFlow = MutableSharedFlow<LumineConfig>(extraBufferCapacity = 1)
+    /** Latest successfully loaded or saved configuration, shared by every caller. */
+    private val _savedConfigFlow = MutableStateFlow<ConfigSnapshot?>(null)
+    val savedConfigFlow: StateFlow<ConfigSnapshot?> = _savedConfigFlow
 
     @Volatile private var liveConfigCache: LumineConfig? = null
     @Volatile private var liveConfigName: String? = null
@@ -164,12 +166,20 @@ class ConfigRepository(private val context: Context) {
         }
     }
 
-    suspend fun loadConfig(name: String): LumineConfig? = withContext(Dispatchers.IO) {
-        synchronized(configLock) { readConfigLocked(name) }
+    suspend fun loadConfig(name: String): LumineConfig? {
+        val config = withContext(Dispatchers.IO) {
+            synchronized(configLock) { readConfigLocked(name) }
+        }
+        if (config != null) publishConfig(name, config)
+        return config
     }
 
     /** Synchronous config read for the VpnService start path. */
-    fun loadConfigBlocking(name: String): LumineConfig? = synchronized(configLock) { readConfigLocked(name) }
+    fun loadConfigBlocking(name: String): LumineConfig? {
+        val config = synchronized(configLock) { readConfigLocked(name) }
+        if (config != null) publishConfig(name, config)
+        return config
+    }
 
     /** Synchronous snapshot for service start: warm cache when it
         matches [name], else a one-off blocking disk read. */
@@ -177,6 +187,12 @@ class ConfigRepository(private val context: Context) {
         val cached = liveConfigCache
         if (cached != null && liveConfigName == name) return cached
         return loadConfigBlocking(name)
+    }
+
+    private fun publishConfig(name: String, config: LumineConfig) {
+        liveConfigCache = config
+        liveConfigName = name
+        _savedConfigFlow.value = ConfigSnapshot(name, config)
     }
 
     private fun readConfigLocked(name: String): LumineConfig? {
@@ -194,9 +210,9 @@ class ConfigRepository(private val context: Context) {
                     } else {
                         LumineConfig()
                     }
-                    val config = seeded
+                    val config = normalizeLegacy(seeded)
                     saveConfigLocked("config", config)
-                    return normalizeLegacy(config).also { liveConfigCache = it; liveConfigName = name }
+                    return config.also { liveConfigCache = it; liveConfigName = name }
                 }
                 return null
             }
@@ -210,12 +226,12 @@ class ConfigRepository(private val context: Context) {
     }
 
     suspend fun saveConfig(name: String, config: LumineConfig) = withContext(Dispatchers.IO) {
-        synchronized(configLock) {
-            saveConfigLocked(name, config)
-            liveConfigCache = config
-            liveConfigName = name
+        val saved = synchronized(configLock) {
+            val normalized = normalizeLegacy(stripBootstrap(config))
+            saveConfigLocked(name, normalized)
+            normalized
         }
-        savedConfigFlow.tryEmit(config)
+        publishConfig(name, saved)
     }
 
     private fun saveConfigLocked(name: String, config: LumineConfig) {
@@ -226,7 +242,7 @@ class ConfigRepository(private val context: Context) {
             // changed outside this repository since the model was loaded.
             adapter.fromJson(existing) ?: throw java.io.IOException("原配置无法解析，已拒绝覆盖")
         }
-        writeTextAtomic(file, adapter.toJson(normalizeLegacy(stripBootstrap(config))))
+        writeTextAtomic(file, adapter.toJson(config))
     }
 
     private fun writeTextAtomic(file: File, content: String) {
@@ -460,6 +476,19 @@ class ConfigRepository(private val context: Context) {
     }
 
     companion object {
+        @Volatile
+        private var instance: ConfigRepository? = null
+
+        /** Process-wide repository. All UI, service, and background callers
+            must use this accessor so they share both files and config flow. */
+        @JvmStatic
+        fun get(context: Context): ConfigRepository {
+            instance?.let { return it }
+            return synchronized(this) {
+                instance ?: ConfigRepository(context.applicationContext ?: context).also { instance = it }
+            }
+        }
+
         // Shared across repository instances in this process. This does not make
         // preferences and configuration files a single crash-safe transaction.
         private val configLock = Any()
@@ -472,6 +501,11 @@ class ConfigRepository(private val context: Context) {
         private const val CRASH_WINDOW_MS = 60_000L
     }
 }
+
+data class ConfigSnapshot(
+    val name: String,
+    val config: LumineConfig
+)
 
 data class ExportedLogFile(
     val uri: Uri,

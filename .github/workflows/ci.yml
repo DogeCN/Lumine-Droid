@@ -365,60 +365,39 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
-      # Artifact downloads are unreachable from some sandboxes, so also
-      # force-push the PNGs to the orphan branch screenshot-lab, where
-      # they can be fetched with plain git for visual review.
-      - name: Publish screenshots to screenshot-lab branch
+      - name: Stage emulator screenshots
         if: always()
         shell: bash
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          shots_dir="android/app/build/reports/device-log/screenshots"
-          work="$RUNNER_TEMP/shotpub"
-          mkdir -p "$work"
-          {
-            echo "run $GITHUB_RUN_ID commit $GITHUB_SHA"
-            echo "--- device-log tree ---"
-            find android/app/build/reports/device-log -type f -exec ls -la {} + 2>/dev/null | head -100
-            echo "--- png search under android/app/build ---"
-            find android/app/build -name '*.png' 2>/dev/null | head -50
-          } > "$work/diagnostics.txt"
-          cat "$work/diagnostics.txt"
-          found=0
-          gather() {
-            while IFS= read -r png; do
-              cp "$png" "$work/$(basename "$png")"
-              found=1
-            done < <(find "$1" -name '*.png' 2>/dev/null)
-          }
-          if [[ -d "$shots_dir" ]]; then
-            gather "$shots_dir"
+          device_log="android/app/build/reports/device-log"
+          shots_dir="$device_log/screenshots"
+          extract_dir="$RUNNER_TEMP/lumine-shot-extract"
+          mkdir -p "$shots_dir" "$extract_dir"
+          if [[ -f "$device_log/shots.tar" ]]; then
+            tar -xf "$device_log/shots.tar" -C "$extract_dir" || true
           fi
-          if [[ -f android/app/build/reports/device-log/shots.tar ]]; then
-            mkdir -p "$work/extracted"
-            tar -xf android/app/build/reports/device-log/shots.tar -C "$work/extracted" 2>/dev/null || true
-            gather "$work/extracted"
+          # Keep PNGs pulled directly from the device and unpack the
+          # run-as fallback archive without publishing another branch.
+          if [[ -d "$device_log" ]]; then
+            find "$device_log" -path "$shots_dir" -prune -o \
+              -type f -name '*.png' -exec cp -n {} "$shots_dir/" \;
           fi
-          if [[ -f android/app/build/reports/device-log/device-listing.txt ]]; then
-            cp android/app/build/reports/device-log/device-listing.txt "$work/"
+          if [[ -d "$extract_dir" ]]; then
+            find "$extract_dir" -type f -name '*.png' -exec cp -n {} "$shots_dir/" \;
           fi
-          if [[ "$found" == "0" ]]; then
-            echo "No screenshots found; publishing diagnostics only"
+          count="$(find "$shots_dir" -maxdepth 1 -type f -name '*.png' | wc -l)"
+          echo "Staged $count emulator screenshot(s)"
+          if [[ "$count" -eq 0 ]]; then
+            echo "::error::ScreenshotCaptureTest produced no PNG files"
+            exit 1
           fi
-          cd "$work"
-          git init -q -b main
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          {
-            echo "Emulator screenshots for visual review."
-            echo "Run: $GITHUB_RUN_ID"
-            echo "Commit: $GITHUB_SHA"
-            echo "View: https://github.com/${GITHUB_REPOSITORY}/actions/runs/$GITHUB_RUN_ID"
-            echo "diagnostics.txt lists what the device-log contained."
-          } > README.md
-          git add .
-          git commit -qm "screenshots run $GITHUB_RUN_ID"
-          git push -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:refs/heads/screenshot-lab
-          echo "Published to screenshot-lab branch"
+
+      - name: Upload emulator screenshots
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: lumine-screenshots-${{ github.run_id }}
+          path: android/app/build/reports/device-log/screenshots/*.png
+          if-no-files-found: error
+          retention-days: 14

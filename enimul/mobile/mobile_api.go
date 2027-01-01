@@ -174,6 +174,10 @@ func StartLumine(fd int, configName string) (ret string) {
 	// FD.Close is a no-op for the fd for the same reason.
 	mainLogger.Info(fmt.Sprintf("tun fd provenance: engine_fd=%d (Java-owned PFD fd, closed by Java side once)", fd))
 
+	// Install the freeze before the engine can emit its first flow;
+	// startup traffic must not race learnEngineStarted.
+	learnEngineStarted()
+
 	engine.Insert(&engine.Key{
 		Device:   fmt.Sprintf("fd://%d", fd),
 		LogLevel: "debug",
@@ -184,7 +188,6 @@ func StartLumine(fd int, configName string) (ret string) {
 		return fmt.Sprintf("engine start error: %v", err)
 	}
 	isRunning = true
-	learnEngineStarted()
 	startWarpRoute(getWorkingDir())
 
 	return ""
@@ -393,6 +396,9 @@ func probeDNSUpstreamJSON(upstream lumine.DNSUpstream) (ret string) {
 }
 
 func OnNetworkChanged() string {
+	// A network transition can invalidate in-flight dials and WARP
+	// readiness. Freeze all learning writes while those errors settle.
+	learnEngineStarted()
 	return onNetworkChanged(lumine.ResetRuntimeState)
 }
 

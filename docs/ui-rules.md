@@ -19,20 +19,21 @@
 - R6.1：交互元素必须有 contentDescription（图标按钮全覆盖）。
 - R6.5/R6.6：触控目标 ≥48dp；视觉小于 48dp 时用
   minimumInteractiveComponentSize 扩触控区而不是放大视觉。
-- 形状：卡片统一 `shapes.extraLarge`（28dp），徽标/标签 `shapes.small`，
-  输入框 `shapes.large`；禁止在组件里写裸 RoundedCornerShape(数值.dp)。
+- 形状：卡片、搜索框、弹窗及弹窗输入框统一使用连续大圆角
+  `shapes.extraLarge`（24dp），徽标/标签 `shapes.small`；禁止在组件里写裸
+  RoundedCornerShape(数值.dp)。
 
 ## 项目覆盖层（优先于规则库）
 
 - 零文案：界面不写说明句，信息只用图标 + 数字 + 控件表达。
 - 图标优先：动作先给图标，文字是补充不是主角。
-- 不用分隔符拼文本（不得出现「A · B · C」式拼接字符串）。
+- 不用分隔符拼文本，不使用圆点分隔字符串。
 - 状态红绿灯语义恒定：就绪绿 / 启动中橙 / 失败红，不随壁纸动态色变。
 - 日志页是终端画布：深底 + 硬编码行色是刻意保留的终端观感，
   不适用 R1.2，但字号仍须走 Typography 角色。
-- 列表选择态统一：primaryContainer 填充 + 2dp primary 描边。
-- 拖拽柄位窄于 48dp（26dp 竖条）：其高度即触控区，宽度为刻意收窄，
-  属 R6.6 授权的视觉小于触控例外，不放大。
+- 列表选择态统一：中性 surfaceContainer 填充 + 1.5dp primary 描边，
+  不以大面积高饱和填充表示启用或选中状态。
+- 拖拽柄使用固定 48dp 触控区域，不拉伸卡片高度，也不添加背景色块。
 
 ## 已知偏离（记录在案，不在本轮处理）
 

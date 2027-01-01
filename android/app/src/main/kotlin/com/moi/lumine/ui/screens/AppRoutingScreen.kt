@@ -47,6 +47,8 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -62,39 +64,27 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.ui.input.pointer.changedToUp
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.drawable.toBitmap
 import androidx.navigation.NavController
 import com.moi.lumine.ui.ConfigViewModel
-import com.moi.lumine.ui.components.BrushController
-import com.moi.lumine.ui.components.selectionBrush
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-private data class RoutingAppInfo(val label: String, val packageName: String)
+internal data class RoutingAppInfo(val label: String, val packageName: String)
 
-private enum class AppExitState { DIRECT, FOLLOW, NAT64, WARP }
+internal enum class AppExitState { DIRECT, FOLLOW, NAT64, WARP }
 
 /** One storage dict for all routing states, keyed by package name;
  * the UI presents exactly one tri-state per app derived from it. */
@@ -140,7 +130,7 @@ fun AppRoutingScreen(navController: NavController, viewModel: ConfigViewModel) {
     var query by remember { mutableStateOf("") }
     var selected by remember { mutableStateOf<Set<String>?>(null) }
     var detailApp by remember { mutableStateOf<RoutingAppInfo?>(null) }
-    var brushDebug by remember { mutableStateOf("") }
+    var routeMenuExpanded by remember { mutableStateOf(false) }
 
     var appList by remember { mutableStateOf<List<RoutingAppInfo>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
@@ -185,7 +175,7 @@ fun AppRoutingScreen(navController: NavController, viewModel: ConfigViewModel) {
                 title = { Text(if (selected != null) "已选 ${selected?.size ?: 0} 项" else "分应用路由") },
                 navigationIcon = {
                     if (selected != null) {
-                        IconButton(onClick = { selected = null }) {
+                        IconButton(onClick = { selected = null; routeMenuExpanded = false }) {
                             Icon(Icons.Default.Close, contentDescription = "退出选择")
                         }
                     } else {
@@ -197,29 +187,30 @@ fun AppRoutingScreen(navController: NavController, viewModel: ConfigViewModel) {
                 actions = {
                     val sel = selected
                     if (sel != null) {
-                        IconButton(onClick = {
-                            setExitStates(sel, AppExitState.DIRECT)
-                            selected = null
-                        }) {
-                            Icon(Icons.Default.ArrowForward, contentDescription = "批量直连")
+                        IconButton(onClick = { routeMenuExpanded = true }) {
+                            Icon(Icons.Default.Cloud, contentDescription = "批量设出口")
                         }
-                        IconButton(onClick = {
-                            setExitStates(sel, AppExitState.FOLLOW)
-                            selected = null
-                        }) {
-                            Icon(Icons.Default.Sync, contentDescription = "批量默认")
-                        }
-                        IconButton(onClick = {
-                            setExitStates(sel, AppExitState.WARP)
-                            selected = null
-                        }) {
-                            Icon(Icons.Default.Cloud, contentDescription = "批量 WARP")
-                        }
-                        IconButton(onClick = {
-                            setExitStates(sel, AppExitState.NAT64)
-                            selected = null
-                        }) {
-                            Icon(Icons.Default.Language, contentDescription = "批量 NAT64 出口")
+                        DropdownMenu(
+                            expanded = routeMenuExpanded,
+                            onDismissRequest = { routeMenuExpanded = false }
+                        ) {
+                            val options = listOf(
+                                Triple(AppExitState.DIRECT, "直连", Icons.Default.ArrowForward),
+                                Triple(AppExitState.FOLLOW, "跟随默认", Icons.Default.Sync),
+                                Triple(AppExitState.WARP, "WARP", Icons.Default.Cloud),
+                                Triple(AppExitState.NAT64, "NAT64", Icons.Default.Language)
+                            )
+                            options.forEach { (state, label, icon) ->
+                                DropdownMenuItem(
+                                    text = { Text(label) },
+                                    leadingIcon = { Icon(icon, contentDescription = null) },
+                                    onClick = {
+                                        setExitStates(sel, state)
+                                        selected = null
+                                        routeMenuExpanded = false
+                                    }
+                                )
+                            }
                         }
                     }
                 }
@@ -240,14 +231,7 @@ fun AppRoutingScreen(navController: NavController, viewModel: ConfigViewModel) {
                 placeholder = { Text("搜索应用") },
                 leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                 singleLine = true,
-                shape = MaterialTheme.shapes.large
-            )
-
-            Text(
-                text = if (brushDebug.isEmpty()) "" else "框选诊断：$brushDebug",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 6.dp).height(20.dp)
+                shape = MaterialTheme.shapes.extraLarge
             )
 
             val sel = selected
@@ -260,53 +244,17 @@ fun AppRoutingScreen(navController: NavController, viewModel: ConfigViewModel) {
                     CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
                 }
             } else {
-                // Two-column grid. Long-press-and-drag brushes a
-                // batch selection (see Modifier.selectionBrush);
-                // tapping a card opens the app detail dialog, the
-                // capsule cycles the exit state.
-                val currentFiltered by rememberUpdatedState(filtered)
+                // Long press enters native multi-select; a tap toggles
+                // selection while selection is active. The capsule keeps
+                // its own exit-cycle action.
                 val gridState = rememberLazyGridState()
-                // Item bounds are tracked in window coordinates and
-                // re-based onto the brush container on every read.
-                // LazyGridItemInfo.offset is in content coordinates
-                // (it does not subtract the scroll position), so
-                // offset-derived rects drift by the scroll delta
-                // and the brush never hits once the grid scrolled.
-                val itemBounds = remember { mutableStateMapOf<String, Rect>() }
-                var containerOrigin by remember { mutableStateOf(Offset.Zero) }
-                val brush = remember {
-                    BrushController<String>(
-                        rects = {
-                            gridState.layoutInfo.visibleItemsInfo.mapNotNull { info ->
-                                val app = currentFiltered.getOrNull(info.index)
-                                    ?: return@mapNotNull null
-                                val bounds = itemBounds[app.packageName]
-                                    ?: return@mapNotNull null
-                                app.packageName to Rect(
-                                    bounds.left - containerOrigin.x,
-                                    bounds.top - containerOrigin.y,
-                                    bounds.right - containerOrigin.x,
-                                    bounds.bottom - containerOrigin.y
-                                )
-                            }
-                        },
-                        selected = { selected },
-                        onChange = { selected = it }
-                    )
-                }
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .selectionBrush(brush, onDebug = { brushDebug = it })
-                        .onGloballyPositioned { containerOrigin = it.positionInWindow() }
-                ) {
+                Box(modifier = Modifier.weight(1f)) {
                     LazyVerticalGrid(
                         columns = GridCells.Fixed(2),
                         state = gridState,
                         modifier = Modifier
                             .fillMaxSize()
                             .padding(top = 10.dp),
-                        userScrollEnabled = selected == null,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                         contentPadding = PaddingValues(bottom = 16.dp)
@@ -314,36 +262,39 @@ fun AppRoutingScreen(navController: NavController, viewModel: ConfigViewModel) {
                         items(items = filtered, key = { it.packageName }) { app ->
                             RoutingAppCard(
                                 app = app,
-                                modifier = Modifier.onGloballyPositioned { coords ->
-                                    val o = coords.positionInWindow()
-                                    itemBounds[app.packageName] = Rect(
-                                        o.x,
-                                        o.y,
-                                        o.x + coords.size.width.toFloat(),
-                                        o.y + coords.size.height.toFloat()
+                                state = exitStateOf(app.packageName, routing),
+                                selected = sel?.contains(app.packageName) == true,
+                                onCycle = {
+                                    setExitStates(
+                                        listOf(app.packageName),
+                                        nextState(exitStateOf(app.packageName, routing))
                                     )
                                 },
-                            state = exitStateOf(app.packageName, routing),
-                            selected = sel?.contains(app.packageName) == true,
-                            onCycle = {
-                                setExitStates(
-                                    listOf(app.packageName),
-                                    nextState(exitStateOf(app.packageName, routing))
-                                )
-                            },
-                            onClick = {
-                                val cur = selected
-                                if (cur != null) {
-                                    val next = if (app.packageName in cur) cur - app.packageName else cur + app.packageName
+                                onClick = {
+                                    val cur = selected
+                                    if (cur != null) {
+                                        val next = if (app.packageName in cur) {
+                                            cur - app.packageName
+                                        } else {
+                                            cur + app.packageName
+                                        }
+                                        selected = next.takeIf { it.isNotEmpty() }
+                                    } else {
+                                        detailApp = app
+                                    }
+                                },
+                                onLongClick = {
+                                    val cur = selected
+                                    val next = when {
+                                        cur == null -> setOf(app.packageName)
+                                        app.packageName in cur -> cur - app.packageName
+                                        else -> cur + app.packageName
+                                    }
                                     selected = next.takeIf { it.isNotEmpty() }
-                                } else {
-                                    detailApp = app
                                 }
-                            },
-                            onLongClick = { selected = setOf(app.packageName) }
-                        )
+                            )
+                        }
                     }
-                }
                 }
             }
         }
@@ -360,7 +311,7 @@ fun AppRoutingScreen(navController: NavController, viewModel: ConfigViewModel) {
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun RoutingAppCard(
+internal fun RoutingAppCard(
     modifier: Modifier = Modifier,
     app: RoutingAppInfo,
     state: AppExitState,
@@ -383,6 +334,7 @@ private fun RoutingAppCard(
     Card(
         modifier = modifier
             .fillMaxWidth()
+            .clip(MaterialTheme.shapes.extraLarge)
             .then(
                 if (selected) {
                     Modifier.border(1.5.dp, scheme.primary, MaterialTheme.shapes.extraLarge)
@@ -390,11 +342,10 @@ private fun RoutingAppCard(
                     Modifier
                 }
             )
-            .clip(MaterialTheme.shapes.extraLarge)
             .combinedClickable(onClick = onClick, onLongClick = onLongClick),
         shape = MaterialTheme.shapes.extraLarge,
         colors = CardDefaults.cardColors(
-            containerColor = if (selected) scheme.primaryContainer else scheme.surfaceContainer
+            containerColor = scheme.surfaceContainer
         ),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
     ) {
@@ -444,19 +395,22 @@ private fun RoutingAppCard(
 @Composable
 private fun ExitCapsule(state: AppExitState, onClick: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
-    val (label, container, content) = when (state) {
-        AppExitState.DIRECT -> Triple("直连", scheme.primaryContainer, scheme.onPrimaryContainer)
-        AppExitState.NAT64 -> Triple("NAT64", scheme.secondaryContainer, scheme.onSecondaryContainer)
-        AppExitState.WARP -> Triple("WARP", scheme.tertiaryContainer, scheme.onTertiaryContainer)
-        AppExitState.FOLLOW -> Triple("默认", scheme.surfaceContainerHigh, scheme.onSurfaceVariant)
+    val (label, content) = when (state) {
+        AppExitState.DIRECT -> "直连" to scheme.primary
+        AppExitState.NAT64 -> "NAT64" to scheme.onSurface
+        AppExitState.WARP -> "WARP" to scheme.onSurface
+        AppExitState.FOLLOW -> "默认" to scheme.onSurfaceVariant
     }
+    val container = scheme.surfaceContainerHigh
     // Surface's own onClick clips the ripple to the capsule shape
     // exactly (a manual clip+clickable chain left the ripple a
     // ring smaller than the capsule body).
     Surface(
         onClick = onClick,
-        shape = MaterialTheme.shapes.extraLarge,
-        color = container
+        shape = MaterialTheme.shapes.large,
+        color = container,
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp
     ) {
         Text(
             text = label,
@@ -498,6 +452,7 @@ private fun AppDetailDialog(
         android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
     }
     AlertDialog(
+        shape = MaterialTheme.shapes.extraLarge,
         onDismissRequest = onDismiss,
         title = {
             Row(verticalAlignment = Alignment.CenterVertically) {

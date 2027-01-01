@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -21,6 +20,27 @@ import (
 )
 
 type LumineProxy struct{}
+
+const (
+	appRouteUnknown int32 = -1
+	appRouteDefault int32 = 0
+	appRouteWarp    int32 = 1
+	appRouteNAT64   int32 = 2
+	appRouteDirect  int32 = 3
+)
+
+func coreAppRoute(route int32) lumine.AppRoute {
+	switch route {
+	case appRouteWarp:
+		return lumine.AppRouteWarp
+	case appRouteNAT64:
+		return lumine.AppRouteNAT64
+	case appRouteDirect:
+		return lumine.AppRouteDirect
+	default:
+		return lumine.AppRouteDefault
+	}
+}
 
 var tcpDialID, udpDialID lumine.Counter
 
@@ -51,33 +71,16 @@ func (p *LumineProxy) DialContext(ctx context.Context, m *metadata.Metadata) (re
 	}
 
 	route := appRoute(6, m.SrcIP, m.SrcPort, m.DstIP, m.DstPort)
-	if route == 1 {
-		// App-level WARP egress bypasses routing rules entirely: no
-		// policy blocking, host pinning, NAT64 synthesis, or mode
-		// wrapping. Fake-IP destinations are resolved back to real
-		// IPs only (the WARP SOCKS egress cannot route fake ranges).
-		target := net.JoinHostPort(originHost, fmt.Sprintf("%d", m.DstPort))
-		if lumine.IsFakeIP(originHost) {
-			if pure, ok := lumine.PureResolveForWarp(originHost); ok {
-				target = net.JoinHostPort(pure, fmt.Sprintf("%d", m.DstPort))
-			} else {
-				logger.Error("WARP app route: fake-ip destination has no pure resolution: ", originHost)
-			}
-		}
-		logger.Info("App route: WARP bypass ->", target)
-		conn, err := dialWarpTCP(ctx, target)
-		if err != nil {
-			logger.Error("Connection failed:", err)
-			return nil, err
-		}
-		lumine.IncTCPConn()
-		return lumine.NewSessionConnLogged(conn, logger, target), nil
+	if route == appRouteUnknown {
+		logger.Error("Cannot identify app owner for explicit app routing; refusing fallback: ", m.SourceAddress(), " -> ", m.DestinationAddress())
+		return nil, fmt.Errorf("cannot identify app owner for explicit app routing; refusing fallback")
 	}
 
 	plan, err := lumine.PlanRequest(lumine.RequestContext{
-		Source: lumine.RequestSourceMobile,
-		Host:   originHost,
-		Port:   int(m.DstPort),
+		Source:   lumine.RequestSourceMobile,
+		Host:     originHost,
+		Port:     int(m.DstPort),
+		AppRoute: coreAppRoute(route),
 	}, logger)
 	if err != nil {
 		logger.Error("Build dial plan:", err)
@@ -88,40 +91,40 @@ func (p *LumineProxy) DialContext(ctx context.Context, m *metadata.Metadata) (re
 		logger.Info("Connection blocked:", originHost)
 		return nil, fmt.Errorf("blocked by policy: %s", originHost)
 	}
-	if route == -1 {
-		// Owner identification failed (already retried resolver-side):
-		// refuse the flow rather than leak it out via a direct exit
-		// nobody selected for this app. A failed flow is recoverable;
-		// a silently mis-exited one is the Block bug. Keep the log
-		// loud — this is the diagnosis trail.
-		logger.Error("Cannot identify app owner for WARP app routing; refusing direct fallback: ", m.SourceAddress(), " -> ", m.DestinationAddress())
-		return nil, fmt.Errorf("cannot identify app owner for WARP app routing; refusing direct fallback")
-	}
-
 	// Learned egress escalation (see exit_learn.go) fills the exit
 	// choice only where no user rule matched: a matched rule is the
 	// user's explicit decision for this flow, so learning stays out
-	// of it entirely (no touch, no escalation, no win/fail records).
+	// of it entirely (no read, touch, escalation, or win/fail records).
+	// Dialing only reads the saved decision. The response transaction
+	// below performs the learnTouch counters, never before a dial succeeds.
 	domainKey, ipKey := learnKeysOf(plan)
-	ruleMatched := plan.RuleMatched
+	explicitAppRoute := route != appRouteDefault
+	learningEligible := learningEligibleForPlan(plan, explicitAppRoute)
 	level, probeDue := levelDirect, false
-	// Per-app NAT64 egress (route 2) is an explicit user choice for
-	// this app: force synthesis regardless of rules/learning, and
-	// never record it as learning evidence for other apps.
-	forcedNAT64 := route == 2
+	// Per-app NAT64 egress is an explicit user choice: force synthesis
+	// regardless of rules/learning, and never record it as learning
+	// evidence for other apps. Direct and WARP likewise suppress learning.
+	forcedNAT64 := route == appRouteNAT64
 	if forcedNAT64 {
 		level = levelNAT64
 		logger.Info("App route: NAT64 forced for ", domainKey)
-	} else if !ruleMatched {
-		level, probeDue = learnTouch(domainKey, ipKey)
+	} else if learningEligible {
+		level, probeDue = learnDecision(domainKey, ipKey)
 	}
 	// Learned fragmentation shift applies only on top of the default
-	// tls-rf behavior, never over an explicit rule's mode.
+	// tls-rf behavior, never over an explicit rule's mode or app route.
+	// GFW fallback is not an explicit rule, so learning may still apply.
 	learnedMode := false
-	if plan.Policy.Mode == lumine.ModeTLSRF && !plan.MatchedDomain && !plan.MatchedIP && modeShifted(domainKey) {
+	if learningEligible && plan.Policy.Mode == lumine.ModeTLSRF && modeShifted(domainKey) {
 		plan.Policy.Mode = lumine.ModeTTLD
 		learnedMode = true
 		logger.Info("Learned fragmentation: ttl-d for ", domainKey)
+	}
+	recordDialFailure := func(err error) {
+		if !learningEligible || !isDialBlockError(err) || isNetworkTransitionError(err) {
+			return
+		}
+		recordStrongFail(domainKey, ipKey)
 	}
 	target := plan.TargetAddress()
 	targetPort := plan.TargetPort
@@ -158,14 +161,14 @@ func (p *LumineProxy) DialContext(ctx context.Context, m *metadata.Metadata) (re
 		return host
 	}
 	warpTargetOf := func() string {
-		// Every WARP-egress dial (explicit warp mode, learned
-		// level, fallback) connects to the pure-resolved origin,
-		// exactly like the app-route bypass: the planner target
-		// may carry a relay pin or a map_to rewrite (a hostname
-		// that is not the destination), and CONNECTing to it lands
-		// the app TLS on the relay. Rules decide *whether* a flow
-		// uses WARP; they never rewrite where inside the tunnel
-		// it lands.
+		// An explicit app WARP plan has already performed pure DNS
+		// resolution and ignores host/map_to. Use that exact target.
+		if plan.AppRoute == lumine.AppRouteWarp {
+			return net.JoinHostPort(plan.TargetHost, fmt.Sprintf("%d", targetPort))
+		}
+		// Every other WARP-egress dial (explicit warp mode, learned
+		// level, fallback) connects to the pure-resolved origin:
+		// rules decide whether to use WARP, never the relay target.
 		return net.JoinHostPort(realHost(), fmt.Sprintf("%d", int(m.DstPort)))
 	}
 
@@ -174,26 +177,33 @@ func (p *LumineProxy) DialContext(ctx context.Context, m *metadata.Metadata) (re
 		logDialPlan(logger, "TCP", plan, dialTarget)
 		var winSeen atomic.Bool
 		sc := lumine.NewSessionConnFull(conn, logger, dialTarget, func(terr error) {
-			if ruleMatched || forcedNAT64 || !strings.Contains(terr.Error(), "reset by peer") {
+			if !learningEligible || !isTransferFailureError(terr) {
 				return
 			}
 			if winSeen.Load() {
 				recordWeakFail(domainKey)
 				logger.Info("Learned: mid-transfer reset for ", domainKey, ", escalating")
 			} else {
+				// No response has arrived: this is mode-failure evidence,
+				// never a successful learnTouch/Uses event.
 				recordModeFail(domainKey)
 				logger.Info("Learned: pre-response reset for ", domainKey)
 			}
 		}, func() {
 			winSeen.Store(true)
-			if ruleMatched || forcedNAT64 {
+			if !learningEligible {
 				return
 			}
-			recordWin(domainKey, ipKey, usedLevel)
-			recordModeWin(domainKey)
+			// NewSessionConnFull invokes this only for n>0 response
+			// bytes, after dial and any proxy handshake have succeeded.
+			recordResponse(domainKey, ipKey, usedLevel)
 		})
-		if viaWarp {
-			return sc, nil
+		if viaWarp || explicitAppRoute {
+			// WrapTCPConn still performs the explicit SNI block check,
+			// but ModeDirect/ModeWarp writes the record unchanged. This
+			// keeps Block ahead of an app/WARP exit without applying
+			// lower-priority routing or desync transforms.
+			return lumine.WrapTCPConn(sc, plan, logger), nil
 		}
 		wrapPlan := plan
 		if usedLevel == levelNAT64 && wrapPlan.Policy.Mode != lumine.ModeTLSRF {
@@ -245,25 +255,42 @@ func (p *LumineProxy) DialContext(ctx context.Context, m *metadata.Metadata) (re
 	}
 
 	dialSynth := func(ctx context.Context) (net.Conn, string, error) {
-		host := plan.TargetHost
-		if net.ParseIP(host) == nil {
-			return nil, "", fmt.Errorf("learned NAT64: target host %q is not an IP", host)
+		targets := plan.TargetCandidates
+		prefixes := plan.NAT64Prefixes
+		if len(targets) == 0 {
+			host := plan.TargetHost
+			if net.ParseIP(host) == nil {
+				return nil, "", fmt.Errorf("learned NAT64: target host %q is not an IP", host)
+			}
+			mapped, mappedPrefixes := lumine.NAT64SynthesizeFor(host)
+			for _, candidate := range mapped {
+				targets = append(targets, net.JoinHostPort(candidate, fmt.Sprintf("%d", targetPort)))
+			}
+			prefixes = mappedPrefixes
 		}
-		mapped, prefixes := lumine.NAT64SynthesizeFor(host)
 		var lastErr error
-		for i, cand := range mapped {
-			addr := net.JoinHostPort(cand, fmt.Sprintf("%d", targetPort))
-			c, err := nat64Dialer.DialContext(ctx, "tcp", addr)
+		for i, addr := range targets {
+			d := nat64Dialer
+			if i >= len(prefixes) {
+				// An empty pool deliberately falls back to the resolved
+				// IPv4 target rather than dropping the flow.
+				d = dialer
+			}
+			c, err := d.DialContext(ctx, "tcp", addr)
 			if err == nil {
-				lumine.ReportNAT64DialResult(prefixes[i], true)
+				if i < len(prefixes) {
+					lumine.ReportNAT64DialResult(prefixes[i], true)
+				}
 				return c, addr, nil
 			}
 			lastErr = err
-			lumine.ReportNAT64DialResult(prefixes[i], false)
-			logger.Info("Learned NAT64 node failed, trying next: ", prefixes[i], ": ", err)
+			if i < len(prefixes) {
+				lumine.ReportNAT64DialResult(prefixes[i], false)
+				logger.Info("NAT64 node failed, trying next: ", prefixes[i], ": ", err)
+			}
 		}
 		if lastErr == nil {
-			lastErr = fmt.Errorf("learned NAT64: no pool candidates for %s", host)
+			lastErr = fmt.Errorf("NAT64: no candidates for %s", plan.TargetHost)
 		}
 		return nil, "", lastErr
 	}
@@ -311,7 +338,7 @@ func (p *LumineProxy) DialContext(ctx context.Context, m *metadata.Metadata) (re
 		}
 		conn, addr, via, rerr := raceTwoDials(ctx, dialPlanTargets, heavy)
 		if rerr != nil {
-			recordStrongFail(domainKey, ipKey)
+			recordDialFailure(rerr)
 			logger.Error("Connection failed:", rerr, " (hedged probe exhausted)")
 			return nil, rerr
 		}
@@ -372,7 +399,7 @@ func (p *LumineProxy) DialContext(ctx context.Context, m *metadata.Metadata) (re
 			return nil, serr
 		}
 		logger.Error("Learned NAT64 failed:", serr, " (escalating to WARP for ", domainKey, ")")
-		recordStrongFail(domainKey, ipKey)
+		recordDialFailure(serr)
 		wt := warpTargetOf()
 		fctx, fcancel := stageCtx()
 		wconn, werr := dialWarpTCP(fctx, wt)
@@ -391,8 +418,8 @@ func (p *LumineProxy) DialContext(ctx context.Context, m *metadata.Metadata) (re
 			}
 			return finish(conn, used, false, addr)
 		}
-		if isDialBlockError(derr) && !ruleMatched {
-			recordStrongFail(domainKey, ipKey)
+		if learningEligible && isDialBlockError(derr) && !isNetworkTransitionError(derr) {
+			recordDialFailure(derr)
 			logger.Error("Connection failed:", derr, " (dial-blocked for ", domainKey, "; escalating)")
 			sctx, scancel := stageCtx()
 			conn2, addr2, err2 := dialSynth(sctx)
@@ -428,19 +455,45 @@ func (p *LumineProxy) DialUDP(m *metadata.Metadata) (retPC net.PacketConn, retEr
 	}
 	var packetConn net.PacketConn
 	var err error
-	route := int32(0)
-	if !lumine.IsVPNDNSAddress(m.DstIP.String(), int(m.DstPort)) {
+	route := appRouteDefault
+	isDNS := lumine.IsVPNDNSAddress(m.DstIP.String(), int(m.DstPort))
+	if !isDNS {
 		route = appRoute(17, m.SrcIP, m.SrcPort, m.DstIP, m.DstPort)
 	}
+	if route == appRouteUnknown {
+		logger.Error("Cannot identify app owner for explicit UDP routing; refusing fallback: ", m.SourceAddress(), " -> ", m.DestinationAddress())
+		return nil, fmt.Errorf("cannot identify app owner for explicit UDP routing; refusing fallback")
+	}
+	appRouteChoice := route
+	if appRouteChoice != appRouteDefault && !isDNS {
+		// Explicit app egress never bypasses an explicit Block rule.
+		// Planning also resolves fake IPs to their original domain so
+		// domain blocks are visible before WARP passthrough begins.
+		plan, planErr := lumine.PlanRequest(lumine.RequestContext{
+			Source:   lumine.RequestSourceMobile,
+			Host:     m.DstIP.String(),
+			Port:     int(m.DstPort),
+			AppRoute: coreAppRoute(appRouteChoice),
+		}, logger)
+		if planErr != nil {
+			return nil, planErr
+		}
+		if plan.Blocked {
+			lumine.AddBlockedConn()
+			return nil, fmt.Errorf("blocked by policy: %s", m.DstIP.String())
+		}
+	}
+
 	switch route {
-	case 1:
+	case appRouteWarp:
 		logger.Info("App route: WARP UDP ->", m.DestinationAddress())
 		packetConn, err = newWarpPacketConn()
-	case -1:
-		logger.Error("Cannot identify app owner for WARP app routing; refusing direct fallback: ", m.SourceAddress(), " -> ", m.DestinationAddress())
-		return nil, fmt.Errorf("cannot identify app owner for WARP app routing; refusing direct fallback")
+	case appRouteNAT64, appRouteDirect:
+		// Both choices stay on a direct packet socket at this stage;
+		// planOf applies the selected NAT64/direct target per packet.
+		packetConn, err = lumine.NewDirectPacketConn(30 * time.Second)
 	default:
-		if lumine.WarpPolicyActive() {
+		if !isDNS && lumine.WarpPolicyActive() {
 			// A policy may select the WARP egress for this
 			// destination (fake-IP domain recovery included);
 			// plan once now so the flow can take the WARP
@@ -452,7 +505,7 @@ func (p *LumineProxy) DialUDP(m *metadata.Metadata) (retPC net.PacketConn, retEr
 				Port:   int(m.DstPort),
 			}, logger); perr == nil && !plan.Blocked && (plan.Policy.Mode == lumine.ModeWarp || (!plan.RuleMatched && learnedLevelForPlan(plan) >= levelWarp)) {
 				logger.Info("Policy route: WARP UDP ->", m.DestinationAddress())
-				route = 1
+				route = appRouteWarp
 				packetConn, err = newWarpPacketConn()
 			} else {
 				packetConn, err = lumine.NewDirectPacketConn(30 * time.Second)
@@ -472,15 +525,24 @@ func (p *LumineProxy) DialUDP(m *metadata.Metadata) (retPC net.PacketConn, retEr
 		PacketConn: queued,
 		queued:     queued,
 		logger:     logger,
-		forceNAT64: route == 2,
+		appRoute:   appRouteChoice,
+		forceNAT64: appRouteChoice == appRouteNAT64,
 	}
-	lpc.warpBypass.Store(route == 1)
+	lpc.warpBypass.Store(route == appRouteWarp)
+	// Only an explicit per-app WARP choice bypasses the default UDP/443
+	// drop. Policy/learned WARP flows must still honor their rule's
+	// block_udp_443 value (including the global default).
+	lpc.warpUDP443Bypass.Store(appRouteChoice == appRouteWarp)
 	return lpc, nil
 }
 
 type luminePacketConn struct {
 	net.PacketConn
 	logger log.Logger
+
+	// appRoute is the explicit per-app choice captured when this UDP
+	// flow was opened. It is distinct from a policy-driven WARP switch.
+	appRoute int32
 
 	// forceNAT64 is the per-app NAT64 egress choice (route 2):
 	// planOf synthesizes NAT64 candidates for every destination.
@@ -514,9 +576,12 @@ type luminePacketConn struct {
 	// WARP PacketConn with no rule transforms (no sniffing, no
 	// global UDP443 drop, no plan-based destination rewriting).
 	// Fake-IP destinations are resolved to real IPs once (warpDst).
-	warpBypass   atomic.Bool
-	warpDst      *net.UDPAddr
-	warpDstTried bool
+	warpBypass atomic.Bool
+	// warpUDP443Bypass is true only for an explicit per-app WARP route.
+	// Policy/learned WARP routes use warpUDP443Policy before passthrough.
+	warpUDP443Bypass atomic.Bool
+	warpDst          *net.UDPAddr
+	warpDstTried     bool
 }
 
 // cachedUDPPlan memoizes one flow's dial plan (resolved destination
@@ -556,6 +621,14 @@ func (pc *luminePacketConn) WriteTo(b []byte, addr net.Addr) (written int, err e
 	}
 
 	if pc.warpBypass.Load() {
+		if !pc.warpUDP443Bypass.Load() && udpAddr.Port == 443 {
+			if blocked, scope := pc.warpUDP443Policy(udpAddr); blocked {
+				if pc.logger != nil {
+					pc.logger.Info("Drop UDP 443 (", scope, "): ", udpAddr)
+				}
+				return len(b), nil
+			}
+		}
 		return pc.writeWarpPassthrough(b, udpAddr)
 	}
 
@@ -590,7 +663,31 @@ func (pc *luminePacketConn) switchToWarpEgress() error {
 	}
 	pc.queued.replaceBase(lumine.NewSessionPacketConn(wpc))
 	pc.warpBypass.Store(true)
+	pc.warpUDP443Bypass.Store(pc.appRoute == appRouteWarp)
 	return nil
+}
+
+// warpUDP443Policy resolves the UDP/443 decision for a WARP passthrough
+// flow without changing its destination. The sniffed domain, when present,
+// is the policy key; otherwise the original fake/real IP is used.
+func (pc *luminePacketConn) warpUDP443Policy(udpAddr *net.UDPAddr) (bool, string) {
+	host := udpAddr.IP.String()
+	cacheKey := "i:" + host
+	pc.sniffMu.Lock()
+	domain := pc.sniffDomain
+	pc.sniffMu.Unlock()
+	if domain != "" {
+		host = domain
+		cacheKey = "d:" + domain
+	}
+	_, plan, err := pc.planOf(cacheKey, host, udpAddr.Port)
+	if err != nil {
+		return lumine.ShouldBlockUDP443(), "global"
+	}
+	if plan.Blocked {
+		return true, "rule"
+	}
+	return pc.udp443Blocked(plan, udpAddr.Port)
 }
 
 // writeWarpPassthrough forwards packets for app-level WARP flows
@@ -772,9 +869,10 @@ func (pc *luminePacketConn) planOf(cacheKey, host string, port int) (*net.UDPAdd
 	}
 
 	plan, err := lumine.PlanRequest(lumine.RequestContext{
-		Source: lumine.RequestSourceMobile,
-		Host:   host,
-		Port:   port,
+		Source:   lumine.RequestSourceMobile,
+		Host:     host,
+		Port:     port,
+		AppRoute: coreAppRoute(pc.appRoute),
 	}, pc.logger)
 	if err != nil {
 		return nil, plan, err
@@ -793,7 +891,7 @@ func (pc *luminePacketConn) planOf(cacheKey, host string, port int) (*net.UDPAdd
 		targetAddr = net.JoinHostPort(real, F.Int(port))
 	} else if len(plan.TargetCandidates) > 0 {
 		targetAddr = plan.TargetCandidates[0]
-	} else if pc.forceNAT64 || (!plan.RuleMatched && learnedLevelForPlan(plan) == levelNAT64) {
+	} else if pc.forceNAT64 || (pc.appRoute == appRouteDefault && !plan.RuleMatched && learnedLevelForPlan(plan) == levelNAT64) {
 		if mapped, _ := lumine.NAT64SynthesizeFor(plan.TargetHost); len(mapped) > 0 {
 			targetAddr = net.JoinHostPort(mapped[0], F.Int(port))
 		}

@@ -3,18 +3,12 @@ package com.moi.lumine.ui.screens
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
-import android.content.Intent
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -74,10 +68,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -295,14 +286,18 @@ private fun WarpBadge(state: String) {
         "failed" -> StatusBadFill to StatusBadContent
         else -> scheme.surfaceContainerLow to scheme.onSurfaceVariant
     }
+    val shape = MaterialTheme.shapes.large
+    val clickModifier = if (state == "failed") {
+        Modifier.clickable { runCatching { mobile.Mobile.retryWarpRoute() } }
+    } else {
+        Modifier
+    }
     Surface(
-        shape = CircleShape,
+        shape = shape,
         color = container,
-        modifier = if (state == "failed") {
-            Modifier.clip(CircleShape).clickable { runCatching { mobile.Mobile.retryWarpRoute() } }
-        } else {
-            Modifier
-        }
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
+        modifier = Modifier.clip(shape).then(clickModifier)
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
@@ -333,9 +328,13 @@ private fun StatBadge(
     highlighted: Boolean = false
 ) {
     val scheme = MaterialTheme.colorScheme
+    val container = if (highlighted) scheme.surfaceContainerHigh else scheme.surfaceContainerLow
+    val content = if (highlighted) scheme.onSurface else scheme.onSurfaceVariant
     Surface(
-        shape = CircleShape,
-        color = if (highlighted) scheme.tertiaryContainer else scheme.surfaceContainerLow
+        shape = MaterialTheme.shapes.large,
+        color = container,
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
@@ -347,24 +346,29 @@ private fun StatBadge(
                     imageVector = icon,
                     contentDescription = null,
                     modifier = Modifier.size(16.dp).rotate(iconRotation),
-                    tint = if (highlighted) scheme.onTertiaryContainer else scheme.onSurfaceVariant
+                    tint = content
                 )
             }
             if (label != null) {
                 Text(
                     text = label,
                     style = MaterialTheme.typography.labelSmall,
-                    color = if (highlighted) scheme.onTertiaryContainer.copy(alpha = 0.75f)
-                        else scheme.onSurfaceVariant
+                    color = content.copy(alpha = 0.75f)
                 )
             }
-            Text(
-                text = value,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                style = MaterialTheme.typography.labelLarge,
-                color = if (highlighted) scheme.onTertiaryContainer else scheme.onSurface
-            )
+            AnimatedContent(
+                targetState = value,
+                transitionSpec = { statusContentTransform() },
+                label = "stat_value"
+            ) { text ->
+                Text(
+                    text = text,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = if (highlighted) scheme.onSurface else scheme.onSurfaceVariant
+                )
+            }
         }
     }
 }
@@ -377,7 +381,12 @@ private fun Ipv6Badge(available: Boolean?) {
         false -> Triple(StatusBadFill, StatusBadContent, Icons.Default.Warning)
         null -> Triple(scheme.surfaceContainerLow, scheme.onSurfaceVariant, Icons.Default.Help)
     }
-    Surface(shape = CircleShape, color = container) {
+    Surface(
+        shape = MaterialTheme.shapes.large,
+        color = container,
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp
+    ) {
         Row(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -416,12 +425,12 @@ fun StatusCard(isConnected: Boolean, statusMessage: String, isBusy: Boolean, onC
     val isActive = isConnected || isBusy
 
     val containerColor by animateColorAsState(
-        targetValue = if (isActive) scheme.primaryContainer else scheme.surfaceContainerHigh,
-        animationSpec = tween(durationMillis = 320),
+        targetValue = if (isActive) scheme.surfaceContainerHigh else scheme.surfaceContainer,
+        animationSpec = tween(durationMillis = 220),
         label = "status_container"
     )
     val contentColor by animateColorAsState(
-        targetValue = if (isActive) scheme.onPrimaryContainer else scheme.onSurface,
+        targetValue = if (isActive) scheme.onSurface else scheme.onSurfaceVariant,
         animationSpec = tween(durationMillis = 220),
         label = "status_content"
     )
@@ -434,38 +443,11 @@ fun StatusCard(isConnected: Boolean, statusMessage: String, isBusy: Boolean, onC
     }
     val summary = statusMessage
 
-    val infiniteTransition = rememberInfiniteTransition(label = "card_shimmer")
-    val shimmerProgress by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1400, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "card_shimmer_progress"
-    )
-    val shimmerColor = contentColor.copy(alpha = 0.14f)
-
     Card(
         modifier = Modifier
             .fillMaxWidth()
             .clip(MaterialTheme.shapes.extraLarge)
-            .clickable(onClick = onClick)
-            .drawWithContent {
-                drawContent()
-                if (isBusy) {
-                    val bandWidth = size.width * 0.4f
-                    val startX = -bandWidth + shimmerProgress * (size.width + bandWidth)
-                    drawRect(
-                        brush = Brush.horizontalGradient(
-                            colors = listOf(Color.Transparent, shimmerColor, Color.Transparent),
-                            startX = startX,
-                            endX = startX + bandWidth
-                        ),
-                        size = size
-                    )
-                }
-            },
+            .clickable(onClick = onClick),
         shape = MaterialTheme.shapes.extraLarge,
         colors = CardDefaults.cardColors(
             containerColor = containerColor,
@@ -528,7 +510,7 @@ fun StatusCard(isConnected: Boolean, statusMessage: String, isBusy: Boolean, onC
                     checked = isConnected,
                     onCheckedChange = null,
                     colors = SwitchDefaults.colors(
-                        checkedThumbColor = scheme.onPrimaryContainer,
+                        checkedThumbColor = scheme.onPrimary,
                         checkedTrackColor = scheme.primary,
                         uncheckedThumbColor = scheme.outline,
                         uncheckedTrackColor = scheme.surfaceContainerHighest,
@@ -563,14 +545,14 @@ private fun MenuCard(
             Surface(
                 modifier = Modifier.size(40.dp),
                 shape = CircleShape,
-                color = MaterialTheme.colorScheme.secondaryContainer
+                color = MaterialTheme.colorScheme.surfaceContainerHigh
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
                         imageVector = icon,
                         contentDescription = null,
                         modifier = Modifier.size(20.dp),
-                        tint = MaterialTheme.colorScheme.onSecondaryContainer
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
@@ -586,10 +568,10 @@ private fun MenuCard(
 }
 
 private fun statusContentTransform(): ContentTransform {
-    val duration = 260
-    return (fadeIn(animationSpec = tween(durationMillis = duration)) +
-        slideInVertically(animationSpec = tween(durationMillis = duration)) { it / 3 }) togetherWith
-        (fadeOut(animationSpec = tween(durationMillis = duration)) +
-            slideOutVertically(animationSpec = tween(durationMillis = duration)) { -it / 4 })
+    val spec = spring<Float>(
+        dampingRatio = Spring.DampingRatioMediumBouncy,
+        stiffness = Spring.StiffnessLow
+    )
+    return fadeIn(animationSpec = spec) togetherWith fadeOut(animationSpec = spec)
 }
 

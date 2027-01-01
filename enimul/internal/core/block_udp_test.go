@@ -1,6 +1,9 @@
 package core
 
-import "testing"
+import (
+	"encoding/json"
+	"testing"
+)
 
 // The global UDP/443 drop switch follows the top-level config value
 // loaded by LoadConfig (covered by the seed test); here we pin the
@@ -16,6 +19,29 @@ func TestBlockUDP443GlobalSwitch(t *testing.T) {
 	globalBlockUDP443.Store(true)
 	if !ShouldBlockUDP443() {
 		t.Fatal("expected UDP/443 blocked when the global switch is on")
+	}
+}
+
+func TestConfigBlockUDP443DefaultTrue(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		json string
+		want bool
+	}{
+		{"missing", `{}`, true},
+		{"null", `{"block_udp_443":null}`, true},
+		{"explicit false", `{"block_udp_443":false}`, false},
+		{"explicit true", `{"block_udp_443":true}`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var conf Config
+			if err := json.Unmarshal([]byte(tc.json), &conf); err != nil {
+				t.Fatal(err)
+			}
+			if conf.BlockUDP443 != tc.want {
+				t.Fatalf("BlockUDP443 = %v, want %v", conf.BlockUDP443, tc.want)
+			}
+		})
 	}
 }
 

@@ -5,13 +5,6 @@ import android.net.VpnService
 import android.os.Bundle
 import android.os.SystemClock
 import androidx.activity.ComponentActivity
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -80,6 +73,7 @@ fun MainContainer(requestVpnPermission: Boolean = false) {
     configError?.let { message ->
         AlertDialog(
             onDismissRequest = viewModel::dismissConfigError,
+            shape = MaterialTheme.shapes.extraLarge,
             title = { Text("配置操作失败") },
             text = { Text(message) },
             confirmButton = { TextButton(onClick = viewModel::dismissConfigError) { Text("确定") } }
@@ -164,7 +158,7 @@ fun MainContainer(requestVpnPermission: Boolean = false) {
 
     LaunchedEffect(Unit) {
         val shouldAutoRecover = requestVpnPermission ||
-            (ConfigRepository(context).shouldVpnBeRunning() && !LumineVpnService.isServiceRunning)
+            (ConfigRepository.get(context).shouldVpnBeRunning() && !LumineVpnService.isServiceRunning)
         if (!shouldAutoRecover) return@LaunchedEffect
 
         val vpnIntent = VpnService.prepare(context)
@@ -237,37 +231,7 @@ fun MainContainer(requestVpnPermission: Boolean = false) {
         NavHost(
             navController = navController,
             startDestination = Screen.Home.route,
-            modifier = Modifier.padding(innerPadding),
-            enterTransition = {
-                slideInHorizontally(tween(400)) { it } +
-                    fadeIn(tween(300)) +
-                    scaleIn(tween(400), initialScale = 0.9f)
-            },
-            exitTransition = {
-                slideOutHorizontally(tween(400)) { -it / 3 } +
-                    fadeOut(tween(300)) +
-                    scaleOut(tween(400), targetScale = 0.9f)
-            },
-            popEnterTransition = {
-                slideInHorizontally(tween(400)) { -it / 3 } +
-                    fadeIn(tween(300)) +
-                    scaleIn(tween(400), initialScale = 0.9f)
-            },
-            popExitTransition = {
-                slideOutHorizontally(tween(400)) { it } +
-                    fadeOut(tween(300)) +
-                    scaleOut(tween(400), targetScale = 0.9f)
-            },
-            predictivePopEnterTransition = {
-                slideInHorizontally(tween(400)) { -it / 3 } +
-                    fadeIn(tween(300)) +
-                    scaleIn(tween(400), initialScale = 0.9f)
-            },
-            predictivePopExitTransition = {
-                slideOutHorizontally(tween(400)) { it } +
-                    fadeOut(tween(300)) +
-                    scaleOut(tween(400), targetScale = 0.9f)
-            }
+            modifier = Modifier.padding(innerPadding)
         ) {
             composable(Screen.Home.route) {
                 HomeScreen(

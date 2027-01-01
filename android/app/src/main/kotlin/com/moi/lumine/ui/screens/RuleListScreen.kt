@@ -1,12 +1,9 @@
 package com.moi.lumine.ui.screens
 
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.border
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerDefaults
 import androidx.compose.foundation.pager.PagerState
@@ -30,7 +27,6 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Search
@@ -42,9 +38,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.OutlinedTextField
@@ -55,25 +48,24 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.rememberUpdatedState
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
 import com.moi.lumine.ui.ConfigViewModel
 import com.moi.lumine.ui.Screen
-import com.moi.lumine.ui.components.BrushController
-import com.moi.lumine.ui.components.selectionBrush
+
+private fun ruleKeyOf(composite: String): String = when {
+    composite.startsWith("domain:") -> composite.removePrefix("domain:")
+    composite.startsWith("ip:") -> composite.removePrefix("ip:")
+    else -> composite
+}
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
@@ -109,7 +101,7 @@ fun RuleListScreen(navController: NavController, viewModel: ConfigViewModel) {
                 actions = {
                     val sel = selected
                     if (sel != null) {
-                        val keys = sel.map { it.substringAfter(':') }
+                        val keys = sel.map(::ruleKeyOf)
                         IconButton(onClick = {
                             viewModel.setRulesEnabled(keys, true)
                             selected = null
@@ -121,12 +113,6 @@ fun RuleListScreen(navController: NavController, viewModel: ConfigViewModel) {
                             selected = null
                         }) {
                             Icon(Icons.Default.Block, contentDescription = "禁用选中")
-                        }
-                        IconButton(onClick = {
-                            viewModel.setRulesMode(keys, "warp")
-                            selected = null
-                        }) {
-                            Icon(Icons.Default.Cloud, contentDescription = "设为 WARP 出口")
                         }
                         IconButton(onClick = { showDeleteSelected = true }) {
                             Icon(
@@ -158,7 +144,7 @@ fun RuleListScreen(navController: NavController, viewModel: ConfigViewModel) {
                 placeholder = { Text("搜索规则") },
                 leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                 singleLine = true,
-                shape = MaterialTheme.shapes.large
+                shape = MaterialTheme.shapes.extraLarge
             )
 
             RulePageTabs(
@@ -171,7 +157,6 @@ fun RuleListScreen(navController: NavController, viewModel: ConfigViewModel) {
                 state = pagerState,
                 modifier = Modifier.weight(1f),
                 beyondViewportPageCount = 1,
-                userScrollEnabled = selected == null,
                 flingBehavior = PagerDefaults.flingBehavior(
                     state = pagerState,
                     snapPositionalThreshold = 0.5f
@@ -223,12 +208,13 @@ fun RuleListScreen(navController: NavController, viewModel: ConfigViewModel) {
     if (showDeleteSelected) {
         val sel = selected ?: emptySet()
         AlertDialog(
+            shape = MaterialTheme.shapes.extraLarge,
             onDismissRequest = { showDeleteSelected = false },
             title = { Text("删除规则") },
             text = { Text("删除选中的 ${sel.size} 条规则？") },
             confirmButton = {
                 TextButton(onClick = {
-                    viewModel.deleteRules(sel.map { it.substringAfter(':') })
+                    viewModel.deleteRules(sel.map(::ruleKeyOf))
                     selected = null
                     showDeleteSelected = false
                 }) { Text("删除", color = MaterialTheme.colorScheme.error) }
@@ -249,10 +235,12 @@ private fun CreateRuleDialog(
     var ruleKey by remember { mutableStateOf("") }
 
     AlertDialog(
+        shape = MaterialTheme.shapes.extraLarge,
         onDismissRequest = onDismiss,
         title = { Text("新建规则") },
         text = {
             OutlinedTextField(
+                shape = MaterialTheme.shapes.extraLarge,
                 value = ruleKey,
                 onValueChange = { ruleKey = it },
                 modifier = Modifier.fillMaxWidth(),
@@ -293,6 +281,7 @@ internal fun RuleCard(
     Card(
         modifier = modifier
             .fillMaxWidth()
+            .clip(MaterialTheme.shapes.extraLarge)
             .then(
                 if (selected) {
                     Modifier.border(1.5.dp, scheme.primary, MaterialTheme.shapes.extraLarge)
@@ -300,11 +289,10 @@ internal fun RuleCard(
                     Modifier
                 }
             )
-            .clip(MaterialTheme.shapes.extraLarge)
             .combinedClickable(onClick = onClick, onLongClick = onLongClick),
         shape = MaterialTheme.shapes.extraLarge,
         colors = CardDefaults.cardColors(
-            containerColor = if (selected) scheme.primaryContainer else scheme.surfaceContainer
+            containerColor = scheme.surfaceContainer
         ),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
     ) {
@@ -327,11 +315,7 @@ private fun RulePageTabs(
     domainCount: Int,
     ipCount: Int
 ) {
-    val primary = MaterialTheme.colorScheme.primary
-    val secondaryContainer = MaterialTheme.colorScheme.secondaryContainer
-    val onSecondaryContainer = MaterialTheme.colorScheme.onSecondaryContainer
-    val surfaceVariant = MaterialTheme.colorScheme.surfaceVariant
-    val onSurfaceVariant = MaterialTheme.colorScheme.onSurfaceVariant
+    val scheme = MaterialTheme.colorScheme
     val scope = rememberCoroutineScope()
 
     Row(
@@ -347,10 +331,10 @@ private fun RulePageTabs(
                 modifier = Modifier
                     .weight(1f)
                     .clip(MaterialTheme.shapes.large)
-                    .background(if (isCurrent) secondaryContainer else surfaceVariant)
+                    .background(if (isCurrent) scheme.surfaceContainerHigh else scheme.surfaceVariant)
                     .then(
                         if (isCurrent) {
-                            Modifier.border(1.dp, primary, MaterialTheme.shapes.large)
+                            Modifier.border(1.5.dp, scheme.primary, MaterialTheme.shapes.large)
                         } else {
                             Modifier
                         }
@@ -362,7 +346,7 @@ private fun RulePageTabs(
                 Text(
                     text = title,
                     style = MaterialTheme.typography.labelLarge,
-                    color = if (isCurrent) onSecondaryContainer else onSurfaceVariant
+                    color = if (isCurrent) scheme.primary else scheme.onSurfaceVariant
                 )
             }
         }
@@ -390,37 +374,15 @@ private fun RulePage(
         return
     }
 
-    val currentRules by rememberUpdatedState(rules)
     val currentSelected by rememberUpdatedState(selected)
     val currentOnSelectedChange by rememberUpdatedState(onSelectedChange)
     val currentOnOpenRule by rememberUpdatedState(onOpenRule)
     val gridState = rememberLazyStaggeredGridState()
-    val brush = remember {
-        BrushController<String>(
-            rects = {
-                gridState.layoutInfo.visibleItemsInfo.mapNotNull { info ->
-                    currentRules.getOrNull(info.index)?.let { rule ->
-                        "$tab:$rule" to Rect(
-                            (info.offset.x - 4).toFloat(),
-                            (info.offset.y - 4).toFloat(),
-                            (info.offset.x + info.size.width + 4).toFloat(),
-                            (info.offset.y + info.size.height + 4).toFloat()
-                        )
-                    }
-                }
-            },
-            selected = { currentSelected },
-            onChange = { currentOnSelectedChange(it) }
-        )
-    }
 
     LazyVerticalStaggeredGrid(
         state = gridState,
         columns = StaggeredGridCells.Fixed(2),
-        modifier = Modifier
-            .fillMaxSize()
-            .selectionBrush(brush),
-        userScrollEnabled = selected == null,
+        modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalItemSpacing = 8.dp
@@ -442,7 +404,15 @@ private fun RulePage(
                 }
             }
             val onRuleLongClick = remember(composite) {
-                { currentOnSelectedChange(setOf(composite)) }
+                {
+                    val cur = currentSelected
+                    val next = when {
+                        cur == null -> setOf(composite)
+                        composite in cur -> cur - composite
+                        else -> cur + composite
+                    }
+                    currentOnSelectedChange(next.takeIf { it.isNotEmpty() })
+                }
             }
             RuleCard(
                 ruleKey = key,

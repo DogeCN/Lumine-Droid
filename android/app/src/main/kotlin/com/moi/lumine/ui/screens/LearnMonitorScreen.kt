@@ -123,12 +123,6 @@ fun LearnMonitorScreen(navController: NavController) {
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            Text(
-                text = "仅记录发生过失败并升级过的目标，直连成功不留条目",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 4.dp)
-            )
             Spacer(modifier = Modifier.height(4.dp))
             if (sorted.isEmpty()) {
                 Text(
@@ -155,11 +149,12 @@ fun LearnMonitorScreen(navController: NavController) {
 @Composable
 private fun LearnedRowCard(row: LearnedRow) {
     val scheme = MaterialTheme.colorScheme
-    val (label, container, content) = when (row.level) {
-        2 -> Triple("WARP", scheme.tertiaryContainer, scheme.onTertiaryContainer)
-        1 -> Triple("NAT64", scheme.secondaryContainer, scheme.onSecondaryContainer)
-        else -> Triple("直连", scheme.primaryContainer, scheme.onPrimaryContainer)
+    val (label, content) = when (row.level) {
+        2 -> "WARP" to scheme.primary
+        1 -> "NAT64" to scheme.secondary
+        else -> "直连" to scheme.onSurfaceVariant
     }
+    val container = scheme.surfaceContainerHigh
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.extraLarge,
@@ -179,8 +174,10 @@ private fun LearnedRowCard(row: LearnedRow) {
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Surface(
-                    shape = MaterialTheme.shapes.extraLarge,
-                    color = container
+                    shape = MaterialTheme.shapes.large,
+                    color = container,
+                    tonalElevation = 0.dp,
+                    shadowElevation = 0.dp
                 ) {
                     Text(
                         text = label,

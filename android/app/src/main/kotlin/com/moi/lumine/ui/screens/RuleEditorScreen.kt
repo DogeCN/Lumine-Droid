@@ -20,7 +20,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
+import com.moi.lumine.ui.components.LumineFilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -470,6 +470,7 @@ fun RuleEditorScreen(navController: NavController, viewModel: ConfigViewModel, t
     if (showDeleteDialog) {
         val deleteKey = persistedKey ?: ruleKey
         AlertDialog(
+            shape = MaterialTheme.shapes.extraLarge,
             onDismissRequest = { showDeleteDialog = false },
             title = { Text("删除规则") },
             text = { Text("确定删除 \"$deleteKey\" 吗？该操作不可撤销。") },
@@ -540,6 +541,7 @@ private fun TextEditDialog(
 ) {
     var value by remember(request) { mutableStateOf(request.initial) }
     AlertDialog(
+        shape = MaterialTheme.shapes.extraLarge,
         onDismissRequest = onDismiss,
         title = { Text(request.title) },
         text = {
@@ -553,7 +555,7 @@ private fun TextEditDialog(
                 singleLine = request.numeric,
                 minLines = if (request.numeric) 1 else 4,
                 maxLines = if (request.numeric) 1 else 8,
-                shape = MaterialTheme.shapes.large,
+                shape = MaterialTheme.shapes.extraLarge,
                 keyboardOptions = KeyboardOptions(
                     keyboardType = if (request.numeric) KeyboardType.Number else KeyboardType.Text
                 )
@@ -627,16 +629,12 @@ internal fun OptionChips(
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         options.forEach { (id, label) ->
-            FilterChip(
+            LumineFilterChip(
                 selected = selected == id,
                 enabled = optionEnabled(id),
                 onClick = { onSelect(id) },
-                label = {
-                    Text(
-                        label,
-                        fontFamily = if (mono) FontFamily.Monospace else FontFamily.Default
-                    )
-                }
+                label = label,
+                mono = mono
             )
         }
     }

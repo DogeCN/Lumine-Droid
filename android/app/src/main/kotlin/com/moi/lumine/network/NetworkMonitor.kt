@@ -158,7 +158,7 @@ object NetworkMonitor {
      */
     private suspend fun loadActiveDnsConfig(app: Context): DnsConfig {
         return try {
-            val repo = ConfigRepository(app)
+            val repo = ConfigRepository.get(app)
             val selectedName = repo.getSelectedConfigName()
             repo.loadDnsConfig(selectedName) ?: LumineConfig().dns
         } catch (e: Exception) {

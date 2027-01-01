@@ -47,6 +47,22 @@ func mapNAT64Addr(ipStr string, prefix string) (string, bool) {
 	return netip.AddrFrom16(mapped).String(), true
 }
 
+// NAT64MapAddress exposes the same strict /96 mapping used by the live
+// node pool to mobile diagnostics. The canonical prefix is returned so a
+// probe result can be fed back into ReportNAT64DialResult.
+func NAT64MapAddress(ipStr, prefix string) (mapped, canonical string, err error) {
+	p, err := parseNAT64Prefix(prefix)
+	if err != nil {
+		return "", "", err
+	}
+	canonical = p.String()
+	mapped, ok := mapNAT64Addr(ipStr, canonical)
+	if !ok || mapped == ipStr {
+		return "", "", fmt.Errorf("IPv4 address %q cannot be mapped through %s", ipStr, canonical)
+	}
+	return mapped, canonical, nil
+}
+
 // --- Global NAT64 node pool ---
 //
 // The pool is configured once (Config.NAT64Nodes) and shared by every rule
@@ -67,8 +83,8 @@ type nat64NodeState struct {
 }
 
 var (
-	nat64PoolMu          sync.Mutex
-	nat64Pool            []nat64NodeState
+	nat64PoolMu sync.Mutex
+	nat64Pool   []nat64NodeState
 	// nat64FailoverEnabled: true (default) = try candidates in
 	// order; false = first candidate only.
 	nat64FailoverEnabled = true

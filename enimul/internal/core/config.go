@@ -25,8 +25,13 @@ type NAT64Node struct {
 // globalBlockUDP443 is the top-level UDP/443 drop switch: when on, UDP
 // packets to destination port 443 are silently dropped so apps fall
 // back to TCP (mirrors v2rayNG's default UDP443 block). Refreshed by
-// every LoadConfig, including hot reloads.
+// every LoadConfig, including hot reloads. It starts enabled so a zero
+// value Config has the same safe default as the shipped Kotlin model.
 var globalBlockUDP443 atomic.Bool
+
+func init() {
+	globalBlockUDP443.Store(true)
+}
 
 // ShouldBlockUDP443 reports the global UDP/443 drop switch.
 func ShouldBlockUDP443() bool { return globalBlockUDP443.Load() }
@@ -67,6 +72,26 @@ type Config struct {
 	IpPolicies       map[string]Policy  `json:"ip_policies"`
 	NAT64Nodes       []NAT64Node        `json:"nat64_nodes,omitempty"`
 	BlockUDP443      bool               `json:"block_udp_443,omitempty"`
+}
+
+// UnmarshalJSON gives the top-level UDP/443 switch a true default when
+// the field is absent or null. The alias avoids recursively invoking this
+// method while the shadowed pointer distinguishes an explicit false.
+func (c *Config) UnmarshalJSON(data []byte) error {
+	type configAlias Config
+	aux := struct {
+		*configAlias
+		BlockUDP443 *bool `json:"block_udp_443"`
+	}{configAlias: (*configAlias)(c)}
+	if err := json.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	if aux.BlockUDP443 == nil {
+		c.BlockUDP443 = true
+	} else {
+		c.BlockUDP443 = *aux.BlockUDP443
+	}
+	return nil
 }
 
 func LoadConfig(filePath string) (string, string, error) {

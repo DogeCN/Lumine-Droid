@@ -85,7 +85,7 @@
       "mode": "direct",
       "nat64": true
     },
-    "*.ads.nicovideo.jp;ads.nicovideo.jp;browser.events.data.msn.cn;collector.github.com;imp.pixiv.net;nav-edge.smartscreen.microsoft.com": {
+    "*.ads.nicovideo.jp;ads.nicovideo.jp;browser.events.data.msn.cn;collector.github.com;nav-edge.smartscreen.microsoft.com": {
       "mode": "block"
     },
     "mtalk.google.com": {
@@ -150,7 +150,7 @@
       "host": "47.102.115.14,8.137.102.117",
       "mode": "tls-rf"
     },
-    "*.youtu.be;*.youtube-nocookie.com;*.youtube.com;*.ytimg.com;youtu.be;youtube-nocookie.com;youtube.com;youtubei.googleapis.com": {
+    "*.youtu.be;*.youtube-nocookie.com;*.youtube.com;*.ytimg.com;youtu.be;youtube-nocookie.com;youtube.com;youtubei.googleapis.com;ytimg.com": {
       "mode": "warp",
       "block_udp_443": false
     },
@@ -206,7 +206,7 @@
     "*.github.io;*.githubusercontent.com;docs.github.com;github.io;pages.github.com": {
       "host": "146.75.48.133"
     },
-    "*.googlevideo.com": {
+    "*.googlevideo.com;googlevideo.com": {
       "dns_mode": "prefer_ipv4",
       "block_udp_443": false,
       "mode": "warp"
@@ -330,7 +330,7 @@
       "host": "94.231.223.5",
       "mode": "tls-rf"
     },
-    "*.pixiv.net;pixiv.net;*.pximg.net;pximg.net;a.pixiv.org;d.pixiv.org": {
+    "*.pixiv.net;pixiv.net;*.pximg.net;pximg.net;imp.pixiv.net;a.pixiv.org;d.pixiv.org": {
       "mode": "warp"
     },
     "abs-0.twimg.com": {

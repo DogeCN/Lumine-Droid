@@ -18,7 +18,7 @@ object KeepAlive {
         synchronized(this) {
             val current = repo
             if (current != null) return current
-            return ConfigRepository(context.applicationContext).also { repo = it }
+            return ConfigRepository.get(context.applicationContext).also { repo = it }
         }
     }
 

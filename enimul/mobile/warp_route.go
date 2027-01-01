@@ -30,9 +30,9 @@ func init() {
 // AppRouteResolver is implemented by the Android VpnService. It maps an
 // original TUN flow back to the app UID using VpnService.getConnectionOwnerUid.
 type AppRouteResolver interface {
-	// AppRoute returns 1 for WARP, 2 for NAT64 egress, 0 for the normal
-	// Lumine route, and -1 when Android could not reliably identify the
-	// flow owner.
+	// AppRoute returns 1 for WARP, 2 for NAT64 egress, 3 for direct
+	// egress, 0 for the normal Lumine route, and -1 when Android could
+	// not reliably identify the flow owner.
 	AppRoute(protocol int32, localAddress string, localPort int32, remoteAddress string, remotePort int32) int32
 }
 
@@ -82,6 +82,20 @@ func (s *warpRouteState) snapshot() string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.socks
+}
+
+// recordProbeFailure applies the sustained-failure rotation policy. The
+// return values are (failures, rotate, becamePaused). Rotation is
+// deliberately not gated on ready.Swap: after the first rotation ready
+// is false, and a second consecutive failure window must rotate again
+// instead of leaving the route paused on the same endpoint forever.
+func (s *warpRouteState) recordProbeFailure() (failures int32, rotate, becamePaused bool) {
+	failures = s.probeFailures.Add(1)
+	if failures < warpProbePauseFailures {
+		return failures, false, false
+	}
+	s.probeFailures.Store(0)
+	return failures, true, s.ready.Swap(false)
 }
 
 func (s *warpRouteState) setServer(server *masque.SOCKS5Server, socks string) {
@@ -186,6 +200,7 @@ func RetryWarpRoute() {
 		}
 		mainLogger.Info("WARP route retry requested by user: rotating endpoint")
 		state.probeFailures.Store(0)
+		state.ready.Store(false)
 		if tunnel := state.tunnelHandle(); tunnel != nil {
 			tunnel.Rotate()
 		}
@@ -413,20 +428,23 @@ func probeWarpRoute(ctx context.Context, state *warpRouteState) {
 		// route — every new WARP-routed dial hard-fails while
 		// ready=false. Only sustained failure pauses it (and
 		// then triggers endpoint rotation).
-		failures := state.probeFailures.Add(1)
+		failures, rotate, becamePaused := state.recordProbeFailure()
 		// A flap (success resets the counter) would log "#1" on
 		// every single dropped probe; only log the first failure
 		// when the route has not had a successful probe recently.
 		if failures%10 == 0 || (failures == 1 && (lastProbeOK.IsZero() || time.Since(lastProbeOK) > 30*time.Second)) {
 			mainLogger.Error("WARP egress probe failed #", failures, ": ", probeErr)
 		}
-		if failures >= warpProbePauseFailures && state.ready.Swap(false) {
-			mainLogger.Error("WARP egress probe failed repeatedly; WARP traffic is paused, rotating endpoint")
-			// A paused route on the same endpoint stays paused
-			// until that endpoint revives by luck. Rotate to the
-			// next candidate; probes resume (and re-enable the
-			// route) on first success after reconnect.
-			state.probeFailures.Store(0)
+		if rotate {
+			if becamePaused {
+				mainLogger.Error("WARP egress probe failed repeatedly; WARP traffic is paused, rotating endpoint")
+			} else {
+				mainLogger.Error("WARP egress probe failed repeatedly; rotating to another endpoint")
+			}
+			// A paused route on the same endpoint stays paused until
+			// that endpoint revives by luck. Rotate on every sustained
+			// failure window, including subsequent windows while ready
+			// is already false; probes re-enable the route on success.
 			tunnel.Rotate()
 		}
 	}

@@ -67,7 +67,7 @@ class LumineQuickSettingsTileService : TileService() {
         }
 
         val context = applicationContext
-        val repository = ConfigRepository(context)
+        val repository = ConfigRepository.get(context)
 
         if (running) {
             val stop = Intent(context, LumineVpnService::class.java).apply {

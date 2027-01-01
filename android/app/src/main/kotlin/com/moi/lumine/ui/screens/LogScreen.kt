@@ -34,7 +34,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
+import com.moi.lumine.ui.components.LumineFilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
@@ -233,7 +233,7 @@ fun LogScreen(navController: NavController, viewModel: ConfigViewModel) {
                 onValueChange = { query = it },
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true,
-                shape = MaterialTheme.shapes.large,
+                shape = MaterialTheme.shapes.extraLarge,
                 placeholder = { Text("搜索") },
                 leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                 trailingIcon = {
@@ -247,15 +247,11 @@ fun LogScreen(navController: NavController, viewModel: ConfigViewModel) {
             Spacer(modifier = Modifier.height(12.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 LogLevelFilter.entries.forEach { filter ->
-                    FilterChip(
+                    LumineFilterChip(
                         selected = selectedLevel == filter,
                         onClick = { selectedLevel = filter },
-                        label = {
-                            Text(
-                                filter.label,
-                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace)
-                            )
-                        }
+                        label = filter.label,
+                        mono = true
                     )
                 }
             } 

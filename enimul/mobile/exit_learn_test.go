@@ -11,6 +11,7 @@ func resetLearnState(t *testing.T) {
 	learnState.Lock()
 	learnState.loaded = false
 	learnState.seq = 0
+	learnState.graceUntilUnix = 0
 	learnState.entries = make(map[string]learnEntry)
 	learnState.Unlock()
 }

@@ -135,7 +135,9 @@ private fun continuousRoundedRectPath(
 val LumineShapes = Shapes(
     extraSmall = RoundedCornerShape(4.dp),
     small = RoundedCornerShape(8.dp),
-    medium = RoundedCornerShape(12.dp),
-    large = ContinuousRoundedCornerShape(16.dp),
-    extraLarge = ContinuousRoundedCornerShape(28.dp)
+    medium = ContinuousRoundedCornerShape(16.dp),
+    // Cards, search fields, dialogs and their inputs share one large
+    // continuous corner so nested surfaces do not develop hard seams.
+    large = ContinuousRoundedCornerShape(24.dp),
+    extraLarge = ContinuousRoundedCornerShape(24.dp)
 )

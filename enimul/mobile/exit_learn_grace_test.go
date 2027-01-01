@@ -8,6 +8,7 @@ import (
 // Failure evidence in the post-start grace window is startup
 // congestion, not destination behavior: it must not be recorded.
 func TestLearnGraceWindowSkipsFailRecords(t *testing.T) {
+	resetLearnState(t)
 	learnState.Lock()
 	saved := learnState.graceUntilUnix
 	learnState.graceUntilUnix = time.Now().Add(time.Minute).Unix()
@@ -45,6 +46,7 @@ func TestLearnGraceWindowSkipsFailRecords(t *testing.T) {
 // Parallel flows failing together are one outage: the second
 // strong fail inside the cooldown window must not escalate again.
 func TestLearnStrongFailCooldown(t *testing.T) {
+	resetLearnState(t)
 	learnState.Lock()
 	learnState.graceUntilUnix = 0
 	const key = "cooldown-probe.example"

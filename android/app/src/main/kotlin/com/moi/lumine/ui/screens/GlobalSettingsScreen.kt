@@ -24,7 +24,7 @@ import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
+import com.moi.lumine.ui.components.LumineFilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -45,7 +45,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
@@ -98,7 +97,7 @@ fun GlobalSettingsScreen(navController: NavController, viewModel: ConfigViewMode
                 Column {
                 SettingRow(icon = Icons.Default.Security, title = "阻断 UDP 443") {
                     Switch(
-                        checked = config.blockUdp443 == true,
+                        checked = config.blockUdp443,
                         onCheckedChange = { enabled ->
                             val updated = config.copy(blockUdp443 = enabled)
                             viewModel.updateConfig(updated)
@@ -207,13 +206,13 @@ private fun SettingRow(
         Surface(
             modifier = Modifier.size(40.dp),
             shape = CircleShape,
-            color = MaterialTheme.colorScheme.secondaryContainer
+            color = MaterialTheme.colorScheme.surfaceContainerHigh
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = null,
                 modifier = Modifier.padding(10.dp),
-                tint = MaterialTheme.colorScheme.onSecondaryContainer
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
         Spacer(modifier = Modifier.width(16.dp))
@@ -245,15 +244,11 @@ private fun OptionChips(
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         options.forEach { option ->
-            FilterChip(
+            LumineFilterChip(
                 selected = selected == option,
                 onClick = { onSelect(option) },
-                label = {
-                    Text(
-                        if (mono) option.uppercase() else option,
-                        fontFamily = if (mono) FontFamily.Monospace else FontFamily.Default
-                    )
-                }
+                label = if (mono) option.uppercase() else option,
+                mono = mono
             )
         }
     }
@@ -274,10 +269,10 @@ private fun LabeledChips(
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         options.forEach { (id, label) ->
-            FilterChip(
+            LumineFilterChip(
                 selected = selected == id,
                 onClick = { onSelect(id) },
-                label = { Text(label) }
+                label = label
             )
         }
     }

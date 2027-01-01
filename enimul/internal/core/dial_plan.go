@@ -18,6 +18,19 @@ const (
 	RequestSourceHTTP    RequestSource = "http"
 )
 
+// AppRoute is an explicit per-application egress selection. It is
+// deliberately separate from Policy.Mode: explicit Block rules are
+// evaluated first, then this choice overrides rules, learning, and the
+// default egress for the flow.
+type AppRoute uint8
+
+const (
+	AppRouteDefault AppRoute = iota
+	AppRouteWarp
+	AppRouteNAT64
+	AppRouteDirect
+)
+
 type DomainTargetMode uint8
 
 const (
@@ -30,6 +43,7 @@ type RequestContext struct {
 	Host             string
 	Port             int
 	DomainTargetMode DomainTargetMode
+	AppRoute         AppRoute
 }
 
 type DialPlan struct {
@@ -37,6 +51,7 @@ type DialPlan struct {
 	OriginHost      string
 	OriginPort      int
 	RecoveredDomain string
+	AppRoute        AppRoute
 	MatchedDomain   bool
 	MatchedIP       bool
 	// RuleMatched reports that a user rule (domain_policies or
@@ -76,33 +91,178 @@ func IsFakeIP(ip string) bool { return isFakeIPAddress(ip) }
 // FakeIPDomain returns the domain a fake IP was allocated for.
 func FakeIPDomain(ip string) (string, bool) { return defaultResolver.LookupDomain(ip) }
 
-// PureResolveForWarp resolves the domain behind a fake IP to a real
-// IP with no routing-rule transforms: no host pinning, no NAT64
-// synthesis, no blocking. It exists for app-level WARP egress,
-// where routing rules must not constrain the destination. The
-// domain policy's dns_mode preference is honored, with the other
-// address family as fallback.
+func pureDNSMode() DNSMode {
+	mode := defaultPolicy.DNSMode
+	if mode == DNSModeUnset {
+		return DNSModeDefault
+	}
+	return mode
+}
+
+// pureResolveDomain resolves only the original name through the configured
+// DNS upstreams. It deliberately does not consult hosts, host pins, map_to,
+// IP redirects, NAT64, or a domain policy's routing mode.
+func pureResolveDomain(domain string, mode DNSMode) (string, error) {
+	if domain == "" {
+		return "", E.New("pure DNS domain is empty")
+	}
+	ip, _, err := dnsResolve(domain, mode, defaultPolicy.DNSCacheTTL)
+	if err == nil && ip != "" {
+		return ip, nil
+	}
+	fallback := DNSModePreferIPv6
+	if mode == DNSModePreferIPv6 || mode == DNSModeIPv6Only {
+		fallback = DNSModePreferIPv4
+	}
+	if mode == DNSModeIPv4Only {
+		if err != nil {
+			return "", err
+		}
+		return "", E.New("pure DNS returned an empty IPv4 address")
+	}
+	fallbackIP, _, fallbackErr := dnsResolve(domain, fallback, defaultPolicy.DNSCacheTTL)
+	if fallbackErr == nil && fallbackIP != "" {
+		return fallbackIP, nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if fallbackErr != nil {
+		return "", fallbackErr
+	}
+	return "", E.New("pure DNS returned an empty address")
+}
+
+// PureResolveForWarp resolves the domain behind a fake IP to a real IP
+// without applying any routing-rule destination transforms.
 func PureResolveForWarp(fakeIP string) (string, bool) {
 	domain, ok := defaultResolver.LookupDomain(fakeIP)
 	if !ok || domain == "" {
 		return "", false
 	}
-	policy := &defaultPolicy
-	if domainPolicy, found := findDomainPolicy(domain); found {
-		policy = mergePolicies(domainPolicy, &defaultPolicy)
+	ip, err := pureResolveDomain(domain, pureDNSMode())
+	return ip, err == nil && ip != ""
+}
+
+// planAppRoute builds a clean plan for an explicit per-app egress. Block
+// rules are checked before the app choice; host/map_to/NAT64 transforms and
+// learning are not allowed to rewrite the selected original destination.
+func planAppRoute(
+	req RequestContext,
+	recoveredDomain, planningHost string,
+	isIP, matchedDomain, matchedIP bool,
+	logger log.Logger,
+) (DialPlan, error) {
+	base := DialPlan{
+		Source:          req.Source,
+		OriginHost:      req.Host,
+		OriginPort:      req.Port,
+		RecoveredDomain: recoveredDomain,
+		AppRoute:        req.AppRoute,
+		MatchedDomain:   matchedDomain,
+		MatchedIP:       matchedIP,
+		RuleMatched:     matchedDomain || matchedIP,
+		TargetPort:      req.Port,
 	}
-	mode := dnsModeForPolicy(policy)
-	if ip, _, err := dnsResolve(domain, mode, policy.DNSCacheTTL); err == nil && ip != "" {
-		return ip, true
+	blocked := func() (DialPlan, error) {
+		base.Blocked = true
+		return base, nil
 	}
-	fallback := DNSModePreferIPv6
-	if mode == DNSModePreferIPv6 {
-		fallback = DNSModePreferIPv4
+
+	// A domain or IP block is an explicit user decision and has priority
+	// over every app-level egress, including WARP and direct.
+	if matchedDomain {
+		if policy, found := findDomainPolicy(planningHost); found && policy.Mode == ModeBlock {
+			return blocked()
+		}
 	}
-	if ip, _, err := dnsResolve(domain, fallback, policy.DNSCacheTTL); err == nil && ip != "" {
-		return ip, true
+	if matchedIP {
+		if policy, found := getIPPolicy(planningHost); found && policy.Mode == ModeBlock {
+			return blocked()
+		}
 	}
-	return "", false
+	// Recovery through the reverse DNS cache can turn an IP request into a
+	// domain request. Still check the literal IP's own block rule as well.
+	if net.ParseIP(req.Host) != nil {
+		if policy, found := getIPPolicy(req.Host); found && policy.Mode == ModeBlock {
+			return blocked()
+		}
+	}
+
+	domain := recoveredDomain
+	if domain == "" && !isIP {
+		domain = planningHost
+	}
+	targetHost := req.Host
+	originalIP := net.ParseIP(req.Host)
+	if domain != "" && (originalIP == nil || isFakeIPAddress(req.Host) || req.AppRoute == AppRouteWarp) {
+		mode := pureDNSMode()
+		if req.AppRoute == AppRouteNAT64 {
+			mode = DNSModeIPv4Only
+		}
+		resolved, err := pureResolveDomain(domain, mode)
+		if err != nil {
+			return DialPlan{}, err
+		}
+		targetHost = resolved
+	}
+	if targetHost == "" {
+		return DialPlan{}, E.New("app route has no target")
+	}
+	if isFakeIPAddress(req.Host) && targetHost == req.Host {
+		return DialPlan{}, E.New("fake IP has no recoverable original domain")
+	}
+
+	policy := Policy{
+		Host:        unsetString,
+		MapTo:       unsetString,
+		Port:        unsetInt,
+		DNSMode:     DNSModeDefault,
+		NAT64:       BoolFalse,
+		BlockUDP443: BoolUnset,
+	}
+	switch req.AppRoute {
+	case AppRouteDirect:
+		policy.Mode = ModeDirect
+	case AppRouteWarp:
+		policy.Mode = ModeWarp
+	case AppRouteNAT64:
+		policy.Mode = ModeDirect
+		policy.NAT64 = BoolTrue
+	default:
+		return DialPlan{}, E.New("invalid app route")
+	}
+	base.Policy = policy
+	base.TargetHost = targetHost
+
+	if ip := net.ParseIP(targetHost); ip != nil {
+		if policy, found := getIPPolicy(targetHost); found {
+			base.MatchedIP = true
+			base.RuleMatched = true
+			if policy.Mode == ModeBlock {
+				return blocked()
+			}
+		}
+	}
+
+	if req.AppRoute == AppRouteNAT64 {
+		mapped, prefixes, err := planNat64Candidates(logger, targetHost, &policy)
+		if err != nil {
+			return DialPlan{}, err
+		}
+		if len(mapped) == 0 {
+			return DialPlan{}, E.New("NAT64 app route has no candidates")
+		}
+		base.TargetCandidates = make([]string, 0, len(mapped))
+		base.NAT64Prefixes = prefixes
+		for _, candidate := range mapped {
+			if ipPolicy, found := getIPPolicy(candidate); found && ipPolicy.Mode == ModeBlock {
+				return blocked()
+			}
+			base.TargetCandidates = append(base.TargetCandidates, net.JoinHostPort(candidate, F.Int(req.Port)))
+		}
+	}
+	return base, nil
 }
 
 // PlanRequest resolves a routing decision for a single outbound request,
@@ -145,7 +305,28 @@ func PlanRequest(req RequestContext, logger log.Logger) (DialPlan, error) {
 	} else {
 		_, matchedDomain = findDomainPolicy(planningHost)
 	}
+	// A fake/recovered IP can still carry an explicit IP rule. Preserve
+	// that match (and enforce Block) even after planning switches to the
+	// recovered domain; otherwise RuleMatched and block priority depend on
+	// which address form the app happened to use.
+	if originalIP := net.ParseIP(req.Host); originalIP != nil {
+		if policy, found := getIPPolicy(req.Host); found {
+			matchedIP = true
+			if policy.Mode == ModeBlock {
+				return DialPlan{
+					Source: req.Source, OriginHost: req.Host, OriginPort: req.Port,
+					RecoveredDomain: recoveredDomain, AppRoute: req.AppRoute,
+					MatchedDomain: matchedDomain, MatchedIP: true,
+					RuleMatched: true, Blocked: true,
+				}, nil
+			}
+		}
+	}
 	ruleMatched := matchedDomain || matchedIP
+
+	if req.AppRoute != AppRouteDefault {
+		return planAppRoute(req, recoveredDomain, planningHost, isIP, matchedDomain, matchedIP, logger)
+	}
 
 	returnWhenDomainNotFound := req.DomainTargetMode == PreserveDomainTarget
 	dstHost, policy, failed, blocked, domainNotFound := genPolicy(logger, planningHost, isIP, returnWhenDomainNotFound)
@@ -234,6 +415,7 @@ func PlanRequest(req RequestContext, logger log.Logger) (DialPlan, error) {
 		OriginHost:       req.Host,
 		OriginPort:       req.Port,
 		RecoveredDomain:  recoveredDomain,
+		AppRoute:         req.AppRoute,
 		MatchedDomain:    matchedDomain,
 		MatchedIP:        matchedIP,
 		RuleMatched:      ruleMatched,

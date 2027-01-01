@@ -25,12 +25,11 @@ data class LumineConfig(
     @Json(name = "ip_policies") val ipPolicies: Map<String, Policy> = emptyMap(),
     @Json(name = "domain_policies") val domainPolicies: Map<String, Policy> = emptyMap(),
     @Json(name = "nat64_nodes") val nat64Nodes: List<Nat64Node> = emptyList(),
-    /** Global switch: silently drop all UDP/443 packets so apps fall back to TCP. Null = omit (core default off). */
-    @Json(name = "block_udp_443") val blockUdp443: Boolean? = null,
-    /** Per-package routing, keyed by package name: "direct" bypasses
-        the tunnel at VPN layer, "warp" exits via WARP per-connection,
-        "manual" remembers a hand-added package at default routing.
-        Absent = default routing. */
+    /** Global switch: silently drop all UDP/443 packets so apps fall back to TCP. Missing = true. */
+    @Json(name = "block_udp_443") val blockUdp443: Boolean = true,
+    /** Per-package routing, keyed by package name. Direct, NAT64, and
+        WARP are resolved by Go after traffic enters the TUN; "manual"
+        remembers a hand-added package at default routing. Absent = default. */
     @Json(name = "app_routing") val appRouting: Map<String, String> = emptyMap(),
     // Legacy three-list shapes, parse-only for old files/exports;
     // ConfigRepository folds them into appRouting on load and never
@@ -43,14 +42,6 @@ data class LumineConfig(
         and never writes this field back. */
     @Json(name = "disabled_rules") val disabledRules: Map<String, DisabledRule>? = null
 ) {
-    fun directPackages(): List<String> =
-        appRouting.filterValues { it == "direct" }.keys.toList()
-
-    fun warpPackages(): Set<String> =
-        appRouting.filterValues { it == "warp" }.keys
-
-    fun nat64Packages(): Set<String> =
-        appRouting.filterValues { it == "nat64" }.keys
 }
 
 /** A disabled rule: "t" is "d" (domain) or "i" (ip); "p" is its full policy. */

@@ -28,6 +28,7 @@ type rawDefaultConfig struct {
 	NAT64Nodes     []NAT64Node       `json:"nat64_nodes"`
 	DefaultPolicy  Policy            `json:"default_policy"`
 	DomainPolicies map[string]Policy `json:"domain_policies"`
+	BlockUDP443    bool              `json:"block_udp_443"`
 }
 
 func loadRawDefaultConfig(t *testing.T) *rawDefaultConfig {
@@ -156,6 +157,50 @@ func TestConfigDefaultSeedInvariants(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+func TestConfigDefaultSeedCriticalRoutes(t *testing.T) {
+	conf := loadRawDefaultConfig(t)
+	if !conf.BlockUDP443 {
+		t.Fatal("global block_udp_443 must remain true")
+	}
+	matcher := buildDomainMatcherFrom(t, conf)
+
+	for _, host := range []string{
+		"pixiv.net", "www.pixiv.net", "imp.pixiv.net", "pximg.net",
+		"i.pximg.net", "a.pixiv.org", "d.pixiv.org",
+	} {
+		policy, found := matcher.Find(host)
+		if !found || policy.Mode != ModeWarp {
+			t.Errorf("Pixiv host %q policy=%+v found=%v, want explicit WARP", host, policy, found)
+		}
+	}
+
+	for _, host := range []string{
+		"youtube.com", "www.youtube.com", "youtu.be", "ytimg.com",
+		"youtubei.googleapis.com", "googlevideo.com", "video.googlevideo.com",
+	} {
+		policy, found := matcher.Find(host)
+		if !found || policy.Mode != ModeWarp || policy.BlockUDP443 != BoolFalse {
+			t.Errorf("media host %q policy=%+v found=%v, want WARP with UDP/443 allowed", host, policy, found)
+		}
+	}
+
+	for _, host := range []string{"arena.ai", "www.arena.ai", "chatgpt.com", "www.openai.com"} {
+		policy, found := matcher.Find(host)
+		if !found || policy.Mode != ModeTLSRF || !policy.NAT64.IsTrue() {
+			t.Errorf("Arena host %q policy=%+v found=%v, want TLS-RF + NAT64", host, policy, found)
+		}
+	}
+
+	// The exact telemetry Block wins at the apex; the more specific
+	// wildcard direct rule remains valid for subdomains only.
+	if policy, found := matcher.Find("nav-edge.smartscreen.microsoft.com"); !found || policy.Mode != ModeBlock {
+		t.Errorf("Smartscreen apex policy=%+v found=%v, want Block", policy, found)
+	}
+	if policy, found := matcher.Find("foo.nav-edge.smartscreen.microsoft.com"); !found || policy.Mode != ModeDirect {
+		t.Errorf("Smartscreen subdomain policy=%+v found=%v, want direct", policy, found)
 	}
 }
 

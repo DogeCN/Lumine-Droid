@@ -34,7 +34,7 @@ class RuleListState(
 )
 
 class ConfigViewModel(application: Application) : AndroidViewModel(application) {
-    private val repository = ConfigRepository(application)
+    private val repository = ConfigRepository.get(application)
 
     private var configLoadJob: Job? = null
     private var loadedConfigName: String? = null

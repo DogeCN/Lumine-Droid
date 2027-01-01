@@ -42,13 +42,10 @@ import android.content.res.Configuration
 
 class LumineVpnService : VpnService() {
 
-    // Live snapshots of the running config's per-app lists. The
-    // direct list is frozen into the Builder at establish(); the
-    // WARP list is consulted per connection and can change
-    // mid-session when the config is saved (savedConfigFlow).
-    @Volatile private var liveWarpPackages: Set<String> = emptySet()
-    @Volatile private var liveNat64Packages: Set<String> = emptySet()
-    @Volatile private var liveDirectPackages: List<String> = emptyList()
+    // Immutable snapshot of the running config's per-app routing table.
+    // Direct, NAT64, and WARP choices are all resolved by Go after the
+    // packet enters the TUN; none of them is frozen into Builder.
+    @Volatile private var liveAppRouting: Map<String, String> = emptyMap()
 
     @Volatile private var vpnInterface: ParcelFileDescriptor? = null
     @Volatile private var coreTunFd: Int? = null
@@ -57,7 +54,7 @@ class LumineVpnService : VpnService() {
         Thread(r, "lumine-lifecycle").apply { isDaemon = false }
     }
     private val serviceScope = CoroutineScope(SupervisorJob() + transitionExecutor.asCoroutineDispatcher())
-    private val repository by lazy { ConfigRepository(applicationContext) }
+    private val repository by lazy { ConfigRepository.get(applicationContext) }
     private val transitionLock = Any()
     @Volatile private var logPumpJob: Job? = null
     @Volatile private var watchdogJob: Job? = null
@@ -81,13 +78,10 @@ class LumineVpnService : VpnService() {
         super.onCreate()
         isServiceRunning = true
         serviceScope.launch {
-            repository.savedConfigFlow.collect { cfg ->
+            repository.savedConfigFlow.collect { snapshot ->
+                if (snapshot == null || snapshot.name != configName) return@collect
                 runCatching {
-                    liveWarpPackages = cfg.warpPackages()
-                    liveNat64Packages = cfg.nat64Packages()
-                    liveDirectPackages = cfg.directPackages()
-                    // The WARP tunnel itself always runs with the
-                    // engine now; only per-app routing reads these sets.
+                    liveAppRouting = snapshot.config.appRouting
                 }.onFailure {
                     Log.e("LumineVpn", "saved config handling failed", it)
                 }
@@ -187,13 +181,12 @@ class LumineVpnService : VpnService() {
                 .addRoute("0.0.0.0", 0)       // Global IPv4 proxy
                 .addRoute("::", 0)            // Global IPv6 proxy
 
-            // Keep the app's own sockets out of the VPN to avoid proxy self-loops.
+            // Only Lumine's own sockets stay outside the TUN, to prevent
+            // proxy self-loops. Direct/NAT64/WARP app choices are resolved
+            // dynamically by Go and must not be frozen into this Builder.
             val startConfig = repository.liveConfigForStart(configName)
-            liveDirectPackages = startConfig?.directPackages() ?: emptyList()
-            liveWarpPackages = startConfig?.warpPackages() ?: emptySet()
-            liveNat64Packages = startConfig?.nat64Packages() ?: emptySet()
-
-            applyAppRouting(builder)
+            liveAppRouting = startConfig?.appRouting.orEmpty()
+            runCatching { builder.addDisallowedApplication(packageName) }
 
             val established = builder.establish()
             vpnInterface = established
@@ -225,8 +218,15 @@ class LumineVpnService : VpnService() {
                                 remoteAddress: String,
                                 remotePort: Int
                             ): Int {
-                                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return 0
-                                if (liveWarpPackages.isEmpty() && liveNat64Packages.isEmpty()) return 0
+                                val routing = liveAppRouting
+                                fun hasExplicitRoute(): Boolean = routing.values.any {
+                                    it == "direct" || it == "nat64" || it == "warp"
+                                }
+                                if (!hasExplicitRoute()) return 0
+                                // getConnectionOwnerUid requires Android Q. On
+                                // older releases, fail closed rather than send
+                                // an explicitly routed app down the wrong exit.
+                                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return -1
                                 fun lookupOwnerRoute(): Int {
                                     return try {
                                         val uid = getSystemService(ConnectivityManager::class.java).getConnectionOwnerUid(
@@ -237,9 +237,15 @@ class LumineVpnService : VpnService() {
                                         if (uid < 0) -1
                                         else {
                                             val ownerPackages = packageManager.getPackagesForUid(uid) ?: return -1
-                                            if (ownerPackages.any { it in liveWarpPackages }) 1
-                                            else if (ownerPackages.any { it in liveNat64Packages }) 2
-                                            else 0
+                                            when {
+                                                // A shared UID can contain several
+                                                // packages; retain the previous
+                                                // WARP > NAT64 > direct precedence.
+                                                ownerPackages.any { routing[it] == "warp" } -> 1
+                                                ownerPackages.any { routing[it] == "nat64" } -> 2
+                                                ownerPackages.any { routing[it] == "direct" } -> 3
+                                                else -> 0
+                                            }
                                         }
                                     } catch (e: Exception) {
                                         Log.d("LumineVpn", "Cannot resolve app owner for TUN flow: ${e.message}")
@@ -434,19 +440,6 @@ class LumineVpnService : VpnService() {
             VpnRuntimeState.setStatus("idle", "点此启动服务")
         }
         super.onDestroy()
-    }
-
-    private fun applyAppRouting(builder: Builder) {
-        // Single semantics (no routing modes): every app enters the
-        // tunnel by default; the direct list bypasses it at the VPN
-        // layer. Per-connection default/WARP decisions happen in the
-        // app-route resolver.
-        val directPackages = liveDirectPackages
-            .filter { it.isNotBlank() && it != packageName }
-            .distinct()
-        (directPackages + packageName).forEach { pkg ->
-            runCatching { builder.addDisallowedApplication(pkg) }
-        }
     }
 
     private fun ensureConfigFile(name: String) {
