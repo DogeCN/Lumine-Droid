@@ -8,6 +8,9 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -35,7 +38,11 @@ import com.moi.lumine.ui.ConfigViewModel
 import com.moi.lumine.ui.Screen
 import com.moi.lumine.ui.screens.*
 import com.moi.lumine.ui.theme.LumineTheme
+import com.moi.lumine.ui.theme.ThemePrefs
+import com.moi.lumine.ui.theme.isDark
 import mobile.Mobile
+
+private const val NAV_SLIDE_MS = 350
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -45,9 +52,16 @@ class MainActivity : ComponentActivity() {
         window.statusBarColor = android.graphics.Color.TRANSPARENT
         @Suppress("DEPRECATION")
         window.navigationBarColor = android.graphics.Color.TRANSPARENT
+        // Load the appearance choices before the first frame so the theme never flashes.
+        ThemePrefs.init(applicationContext)
         setContent {
-            LumineTheme {
-                val darkTheme = isSystemInDarkTheme()
+            val theme by ThemePrefs.settings.collectAsState()
+            val darkTheme = theme.isDark(isSystemInDarkTheme())
+            LumineTheme(
+                darkTheme = darkTheme,
+                dynamicColor = theme.dynamicColor,
+                amoled = theme.amoled
+            ) {
                 SideEffect {
                     WindowInsetsControllerCompat(window, window.decorView).apply {
                         isAppearanceLightStatusBars = !darkTheme
@@ -228,10 +242,20 @@ fun MainContainer(requestVpnPermission: Boolean = false) {
         containerColor = MaterialTheme.colorScheme.background,
         contentWindowInsets = WindowInsets(0, 0, 0, 0)
     ) { innerPadding ->
+        // Plain horizontal slides between home and its sub-pages: the new page
+        // enters from the right while the old one drifts a third of the width to
+        // the left, and back. No scale, no fade. The predictive-back pair plays
+        // the same slides under the finger (Android 14+ back preview).
         NavHost(
             navController = navController,
             startDestination = Screen.Home.route,
-            modifier = Modifier.padding(innerPadding)
+            modifier = Modifier.padding(innerPadding),
+            enterTransition = { slideInHorizontally(tween(NAV_SLIDE_MS)) { it } },
+            exitTransition = { slideOutHorizontally(tween(NAV_SLIDE_MS)) { -it / 3 } },
+            popEnterTransition = { slideInHorizontally(tween(NAV_SLIDE_MS)) { -it / 3 } },
+            popExitTransition = { slideOutHorizontally(tween(NAV_SLIDE_MS)) { it } },
+            predictivePopEnterTransition = { slideInHorizontally(tween(NAV_SLIDE_MS)) { -it / 3 } },
+            predictivePopExitTransition = { slideOutHorizontally(tween(NAV_SLIDE_MS)) { it } }
         ) {
             composable(Screen.Home.route) {
                 HomeScreen(

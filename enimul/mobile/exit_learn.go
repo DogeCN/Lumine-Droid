@@ -432,10 +432,13 @@ func learnedLevel(domainKey, ipKey string) (exitLevel, bool) {
 
 // learningEligibleForPlan is the single exemption gate used by TCP and
 // UDP. Explicit rules and explicit per-app egress skip the complete
-// connection lifecycle, not just one kind of learning write.
+// connection lifecycle, not just one kind of learning write. So does a
+// default policy pinned to direct egress (nat64 explicitly off): only the
+// unset baseline is "learn as you go".
 func learningEligibleForPlan(plan lumine.DialPlan, explicitAppRoute bool) bool {
 	return !plan.RuleMatched && !explicitAppRoute &&
-		plan.AppRoute == lumine.AppRouteDefault && !learnFlowNoise(plan)
+		plan.AppRoute == lumine.AppRouteDefault &&
+		plan.Policy.NAT64 != lumine.BoolFalse && !learnFlowNoise(plan)
 }
 
 func learnedLevelForPlan(plan lumine.DialPlan) exitLevel {

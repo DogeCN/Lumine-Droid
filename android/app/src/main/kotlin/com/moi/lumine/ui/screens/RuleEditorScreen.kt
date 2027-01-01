@@ -1,26 +1,29 @@
 package com.moi.lumine.ui.screens
 
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import com.moi.lumine.ui.components.LumineFilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -41,10 +44,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -54,10 +56,13 @@ import com.moi.lumine.model.desyncOf
 import com.moi.lumine.model.egressOf
 import com.moi.lumine.model.encodeEgressDesync
 import com.moi.lumine.ui.ConfigViewModel
+import com.moi.lumine.ui.components.CollapsibleSection
+import com.moi.lumine.ui.components.LumineFilterChip
+import com.moi.lumine.ui.components.LumineSegmentedControl
 import kotlinx.coroutines.delay
 
 // Two orthogonal routing dimensions, stored as the (mode, nat64)
-// pair — see egressOf/encodeEgressDesync in the model. Each can
+// pair: see egressOf/encodeEgressDesync in the model. Each can
 // independently follow the default policy.
 private val EGRESS_OPTIONS = listOf(
     "" to "跟随默认",
@@ -75,20 +80,36 @@ private val DESYNC_OPTIONS = listOf(
 )
 
 private val DNS_OPTIONS = listOf(
-    "" to "默认",
-    "prefer_ipv4" to "IPv4优先",
-    "ipv4_only" to "仅IPv4",
-    "prefer_ipv6" to "IPv6优先",
-    "ipv6_only" to "仅IPv6"
+    "" to "跟随默认",
+    "ipv4_only" to "仅 IPv4",
+    "ipv6_only" to "仅 IPv6",
+    "prefer_ipv4" to "IPv4 优先",
+    "prefer_ipv6" to "IPv6 优先"
 )
 
-private val SNIFF_OPTIONS = listOf(
-    "" to "跟随默认",
-    "always" to "总是",
-    "policy_exists" to "策略存在时",
-    "route_only" to "仅路由",
-    "off" to "关闭"
+private val UDP443_OPTIONS = listOf(
+    "follow" to "跟随全局",
+    "block" to "阻断",
+    "allow" to "放行"
 )
+
+// tls13_only is a tri-state: unset follows the default, false states TLS 1.2
+// as the floor explicitly, true requires a TLS 1.3 ClientHello.
+private val TLS_MIN_OPTIONS = listOf(
+    "" to "不限",
+    "tls12" to "TLS 1.2",
+    "tls13" to "TLS 1.3"
+)
+
+internal val SNIFF_OPTIONS = listOf(
+    "off" to "关闭",
+    "policy_exists" to "仅命中规则时覆盖",
+    "route_only" to "仅路由匹配",
+    "always" to "始终覆盖"
+)
+
+private val PORT_PRESETS = listOf(443, 80)
+private val HTTP_STATUS_PRESETS = listOf(200, 204, 302)
 
 private fun sanitizeHost(raw: String): String {
     val t = raw.trim()
@@ -97,7 +118,7 @@ private fun sanitizeHost(raw: String): String {
     return if (hasSingleColon) t.substringBefore(':').trim() else t
 }
 
-private class TextEditRequest(
+internal class TextEditRequest(
     val title: String,
     val initial: String,
     val hint: String,
@@ -105,6 +126,83 @@ private class TextEditRequest(
     val allowZero: Boolean = false,
     val onConfirm: (String) -> Unit
 )
+
+private fun numberEdit(
+    title: String,
+    value: Int?,
+    allowZero: Boolean = false,
+    onValue: (Int?) -> Unit
+) = TextEditRequest(
+    title = title,
+    initial = value?.toString() ?: "",
+    hint = "留空跟随默认",
+    numeric = true,
+    allowZero = allowZero,
+    onConfirm = { raw ->
+        val parsed = raw.toIntOrNull()?.takeIf { if (allowZero) it >= 0 else it > 0 }
+        onValue(parsed)
+    }
+)
+
+private fun textEdit(
+    title: String,
+    value: String?,
+    hint: String,
+    onValue: (String?) -> Unit
+) = TextEditRequest(
+    title = title,
+    initial = value ?: "",
+    hint = hint,
+    onConfirm = { raw -> onValue(raw.trim().ifEmpty { null }) }
+)
+
+/**
+ * Which editor fields can still matter for a rule, given where its traffic
+ * leaves. Everything that cannot matter stays visible but greyed and inert.
+ *
+ * - Block: nothing is dialed, so DNS, TLS, fragmentation, timeouts, retries
+ *   and caches are moot.
+ * - WARP: the tunnel resolves and dials itself, so pinning and mapping are
+ *   ignored and there is no ClientHello to fragment.
+ * - Fragment details only apply while the ClientHello is record-fragmented:
+ *   tls-rf, and always on NAT64 legs (they are fragmented whatever the mode).
+ */
+internal class RuleGates(
+    val egress: String,
+    val dns: Boolean,
+    val tls: Boolean,
+    val network: Boolean,
+    val fragmentMode: Boolean,
+    val fragmentDetails: Boolean,
+    val mapping: Boolean
+) {
+    val blocked: Boolean get() = egress == "block"
+    val warp: Boolean get() = egress == "warp"
+}
+
+/**
+ * [defaultEgress] and [defaultDesync] are what the default policy resolves
+ * to; a rule that follows the default inherits them.
+ */
+internal fun ruleGates(policy: Policy, defaultEgress: String, defaultDesync: String): RuleGates {
+    val egress = egressOf(policy.mode, policy.nat64)
+        .ifEmpty { defaultEgress }
+        .ifEmpty { "direct" }
+    val desync = desyncOf(policy.mode).ifEmpty { defaultDesync }
+    val blocked = egress == "block"
+    val warp = egress == "warp"
+    val fragmentMode = !blocked && !warp
+    val fragmenting = fragmentMode && (egress == "nat64" || desync == "tls-rf")
+    return RuleGates(
+        egress = egress,
+        dns = !blocked,
+        tls = !blocked,
+        network = !blocked,
+        fragmentMode = fragmentMode,
+        fragmentDetails = fragmenting,
+        mapping = !warp
+    )
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -144,13 +242,9 @@ fun RuleEditorScreen(navController: NavController, viewModel: ConfigViewModel, t
         mutableStateOf<String?>(if (isNewRule) null else ruleKey)
     }
     var skipFirstSave by remember(ruleKey) { mutableStateOf(!isNewRule) }
-    var textEdit by remember { mutableStateOf<TextEditRequest?>(null) }
+    var textEditRequest by remember { mutableStateOf<TextEditRequest?>(null) }
     var showDeleteDialog by remember { mutableStateOf(false) }
     var ruleDeleted by remember(ruleKey) { mutableStateOf(false) }
-
-    fun apply(p: Policy) {
-        policy = p
-    }
 
     LaunchedEffect(policy, matchKey) {
         if (ruleDeleted) return@LaunchedEffect
@@ -169,44 +263,8 @@ fun RuleEditorScreen(navController: NavController, viewModel: ConfigViewModel, t
         persistedKey = newKey
     }
 
-    fun openText(request: TextEditRequest) {
-        textEdit = request
-    }
-
-    fun numRow(
-        title: String,
-        value: Int?,
-        allowZero: Boolean = false,
-        onValue: (Int?) -> Unit
-    ) {
-        openText(
-            TextEditRequest(
-                title = title,
-                initial = value?.toString() ?: "",
-                hint = "留空表示跟随默认",
-                numeric = true,
-                allowZero = allowZero,
-                onConfirm = { raw ->
-                    val parsed = raw.toIntOrNull()?.takeIf { if (allowZero) it >= 0 else it > 0 }
-                    onValue(parsed)
-                }
-            )
-        )
-    }
-
-    fun textRow(title: String, value: String?, hint: String, onValue: (String?) -> Unit) {
-        openText(
-            TextEditRequest(
-                title = title,
-                initial = value ?: "",
-                hint = hint,
-                onConfirm = { raw -> onValue(raw.trim().ifEmpty { null }) }
-            )
-        )
-    }
-
-    val egress = egressOf(policy.mode, policy.nat64)
-    val desync = desyncOf(policy.mode)
+    val defaultEgress = egressOf(config.defaultPolicy.mode, config.defaultPolicy.nat64)
+    val defaultDesync = desyncOf(config.defaultPolicy.mode).ifEmpty { "tls-rf" }
 
     Scaffold(
         topBar = {
@@ -236,233 +294,28 @@ fun RuleEditorScreen(navController: NavController, viewModel: ConfigViewModel, t
             )
         }
     ) { innerPadding ->
-        LazyColumn(
+        RuleEditorContent(
+            type = type,
+            matchKey = matchKey,
+            policy = policy,
+            defaultEgress = defaultEgress,
+            defaultDesync = defaultDesync,
+            onMatchKeyChange = { matchKey = it },
+            onPolicyChange = { policy = it },
+            onEdit = { textEditRequest = it },
             modifier = Modifier
                 .padding(innerPadding)
-                .fillMaxSize()
-                .padding(horizontal = 16.dp),
-            contentPadding = PaddingValues(top = 16.dp, bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            item {
-                SettingsCard {
-                    Column(modifier = Modifier.padding(16.dp)) {
-                        ValueRow(label = "匹配", value = matchKey) {
-                            openText(
-                                TextEditRequest(
-                                    title = "匹配",
-                                    initial = matchKey,
-                                    hint = if (type == "domain") "例如 *.bing.com" else "例如 1.2.3.0/24",
-                                    onConfirm = { raw ->
-                                        val trimmed = raw.trim()
-                                        if (trimmed.isNotEmpty()) matchKey = trimmed
-                                    }
-                                )
-                            )
-                        }
-                        SwitchRow(
-                            title = "启用规则",
-                            checked = policy.enabled != false,
-                            onCheckedChange = { checked ->
-                                apply(policy.copy(enabled = if (checked) null else false))
-                            }
-                        )
-
-                        HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp))
-                        SectionCaption("出口策略")
-                        OptionChips(
-                            options = EGRESS_OPTIONS,
-                            selected = egress,
-                            onSelect = { id ->
-                                var d = desync
-                                // An explicit non-WARP/block egress needs a
-                                // concrete interference strategy; the
-                                // single mode field cannot inherit it.
-                                if ((id == "direct" || id == "nat64") && d.isEmpty()) d = "raw"
-                                val (mode, nat64) = encodeEgressDesync(id, d)
-                                apply(policy.copy(mode = mode, nat64 = nat64))
-                            }
-                        )
-                        SectionCaption("干扰策略")
-                        OptionChips(
-                            options = DESYNC_OPTIONS,
-                            selected = desync,
-                            onSelect = { id ->
-                                val (mode, nat64) = encodeEgressDesync(egress, id)
-                                apply(policy.copy(mode = mode, nat64 = nat64))
-                            },
-                            optionEnabled = { egress != "warp" && egress != "block" }
-                        )
-
-                        HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp))
-                        SectionCaption("解析")
-                        OptionChips(
-                            options = DNS_OPTIONS,
-                            selected = policy.dnsMode ?: "",
-                            onSelect = { id ->
-                                apply(policy.copy(dnsMode = id.ifEmpty { null }))
-                            },
-                            mono = false
-                        )
-                        SwitchRow(
-                            title = "仅限 TLS 1.3",
-                            checked = policy.tls13Only == true,
-                            onCheckedChange = { apply(policy.copy(tls13Only = it)) }
-                        )
-                        SectionCaption("UDP 443")
-                        OptionChips(
-                            options = listOf(
-                                "follow" to "跟随默认",
-                                "block" to "封锁",
-                                "allow" to "放行"
-                            ),
-                            selected = when (policy.blockUdp443) {
-                                true -> "block"
-                                false -> "allow"
-                                else -> "follow"
-                            },
-                            onSelect = { id ->
-                                apply(
-                                    policy.copy(
-                                        blockUdp443 = when (id) {
-                                            "block" -> true
-                                            "allow" -> false
-                                            else -> null
-                                        }
-                                    )
-                                )
-                            },
-                            mono = false
-                        )
-                        SectionCaption("嗅探覆盖")
-                        OptionChips(
-                            options = SNIFF_OPTIONS,
-                            selected = policy.sniffOverride ?: "",
-                            onSelect = { id ->
-                                apply(policy.copy(sniffOverride = id.ifEmpty { null }))
-                            },
-                            mono = false
-                        )
-
-                        HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp))
-                        SectionCaption("钉与映射")
-                        ValueRow(label = "钉住主机", value = policy.host) {
-                            textRow("钉住主机", policy.host, "例如 cdn.example.com；多个中继用逗号分隔，依次尝试") { v ->
-                                apply(policy.copy(host = v?.let { sanitizeHost(it).ifEmpty { null } }))
-                            }
-                        }
-                        ValueRow(label = "映射目标", value = policy.mapTo) {
-                            textRow("映射目标", policy.mapTo, "例如 203.0.113.1") { v ->
-                                apply(policy.copy(mapTo = v))
-                            }
-                        }
-                        ValueRow(label = "端口", value = policy.port?.toString()) {
-                            numRow("端口", policy.port) { v -> apply(policy.copy(port = v)) }
-                        }
-
-                        HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp))
-                        SectionCaption("分片")
-                        ValueRow(label = "记录数", value = policy.numRecords?.toString()) {
-                            numRow("记录数", policy.numRecords) { v ->
-                                apply(policy.copy(numRecords = v))
-                            }
-                        }
-                        ValueRow(label = "分段数", value = policy.numSegs?.toString()) {
-                            numRow("分段数", policy.numSegs) { v ->
-                                apply(policy.copy(numSegs = v))
-                            }
-                        }
-                        SwitchRow(
-                            title = "OOB 分片",
-                            checked = policy.oob == true,
-                            onCheckedChange = { apply(policy.copy(oob = it)) }
-                        )
-                        SwitchRow(
-                            title = "OOB 扩展",
-                            checked = policy.oobEx == true,
-                            onCheckedChange = { apply(policy.copy(oobEx = it)) }
-                        )
-                        SwitchRow(
-                            title = "等待 ACK",
-                            checked = policy.waitForAck == true,
-                            onCheckedChange = { apply(policy.copy(waitForAck = it)) }
-                        )
-                        SwitchRow(
-                            title = "Reply-First",
-                            checked = policy.replyFirst == true,
-                            onCheckedChange = { apply(policy.copy(replyFirst = it)) }
-                        )
-
-                        HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp))
-                        SectionCaption("高级参数")
-                        ValueRow(label = "最小版本", value = policy.minorVer?.toString()) {
-                            numRow("最小版本", policy.minorVer, allowZero = true) { v ->
-                                apply(policy.copy(minorVer = v))
-                            }
-                        }
-                        ValueRow(label = "发送间隔", value = policy.sendInterval) {
-                            textRow("发送间隔", policy.sendInterval, "例如 10ms，留空跟随默认") { v ->
-                                apply(policy.copy(sendInterval = v))
-                            }
-                        }
-                        ValueRow(label = "假 TTL", value = policy.fakeTtl?.toString()) {
-                            numRow("假 TTL", policy.fakeTtl, allowZero = true) { v ->
-                                apply(policy.copy(fakeTtl = v))
-                            }
-                        }
-                        ValueRow(label = "假包休眠", value = policy.fakeSleep) {
-                            textRow("假包休眠", policy.fakeSleep, "例如 50ms，留空跟随默认") { v ->
-                                apply(policy.copy(fakeSleep = v))
-                            }
-                        }
-                        ValueRow(label = "最大 TTL", value = policy.maxTtl?.toString()) {
-                            numRow("最大 TTL", policy.maxTtl, allowZero = true) { v ->
-                                apply(policy.copy(maxTtl = v))
-                            }
-                        }
-                        ValueRow(label = "尝试次数", value = policy.attempts?.toString()) {
-                            numRow("尝试次数", policy.attempts) { v ->
-                                apply(policy.copy(attempts = v))
-                            }
-                        }
-                        ValueRow(label = "单次超时", value = policy.singleTimeout) {
-                            textRow("单次超时", policy.singleTimeout, "例如 3s，留空跟随默认") { v ->
-                                apply(policy.copy(singleTimeout = v))
-                            }
-                        }
-                        ValueRow(label = "连接超时", value = policy.connectTimeout) {
-                            textRow("连接超时", policy.connectTimeout, "例如 10s，留空跟随默认") { v ->
-                                apply(policy.copy(connectTimeout = v))
-                            }
-                        }
-                        ValueRow(label = "DNS 缓存", value = policy.dnsCacheTtl) {
-                            textRow("DNS 缓存", policy.dnsCacheTtl, "例如 5m，留空跟随默认") { v ->
-                                apply(policy.copy(dnsCacheTtl = v))
-                            }
-                        }
-                        ValueRow(label = "TTL 缓存", value = policy.ttlCacheTtl) {
-                            textRow("TTL 缓存", policy.ttlCacheTtl, "例如 5m，留空跟随默认") { v ->
-                                apply(policy.copy(ttlCacheTtl = v))
-                            }
-                        }
-                        ValueRow(label = "HTTP 状态码", value = policy.httpStatus?.toString()) {
-                            numRow("HTTP 状态码", policy.httpStatus) { v ->
-                                apply(policy.copy(httpStatus = v))
-                            }
-                        }
-                    }
-                }
-            }
-        }
+                .padding(horizontal = 16.dp)
+        )
     }
 
-    textEdit?.let { request ->
+    textEditRequest?.let { request ->
         TextEditDialog(
             request = request,
-            onDismiss = { textEdit = null },
+            onDismiss = { textEditRequest = null },
             onConfirm = { value ->
                 request.onConfirm(value)
-                textEdit = null
+                textEditRequest = null
             }
         )
     }
@@ -493,6 +346,411 @@ fun RuleEditorScreen(navController: NavController, viewModel: ConfigViewModel, t
     }
 }
 
+/**
+ * The editor body without navigation or persistence, so the screenshot tests
+ * can render every state. The first card holds only what most rules need:
+ * match, on/off, exit, UDP 443 and DNS. Everything else sits in the folded
+ * "高级网络参数" card.
+ */
+@Composable
+internal fun RuleEditorContent(
+    type: String,
+    matchKey: String,
+    policy: Policy,
+    defaultEgress: String,
+    defaultDesync: String,
+    onMatchKeyChange: (String) -> Unit,
+    onPolicyChange: (Policy) -> Unit,
+    onEdit: (TextEditRequest) -> Unit,
+    modifier: Modifier = Modifier,
+    scrollState: ScrollState = rememberScrollState(),
+    initiallyExpanded: Boolean = false
+) {
+    val egress = egressOf(policy.mode, policy.nat64)
+    val desync = desyncOf(policy.mode)
+    val gates = ruleGates(policy, defaultEgress, defaultDesync)
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .verticalScroll(scrollState)
+            .padding(top = 16.dp, bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        SettingsCard {
+            Column(modifier = Modifier.padding(16.dp)) {
+                ValueRow(label = "匹配", value = matchKey) {
+                    onEdit(
+                        TextEditRequest(
+                            title = "匹配",
+                            initial = matchKey,
+                            hint = if (type == "domain") "例如 *.bing.com" else "例如 1.2.3.0/24",
+                            onConfirm = { raw ->
+                                val trimmed = raw.trim()
+                                if (trimmed.isNotEmpty()) onMatchKeyChange(trimmed)
+                            }
+                        )
+                    )
+                }
+                SwitchRow(
+                    title = "启用规则",
+                    checked = policy.enabled != false,
+                    onCheckedChange = { checked ->
+                        onPolicyChange(policy.copy(enabled = if (checked) null else false))
+                    }
+                )
+
+                CardDivider()
+                SectionCaption("出口策略")
+                OptionChips(
+                    options = EGRESS_OPTIONS,
+                    selected = egress,
+                    onSelect = { id ->
+                        var d = desync
+                        // An explicit non-WARP/block egress needs a
+                        // concrete interference strategy; the
+                        // single mode field cannot inherit it.
+                        if ((id == "direct" || id == "nat64") && d.isEmpty()) d = "raw"
+                        val (mode, nat64) = encodeEgressDesync(id, d)
+                        onPolicyChange(policy.copy(mode = mode, nat64 = nat64))
+                    }
+                )
+
+                SectionCaption("UDP 443")
+                LumineSegmentedControl(
+                    options = UDP443_OPTIONS,
+                    selected = when (policy.blockUdp443) {
+                        true -> "block"
+                        false -> "allow"
+                        else -> "follow"
+                    },
+                    onSelect = { id ->
+                        onPolicyChange(
+                            policy.copy(
+                                blockUdp443 = when (id) {
+                                    "block" -> true
+                                    "allow" -> false
+                                    else -> null
+                                }
+                            )
+                        )
+                    }
+                )
+
+                SectionCaption("解析")
+                OptionChips(
+                    options = DNS_OPTIONS,
+                    selected = policy.dnsMode ?: "",
+                    onSelect = { id -> onPolicyChange(policy.copy(dnsMode = id.ifEmpty { null })) },
+                    mono = false,
+                    enabled = gates.dns
+                )
+            }
+        }
+
+        SettingsCard {
+            Column(modifier = Modifier.padding(horizontal = 16.dp)) {
+                CollapsibleSection(title = "高级网络参数", initiallyExpanded = initiallyExpanded) {
+                    AdvancedParameters(
+                        policy = policy,
+                        egress = egress,
+                        desync = desync,
+                        gates = gates,
+                        onPolicyChange = onPolicyChange,
+                        onEdit = onEdit
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AdvancedParameters(
+    policy: Policy,
+    egress: String,
+    desync: String,
+    gates: RuleGates,
+    onPolicyChange: (Policy) -> Unit,
+    onEdit: (TextEditRequest) -> Unit
+) {
+    Column(modifier = Modifier.padding(bottom = 12.dp)) {
+        SectionCaption("嗅探覆盖")
+        OptionChips(
+            options = listOf("" to "跟随默认") + SNIFF_OPTIONS,
+            selected = policy.sniffOverride ?: "",
+            onSelect = { id -> onPolicyChange(policy.copy(sniffOverride = id.ifEmpty { null })) },
+            mono = false
+        )
+
+        CardDivider()
+        SectionCaption("钉住与映射")
+        ValueRow(label = "钉住主机", value = policy.host, enabled = gates.mapping) {
+            onEdit(
+                textEdit("钉住主机", policy.host, "例如 cdn.example.com，多个中继用逗号分隔") { v ->
+                    onPolicyChange(policy.copy(host = v?.let { sanitizeHost(it).ifEmpty { null } }))
+                }
+            )
+        }
+        ValueRow(label = "映射目标", value = policy.mapTo, enabled = gates.mapping) {
+            onEdit(
+                textEdit("映射目标", policy.mapTo, "例如 203.0.113.1") { v ->
+                    onPolicyChange(policy.copy(mapTo = v))
+                }
+            )
+        }
+        if (gates.warp) {
+            Row(
+                modifier = Modifier.padding(top = 2.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Info,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = "WARP 忽略自定义映射",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
+        SectionCaption("端口")
+        PortChips(
+            port = policy.port?.takeIf { it > 0 },
+            onPort = { onPolicyChange(policy.copy(port = it)) },
+            onEdit = onEdit
+        )
+
+        CardDivider()
+        SectionCaption("TLS 最低版本")
+        LumineSegmentedControl(
+            options = TLS_MIN_OPTIONS,
+            selected = when (policy.tls13Only) {
+                true -> "tls13"
+                false -> "tls12"
+                else -> ""
+            },
+            onSelect = { id ->
+                onPolicyChange(
+                    policy.copy(
+                        tls13Only = when (id) {
+                            "tls13" -> true
+                            "tls12" -> false
+                            else -> null
+                        }
+                    )
+                )
+            },
+            enabled = gates.tls
+        )
+        SectionCaption("HTTP 状态码")
+        HttpStatusChips(
+            status = policy.httpStatus?.takeIf { it > 0 },
+            onStatus = { onPolicyChange(policy.copy(httpStatus = it)) }
+        )
+
+        CardDivider()
+        SectionCaption("分片模式")
+        OptionChips(
+            options = DESYNC_OPTIONS,
+            selected = desync,
+            onSelect = { id ->
+                val (mode, nat64) = encodeEgressDesync(egress, id)
+                onPolicyChange(policy.copy(mode = mode, nat64 = nat64))
+            },
+            enabled = gates.fragmentMode
+        )
+        ValueRow(label = "记录数", value = policy.numRecords?.toString(), enabled = gates.fragmentDetails) {
+            onEdit(numberEdit("记录数", policy.numRecords) { v -> onPolicyChange(policy.copy(numRecords = v)) })
+        }
+        ValueRow(label = "分段数", value = policy.numSegs?.toString(), enabled = gates.fragmentDetails) {
+            onEdit(numberEdit("分段数", policy.numSegs) { v -> onPolicyChange(policy.copy(numSegs = v)) })
+        }
+        ValueRow(label = "发送间隔", value = policy.sendInterval, enabled = gates.fragmentDetails) {
+            onEdit(
+                textEdit("发送间隔", policy.sendInterval, "例如 10ms，留空跟随默认") { v ->
+                    onPolicyChange(policy.copy(sendInterval = v))
+                }
+            )
+        }
+        ValueRow(label = "记录版本", value = policy.minorVer?.toString(), enabled = gates.fragmentDetails) {
+            onEdit(
+                numberEdit("记录版本", policy.minorVer, allowZero = true) { v ->
+                    onPolicyChange(policy.copy(minorVer = v))
+                }
+            )
+        }
+        SwitchRow(
+            title = "OOB 分片",
+            checked = policy.oob == true,
+            onCheckedChange = { onPolicyChange(policy.copy(oob = it)) },
+            enabled = gates.fragmentDetails
+        )
+        SwitchRow(
+            title = "OOB 扩展",
+            checked = policy.oobEx == true,
+            onCheckedChange = { onPolicyChange(policy.copy(oobEx = it)) },
+            enabled = gates.fragmentDetails
+        )
+        SwitchRow(
+            title = "等待 ACK",
+            checked = policy.waitForAck == true,
+            onCheckedChange = { onPolicyChange(policy.copy(waitForAck = it)) },
+            enabled = gates.fragmentDetails
+        )
+
+        CardDivider()
+        SectionCaption("假包")
+        ValueRow(label = "假 TTL", value = policy.fakeTtl?.toString(), enabled = gates.network) {
+            onEdit(numberEdit("假 TTL", policy.fakeTtl, allowZero = true) { v -> onPolicyChange(policy.copy(fakeTtl = v)) })
+        }
+        ValueRow(label = "假包休眠", value = policy.fakeSleep, enabled = gates.network) {
+            onEdit(
+                textEdit("假包休眠", policy.fakeSleep, "例如 50ms，留空跟随默认") { v ->
+                    onPolicyChange(policy.copy(fakeSleep = v))
+                }
+            )
+        }
+        ValueRow(label = "最大 TTL", value = policy.maxTtl?.toString(), enabled = gates.network) {
+            onEdit(numberEdit("最大 TTL", policy.maxTtl, allowZero = true) { v -> onPolicyChange(policy.copy(maxTtl = v)) })
+        }
+
+        CardDivider()
+        SectionCaption("超时与重试")
+        ValueRow(label = "连接超时", value = policy.connectTimeout, enabled = gates.network) {
+            onEdit(
+                textEdit("连接超时", policy.connectTimeout, "例如 10s，留空跟随默认") { v ->
+                    onPolicyChange(policy.copy(connectTimeout = v))
+                }
+            )
+        }
+        ValueRow(label = "单次超时", value = policy.singleTimeout, enabled = gates.network) {
+            onEdit(
+                textEdit("单次超时", policy.singleTimeout, "例如 3s，留空跟随默认") { v ->
+                    onPolicyChange(policy.copy(singleTimeout = v))
+                }
+            )
+        }
+        ValueRow(label = "尝试次数", value = policy.attempts?.toString(), enabled = gates.network) {
+            onEdit(numberEdit("尝试次数", policy.attempts) { v -> onPolicyChange(policy.copy(attempts = v)) })
+        }
+
+        CardDivider()
+        SectionCaption("缓存")
+        ValueRow(label = "DNS 缓存", value = policy.dnsCacheTtl, enabled = gates.dns) {
+            onEdit(
+                textEdit("DNS 缓存", policy.dnsCacheTtl, "例如 5m，留空跟随默认") { v ->
+                    onPolicyChange(policy.copy(dnsCacheTtl = v))
+                }
+            )
+        }
+        ValueRow(label = "TTL 缓存", value = policy.ttlCacheTtl, enabled = gates.network) {
+            onEdit(
+                textEdit("TTL 缓存", policy.ttlCacheTtl, "例如 5m，留空跟随默认") { v ->
+                    onPolicyChange(policy.copy(ttlCacheTtl = v))
+                }
+            )
+        }
+        SwitchRow(
+            title = "Reply-First",
+            checked = policy.replyFirst == true,
+            onCheckedChange = { onPolicyChange(policy.copy(replyFirst = it)) },
+            enabled = gates.network
+        )
+    }
+}
+
+/** 443 / 80 / 全部 presets plus a custom number; 全部 is no override. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PortChips(port: Int?, onPort: (Int?) -> Unit, onEdit: (TextEditRequest) -> Unit) {
+    val custom = port != null && port !in PORT_PRESETS
+    FlowRow(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        PORT_PRESETS.forEach { preset ->
+            LumineFilterChip(
+                selected = port == preset,
+                onClick = { onPort(preset) },
+                label = preset.toString(),
+                mono = true
+            )
+        }
+        LumineFilterChip(
+            selected = port == null,
+            onClick = { onPort(null) },
+            label = "全部"
+        )
+        LumineFilterChip(
+            selected = custom,
+            onClick = {
+                onEdit(
+                    TextEditRequest(
+                        title = "端口",
+                        initial = port?.toString() ?: "",
+                        hint = "1 到 65535",
+                        numeric = true,
+                        onConfirm = { raw ->
+                            val typed = raw.trim()
+                            if (typed.isEmpty()) {
+                                onPort(null)
+                            } else {
+                                typed.toIntOrNull()?.takeIf { it in 1..65535 }?.let(onPort)
+                            }
+                        }
+                    )
+                )
+            },
+            label = if (custom) port.toString() else "自定义",
+            mono = custom
+        )
+    }
+}
+
+/** 200 / 204 / 302 presets; tapping the selected one clears it. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun HttpStatusChips(status: Int?, onStatus: (Int?) -> Unit) {
+    val codes = if (status != null && status !in HTTP_STATUS_PRESETS) {
+        HTTP_STATUS_PRESETS + status
+    } else {
+        HTTP_STATUS_PRESETS
+    }
+    FlowRow(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        codes.forEach { code ->
+            LumineFilterChip(
+                selected = status == code,
+                onClick = { onStatus(if (status == code) null else code) },
+                label = code.toString(),
+                mono = true
+            )
+        }
+    }
+}
+
+@Composable
+private fun CardDivider() {
+    HorizontalDivider(
+        modifier = Modifier.padding(vertical = 10.dp),
+        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+    )
+}
+
 @Composable
 internal fun SectionCaption(text: String) {
     Text(
@@ -504,24 +762,30 @@ internal fun SectionCaption(text: String) {
 }
 
 @Composable
-internal fun ValueRow(label: String, value: String?, onClick: () -> Unit) {
+internal fun ValueRow(
+    label: String,
+    value: String?,
+    enabled: Boolean = true,
+    onClick: () -> Unit
+) {
+    val dim = if (enabled) 1f else 0.38f
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clip(MaterialTheme.shapes.medium)
-            .clickable { onClick() }
+            .clickable(enabled = enabled) { onClick() }
             .padding(vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
             text = label,
             style = MaterialTheme.typography.bodyLarge,
-            color = MaterialTheme.colorScheme.onSurface
+            color = MaterialTheme.colorScheme.onSurface.copy(alpha = dim)
         )
         Text(
             text = value?.takeIf { it.isNotEmpty() } ?: "—",
             style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = dim),
             fontFamily = FontFamily.Monospace,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -534,7 +798,7 @@ internal fun ValueRow(label: String, value: String?, onClick: () -> Unit) {
 }
 
 @Composable
-private fun TextEditDialog(
+internal fun TextEditDialog(
     request: TextEditRequest,
     onDismiss: () -> Unit,
     onConfirm: (String) -> Unit
@@ -593,7 +857,8 @@ internal fun SettingsCard(content: @Composable () -> Unit) {
 internal fun SwitchRow(
     title: String,
     checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit
+    onCheckedChange: (Boolean) -> Unit,
+    enabled: Boolean = true
 ) {
     Row(
         modifier = Modifier
@@ -605,10 +870,10 @@ internal fun SwitchRow(
         Text(
             text = title,
             style = MaterialTheme.typography.bodyLarge,
-            color = MaterialTheme.colorScheme.onSurface,
+            color = MaterialTheme.colorScheme.onSurface.copy(alpha = if (enabled) 1f else 0.38f),
             modifier = Modifier.weight(1f)
         )
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
+        Switch(checked = checked, onCheckedChange = onCheckedChange, enabled = enabled)
     }
 }
 
@@ -619,7 +884,8 @@ internal fun OptionChips(
     selected: String,
     onSelect: (String) -> Unit,
     optionEnabled: (String) -> Boolean = { true },
-    mono: Boolean = true
+    mono: Boolean = true,
+    enabled: Boolean = true
 ) {
     FlowRow(
         modifier = Modifier
@@ -631,7 +897,7 @@ internal fun OptionChips(
         options.forEach { (id, label) ->
             LumineFilterChip(
                 selected = selected == id,
-                enabled = optionEnabled(id),
+                enabled = enabled && optionEnabled(id),
                 onClick = { onSelect(id) },
                 label = label,
                 mono = mono

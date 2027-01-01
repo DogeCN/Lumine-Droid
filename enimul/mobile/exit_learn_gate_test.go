@@ -106,6 +106,38 @@ func TestLearningExplicitRuleAndAppRouteExemptions(t *testing.T) {
 	}
 }
 
+// A default policy pinned to direct egress (nat64 explicitly off) is a
+// decision too: the unset baseline learns, the direct baseline does not.
+func TestLearningDirectBaselineIsExempt(t *testing.T) {
+	resetLearnState(t)
+	recordStrongFail("baseline.example", "203.0.113.50")
+	plan := lumine.DialPlan{
+		OriginHost: "baseline.example", RecoveredDomain: "baseline.example",
+		TargetHost: "203.0.113.50",
+	}
+	for _, tc := range []struct {
+		name  string
+		nat64 lumine.TriBool
+		want  bool
+	}{
+		{"unset baseline learns", lumine.BoolUnset, true},
+		{"nat64 baseline learns", lumine.BoolTrue, true},
+		{"direct baseline is exempt", lumine.BoolFalse, false},
+	} {
+		plan.Policy.NAT64 = tc.nat64
+		if got := learningEligibleForPlan(plan, false); got != tc.want {
+			t.Fatalf("%s: eligible=%v want %v", tc.name, got, tc.want)
+		}
+		wantLevel := levelDirect
+		if tc.want {
+			wantLevel = levelNAT64
+		}
+		if got := learnedLevelForPlan(plan); got != wantLevel {
+			t.Fatalf("%s: learned level=%d want %d", tc.name, got, wantLevel)
+		}
+	}
+}
+
 func TestLearnFakeIPRecoveryIsNotLocalNoise(t *testing.T) {
 	plan := lumine.DialPlan{
 		OriginHost:      "fd66:6c75:6d69:100::1",

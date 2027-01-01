@@ -27,6 +27,8 @@ data class LumineConfig(
     @Json(name = "nat64_nodes") val nat64Nodes: List<Nat64Node> = emptyList(),
     /** Global switch: silently drop all UDP/443 packets so apps fall back to TCP. Missing = true. */
     @Json(name = "block_udp_443") val blockUdp443: Boolean = true,
+    /** Global WARP switch. Off stops the tunnel and keeps learning from escalating to it. Missing = true. */
+    @Json(name = "warp_enabled") val warpEnabled: Boolean = true,
     /** Per-package routing, keyed by package name. Direct, NAT64, and
         WARP are resolved by Go after traffic enters the TUN; "manual"
         remembers a hand-added package at default routing. Absent = default. */

@@ -21,6 +21,7 @@ import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
 import androidx.compose.foundation.lazy.staggeredgrid.items as staggeredItems
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -37,6 +38,8 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.moi.lumine.model.DnsUpstream
+import com.moi.lumine.model.LumineConfig
+import com.moi.lumine.model.Policy
 import com.moi.lumine.ui.screens.AppExitState
 import com.moi.lumine.ui.screens.DnsNodeCard
 import com.moi.lumine.ui.screens.Nat64Profile
@@ -45,12 +48,16 @@ import com.moi.lumine.ui.screens.OptionChips
 import com.moi.lumine.ui.screens.RoutingAppCard
 import com.moi.lumine.ui.screens.RoutingAppInfo
 import com.moi.lumine.ui.screens.RuleCard
+import com.moi.lumine.ui.screens.RuleEditorContent
 import com.moi.lumine.ui.screens.SectionCaption
 import com.moi.lumine.ui.screens.SettingsCard
+import com.moi.lumine.ui.screens.SettingsContent
 import com.moi.lumine.ui.screens.StatusCard
 import com.moi.lumine.ui.screens.SwitchRow
 import com.moi.lumine.ui.screens.ValueRow
 import com.moi.lumine.ui.theme.LumineTheme
+import com.moi.lumine.ui.theme.ThemeMode
+import com.moi.lumine.ui.theme.ThemeSettings
 import sh.calvin.reorderable.ReorderableItem
 import sh.calvin.reorderable.rememberReorderableLazyListState
 import java.io.File
@@ -74,11 +81,12 @@ class ScreenshotCaptureTest {
         name: String,
         dark: Boolean = false,
         dynamicColor: Boolean = false,
+        amoled: Boolean = false,
         content: @Composable () -> Unit
     ) {
         val activity = composeRule.activity
         composeRule.setContent {
-            LumineTheme(darkTheme = dark, dynamicColor = dynamicColor) {
+            LumineTheme(darkTheme = dark, dynamicColor = dynamicColor, amoled = amoled) {
                 Surface(
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background
@@ -452,14 +460,245 @@ class ScreenshotCaptureTest {
         capture("rule_list_dynamic_dark", dark = true, dynamicColor = true) { RuleListHarness() }
     }
 
+    // ---- rule editor: first screen, folded/unfolded, and the gating states ----
+
+    @Composable
+    private fun RuleEditorHarness(
+        initial: Policy,
+        expanded: Boolean,
+        scrollPx: Int = 0,
+        defaultEgress: String = "",
+        defaultDesync: String = "tls-rf"
+    ) {
+        var policy by remember { mutableStateOf(initial) }
+        RuleEditorContent(
+            type = "domain",
+            matchKey = "*.example.com",
+            policy = policy,
+            defaultEgress = defaultEgress,
+            defaultDesync = defaultDesync,
+            onMatchKeyChange = {},
+            onPolicyChange = { policy = it },
+            onEdit = {},
+            scrollState = rememberScrollState(scrollPx),
+            initiallyExpanded = expanded
+        )
+    }
+
+    /** A rule that sets nearly every field, so nothing shows as an empty dash. */
+    private val filledPolicy = Policy(
+        mode = "tls-rf",
+        nat64 = true,
+        dnsMode = "prefer_ipv6",
+        blockUdp443 = true,
+        sniffOverride = "always",
+        host = "cdn.example.com",
+        mapTo = "203.0.113.1",
+        port = 8443,
+        tls13Only = true,
+        httpStatus = 302,
+        numRecords = 4,
+        numSegs = 1,
+        oob = true,
+        sendInterval = "50ms",
+        minorVer = 4,
+        fakeTtl = 5,
+        fakeSleep = "200ms",
+        maxTtl = 64,
+        connectTimeout = "10s",
+        singleTimeout = "500ms",
+        attempts = 2,
+        dnsCacheTtl = "5m",
+        ttlCacheTtl = "5m"
+    )
+
+    @Test
+    fun captureRuleEditorCollapsed() {
+        capture("rule_editor_collapsed") {
+            RuleEditorHarness(Policy(mode = "direct", nat64 = false), expanded = false)
+        }
+    }
+
+    @Test
+    fun captureRuleEditorExpandedTop() {
+        capture("rule_editor_expanded_top") {
+            RuleEditorHarness(filledPolicy, expanded = true)
+        }
+    }
+
+    @Test
+    fun captureRuleEditorExpandedBottom() {
+        capture("rule_editor_expanded_bottom") {
+            RuleEditorHarness(filledPolicy, expanded = true, scrollPx = 100_000)
+        }
+    }
+
+    @Test
+    fun captureRuleEditorBlockGatedTop() {
+        capture("rule_editor_block_gated_top") {
+            RuleEditorHarness(filledPolicy.copy(mode = "block", nat64 = null), expanded = true)
+        }
+    }
+
+    @Test
+    fun captureRuleEditorBlockGatedBottom() {
+        capture("rule_editor_block_gated_bottom") {
+            RuleEditorHarness(
+                filledPolicy.copy(mode = "block", nat64 = null),
+                expanded = true,
+                scrollPx = 100_000
+            )
+        }
+    }
+
+    @Test
+    fun captureRuleEditorWarpGated() {
+        capture("rule_editor_warp_gated") {
+            RuleEditorHarness(
+                filledPolicy.copy(mode = "warp", nat64 = null),
+                expanded = true,
+                scrollPx = 1_000
+            )
+        }
+    }
+
+    @Test
+    fun captureRuleEditorNoFragmentGated() {
+        capture("rule_editor_no_fragment_gated") {
+            RuleEditorHarness(
+                filledPolicy.copy(mode = "direct", nat64 = false),
+                expanded = true,
+                scrollPx = 1_800
+            )
+        }
+    }
+
+    @Test
+    fun captureRuleEditorBlockGatedDynamicDark() {
+        capture("rule_editor_block_gated_dynamic_dark", dark = true, dynamicColor = true) {
+            RuleEditorHarness(
+                filledPolicy.copy(mode = "block", nat64 = null),
+                expanded = true,
+                scrollPx = 1_000
+            )
+        }
+    }
+
+    // ---- settings ----
+
+    @Composable
+    private fun SettingsHarness(
+        theme: ThemeSettings,
+        darkActive: Boolean,
+        warpState: String,
+        scrollPx: Int = 0,
+        advanced: Boolean = false,
+        initial: LumineConfig = LumineConfig()
+    ) {
+        var config by remember { mutableStateOf(initial) }
+        var current by remember { mutableStateOf(theme) }
+        SettingsContent(
+            config = config,
+            theme = current,
+            darkActive = darkActive,
+            materialYouAvailable = true,
+            warpState = warpState,
+            batteryExempt = true,
+            onConfigChange = { config = it },
+            onThemeChange = { current = it },
+            onRetryWarp = {},
+            onOpenLearnMonitor = {},
+            onClearLearned = {},
+            onBatteryKeepAlive = {},
+            onEdit = {},
+            scrollState = rememberScrollState(scrollPx),
+            advancedInitiallyExpanded = advanced
+        )
+    }
+
+    /** Shipped defaults: sniff override unset (policy_exists), tls-rf learning baseline. */
+    private val shippedConfig = LumineConfig(
+        defaultPolicy = Policy(
+            mode = "tls-rf",
+            dnsMode = "prefer_ipv4",
+            connectTimeout = "10s",
+            attempts = 2,
+            sniffOverride = "policy_exists"
+        )
+    )
+
+    @Test
+    fun captureSettingsTop() {
+        capture("settings_top") {
+            SettingsHarness(
+                theme = ThemeSettings(mode = ThemeMode.System, dynamicColor = true),
+                darkActive = false,
+                warpState = "on",
+                initial = shippedConfig
+            )
+        }
+    }
+
+    @Test
+    fun captureSettingsTopAmoled() {
+        capture("settings_top_amoled", dark = true, amoled = true) {
+            SettingsHarness(
+                theme = ThemeSettings(mode = ThemeMode.Dark, dynamicColor = false, amoled = true),
+                darkActive = true,
+                warpState = "starting",
+                initial = shippedConfig
+            )
+        }
+    }
+
+    @Test
+    fun captureSettingsBottomExpanded() {
+        capture("settings_bottom_expanded") {
+            SettingsHarness(
+                theme = ThemeSettings(),
+                darkActive = false,
+                warpState = "on",
+                scrollPx = 100_000,
+                advanced = true,
+                initial = shippedConfig
+            )
+        }
+    }
+
+    @Test
+    fun captureSettingsWarpFailedDynamicDark() {
+        capture("settings_warp_failed_dynamic_dark", dark = true, dynamicColor = true) {
+            SettingsHarness(
+                theme = ThemeSettings(mode = ThemeMode.Dark),
+                darkActive = true,
+                warpState = "failed",
+                initial = shippedConfig.copy(logLevel = "INFO")
+            )
+        }
+    }
+
+    @Test
+    fun captureSettingsWarpOff() {
+        capture("settings_warp_off") {
+            SettingsHarness(
+                theme = ThemeSettings(),
+                darkActive = false,
+                warpState = "off",
+                scrollPx = 600,
+                initial = shippedConfig.copy(warpEnabled = false)
+            )
+        }
+    }
+
     /** Check the actual roles used by cards, not just the PNGs. */
     @Test
     fun colorSchemesMeetContrast() {
         var dark by mutableStateOf(false)
         var dynamic by mutableStateOf(false)
+        var amoled by mutableStateOf(false)
         var scheme by mutableStateOf<ColorScheme?>(null)
         composeRule.setContent {
-            LumineTheme(darkTheme = dark, dynamicColor = dynamic) {
+            LumineTheme(darkTheme = dark, dynamicColor = dynamic, amoled = amoled) {
                 // MaterialTheme.colorScheme is a @Composable getter: read it
                 // during composition, publish it from the (non-composable)
                 // SideEffect lambda.
@@ -468,24 +707,40 @@ class ScreenshotCaptureTest {
                 Surface(modifier = Modifier.fillMaxSize()) {}
             }
         }
+        // dark, dynamic, amoled
         val combinations = listOf(
-            false to false,
-            false to true,
-            true to false,
-            true to true
+            Triple(false, false, false),
+            Triple(false, true, false),
+            Triple(true, false, false),
+            Triple(true, true, false),
+            Triple(true, false, true),
+            Triple(true, true, true)
         )
-        for ((darkMode, dynamicMode) in combinations) {
+        for ((darkMode, dynamicMode, amoledMode) in combinations) {
             composeRule.runOnIdle {
                 dark = darkMode
                 dynamic = dynamicMode
+                amoled = amoledMode
             }
             composeRule.waitForIdle()
             val current = scheme ?: error("color scheme was not published")
-            val label = "dark=$darkMode dynamic=$dynamicMode"
+            val label = "dark=$darkMode dynamic=$dynamicMode amoled=$amoledMode"
             assertTrue("onSurface/background $label", contrast(current.onSurface, current.background) >= 4.5f)
             assertTrue("onSurface/surfaceContainer $label", contrast(current.onSurface, current.surfaceContainer) >= 4.5f)
             assertTrue("onSurfaceVariant/surfaceContainer $label", contrast(current.onSurfaceVariant, current.surfaceContainer) >= 4.5f)
+            assertTrue("onSurfaceVariant/surfaceContainerHigh $label", contrast(current.onSurfaceVariant, current.surfaceContainerHigh) >= 4.5f)
             assertTrue("primary border/surfaceContainer $label", contrast(current.primary, current.surfaceContainer) >= 3.0f)
+            if (!dynamicMode) {
+                // Material You off selects the high-contrast baseline palette.
+                assertTrue("HC onSurface/surfaceContainer $label", contrast(current.onSurface, current.surfaceContainer) >= 7.0f)
+                assertTrue("HC onSurfaceVariant/surfaceContainer $label", contrast(current.onSurfaceVariant, current.surfaceContainer) >= 7.0f)
+                assertTrue("HC primary/surfaceContainer $label", contrast(current.primary, current.surfaceContainer) >= 4.5f)
+                assertTrue("HC outline/surfaceContainer $label", contrast(current.outline, current.surfaceContainer) >= 4.5f)
+            }
+            if (amoledMode) {
+                assertTrue("AMOLED background is pure black $label", current.background == Color.Black)
+                assertTrue("AMOLED surface is pure black $label", current.surface == Color.Black)
+            }
         }
     }
 

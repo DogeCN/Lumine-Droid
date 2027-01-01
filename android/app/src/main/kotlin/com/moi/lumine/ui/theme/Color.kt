@@ -2,14 +2,15 @@ package com.moi.lumine.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-// Baseline (pre-Android-12) Material 3 color roles derived from a blue seed.
-val BluePrimary = Color(0xFF005AC1)
-val BlueSecondary = Color(0xFF535F70)
-val BlueTertiary = Color(0xFF6B5778)
+// High-contrast baseline Material 3 color roles derived from a blue seed
+// (the palette used when Material You is off or unavailable).
+val BluePrimary = Color(0xFF00367E)
+val BlueSecondary = Color(0xFF2F3B4C)
+val BlueTertiary = Color(0xFF482F56)
 
 val LightBackground = Color(0xFFFEFBFF)
 val LightSurface = Color(0xFFFEFBFF)
-val LightOnSurface = Color(0xFF1B1B1F)
+val LightOnSurface = Color(0xFF0B0B0E)
 
 // Light scheme surface container tones
 val LightSurfaceDim = Color(0xFFDFE2EA)
