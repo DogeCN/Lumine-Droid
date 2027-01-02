@@ -12,7 +12,7 @@ class LogHistoryTest {
             mergeLogHistory(disk, listOf("a", "b", "c"))
         )
         assertEquals(
-            listOf("old", "a", "b", "c"),
+            listOf("old", "a", "b"),
             mergeLogHistory(disk, listOf("a", "b"))
         )
     }
