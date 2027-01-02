@@ -167,11 +167,11 @@ jobs:
                 echo "=== Gradle failure diagnostics (tail) ==="
                 tail -250 "$log"
                 grep -A12 -E "(^e: |error:|FAILURE:|What went wrong)" "$log" | tail -180 || true
-                grep -E "(^e: |error:|FAILURE:|What went wrong|Execution failed|Could not|Exception)" "$log" | tail -80 | while IFS= read -r line; do echo "::error::$line"; done
-                if [[ -d android/app/build/test-results ]]; then
+                grep -E "(^e: |error:|FAILURE:|What went wrong|Execution failed|Could not|Exception|FAILED|AssertionError|expected:|but was:)" "$log" | tail -100 | while IFS= read -r line; do echo "::error::$line"; done
+                if [[ -d app/build/test-results ]]; then
                     echo "=== Unit test result diagnostics ==="
-                    grep -R -n -E '<failure|<error|AssertionError|expected:|but was:|FAILED' android/app/build/test-results 2>/dev/null | tail -120 || true
-                    grep -R -n -E '<failure|<error|AssertionError|expected:|but was:|FAILED' android/app/build/test-results 2>/dev/null | tail -80 | while IFS= read -r line; do echo "::error::$line"; done
+                    grep -R -n -E '<failure|<error|AssertionError|expected:|but was:|FAILED' app/build/test-results 2>/dev/null | tail -120 || true
+                    grep -R -n -E '<failure|<error|AssertionError|expected:|but was:|FAILED' app/build/test-results 2>/dev/null | tail -80 | while IFS= read -r line; do echo "::error::$line"; done
                 fi
                 exit 1
             fi
