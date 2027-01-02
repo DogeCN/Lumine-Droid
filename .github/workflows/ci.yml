@@ -167,6 +167,7 @@ jobs:
                 echo "=== Gradle failure diagnostics (tail) ==="
                 tail -250 "$log"
                 grep -A12 -E "(^e: |error:|FAILURE:|What went wrong)" "$log" | tail -180 || true
+                grep -E "(^e: |error:|FAILURE:|What went wrong|Execution failed|Could not|Exception)" "$log" | tail -80 | while IFS= read -r line; do echo "::error::$line"; done
                 exit 1
             fi
 
