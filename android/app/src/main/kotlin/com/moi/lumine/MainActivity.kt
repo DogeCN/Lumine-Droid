@@ -275,7 +275,6 @@ fun MainContainer(requestVpnPermission: Boolean = false) {
                 RuleEditorScreen(navController, viewModel, type)
             }
             composable(Screen.Settings.route) { GlobalSettingsScreen(navController, viewModel) }
-            composable(Screen.Logs.route) { LogScreen(navController, viewModel) }
             composable(Screen.Nat64.route) { ProxiesScreen(navController, viewModel) }
             composable(Screen.AppRouting.route) { AppRoutingScreen(navController, viewModel) }
             composable(Screen.Dns.route) { DnsScreen(navController, viewModel) }

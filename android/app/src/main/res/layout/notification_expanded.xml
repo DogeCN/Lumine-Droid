@@ -8,9 +8,19 @@
     android:paddingTop="8dp"
     android:paddingBottom="12dp">
 
+    <TextView
+        android:id="@+id/notif_status"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="代理运行中"
+        android:textColor="@color/notif_text_primary"
+        android:textSize="13sp"
+        android:textStyle="bold" />
+
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
+        android:layout_marginTop="6dp"
         android:orientation="horizontal">
 
         <LinearLayout

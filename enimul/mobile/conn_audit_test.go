@@ -588,3 +588,40 @@ func TestDialContextAuditsDNSHijackAsNothing(t *testing.T) {
 		t.Fatalf("hijacked DNS must not be audited, got %+v", env.Entries)
 	}
 }
+
+
+func TestAuditFailureBackfillsDecisionFields(t *testing.T) {
+	resetConnAudit(t)
+	src, dst := flowAddrs(44000, 443)
+	e := auditStart("tcp", src, dst)
+	e.end(errors.New("owner lookup failed before planning"))
+	got := pollAudit(t, 0).Entries[0]
+	if got.State != auditFail || got.Src == "" || got.Mode == "" || got.Egress == "" {
+		t.Fatalf("early failure lacks decision fields: %+v", got)
+	}
+	if got.Src != auditSrcDefault || got.Egress != auditEgressUnknown || !got.Leak {
+		t.Fatalf("early failure invented a routing decision: %+v", got)
+	}
+}
+
+func TestAuditRouteFailureDecision(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		route      int32
+		wantSrc    string
+		wantEgress string
+		wantLeak   bool
+	}{
+		{"unknown owner", appRouteUnknown, auditSrcApp, auditEgressUnknown, false},
+		{"default planning failure", appRouteDefault, auditSrcDefault, auditEgressUnknown, true},
+		{"explicit NAT64 planning failure", appRouteNAT64, auditSrcApp, auditEgressNAT64, false},
+		{"explicit WARP planning failure", appRouteWarp, auditSrcApp, auditEgressWarp, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := auditRouteFailureDecision("example.com", tc.route)
+			if got.Host != "example.com" || got.Src != tc.wantSrc || got.Egress != tc.wantEgress || got.Leak != tc.wantLeak || got.Mode == "" {
+				t.Fatalf("decision = %+v, want src=%q egress=%q leak=%v", got, tc.wantSrc, tc.wantEgress, tc.wantLeak)
+			}
+		})
+	}
+}

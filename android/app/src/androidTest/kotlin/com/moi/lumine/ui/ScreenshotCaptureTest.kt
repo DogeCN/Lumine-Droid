@@ -46,12 +46,14 @@ import com.moi.lumine.model.ConnAuditEntry
 import com.moi.lumine.model.ConnFilter
 import com.moi.lumine.model.LumineConfig
 import com.moi.lumine.model.Policy
+import com.moi.lumine.RuntimeLogEntry
+import com.moi.lumine.RuntimeLogLevel
 import com.moi.lumine.ui.screens.AppExitState
 import com.moi.lumine.ui.screens.DnsNodeCard
 import com.moi.lumine.ui.screens.HomeMenuGrid
 import com.moi.lumine.ui.screens.LearnMonitorContent
 import com.moi.lumine.ui.screens.LearnMonitorTopBar
-import com.moi.lumine.ui.screens.LearnedRow
+import com.moi.lumine.ui.screens.LogContent
 import com.moi.lumine.ui.screens.Nat64Profile
 import com.moi.lumine.ui.screens.Nat64ProfileCard
 import com.moi.lumine.ui.screens.OptionChips
@@ -68,8 +70,9 @@ import com.moi.lumine.ui.screens.SettingsContent
 import com.moi.lumine.ui.screens.StatusCard
 import com.moi.lumine.ui.screens.SwitchRow
 import com.moi.lumine.ui.screens.ValueRow
+import com.moi.lumine.ui.components.LumineSegmentedControl
 import com.moi.lumine.ui.screens.VIEW_CONN
-import com.moi.lumine.ui.screens.VIEW_LEARN
+import com.moi.lumine.ui.screens.VIEW_LOG
 import com.moi.lumine.ui.theme.LumineTheme
 import com.moi.lumine.ui.theme.ThemeMode
 import com.moi.lumine.ui.theme.ThemeSettings
@@ -644,10 +647,7 @@ class ScreenshotCaptureTest {
             onConfigChange = { config = it },
             onThemeChange = { current = it },
             onRetryWarp = {},
-            onOpenLearnMonitor = {},
-            onClearLearned = {},
             onBatteryKeepAlive = {},
-            onEdit = {},
             scrollState = rememberScrollState(scrollPx),
             advancedInitiallyExpanded = advanced
         )
@@ -911,10 +911,31 @@ class ScreenshotCaptureTest {
         )
     }
 
-    private val sampleLearned = listOf(
-        LearnedRow("abs.twimg.com", 1, 0, 6, false, 42, 1_700_000_000L),
-        LearnedRow("cdn.example-news.com", 2, 3, 0, true, 9, 1_700_000_500L),
-        LearnedRow("static.example.org", 0, 0, 12, false, 120, 1_700_000_900L)
+    private val sampleRuntimeLogs = listOf(
+        RuntimeLogEntry(
+            id = 1,
+            raw = "2026-12-31 10:00:00.000 INFO  [Lumine] started",
+            timestamp = "2026-12-31 10:00:00.000",
+            tag = "[Lumine]",
+            level = RuntimeLogLevel.Info,
+            message = "started"
+        ),
+        RuntimeLogEntry(
+            id = 2,
+            raw = "2026-12-31 10:00:01.000 WARN  [dial] connection timed out",
+            timestamp = "2026-12-31 10:00:01.000",
+            tag = "[dial]",
+            level = RuntimeLogLevel.Warn,
+            message = "connection timed out"
+        ),
+        RuntimeLogEntry(
+            id = 3,
+            raw = "2026-12-31 10:00:02.000 ERROR [dial] connection refused",
+            timestamp = "2026-12-31 10:00:02.000",
+            tag = "[dial]",
+            level = RuntimeLogLevel.Error,
+            message = "connection refused"
+        )
     )
 
     @Composable
@@ -923,32 +944,44 @@ class ScreenshotCaptureTest {
         query: String = "",
         filter: ConnFilter = ConnFilter.All,
         entries: List<ConnAuditEntry> = sampleAudit(),
-        learned: List<LearnedRow> = emptyList()
+        logs: List<RuntimeLogEntry> = sampleRuntimeLogs
     ) {
         var currentView by remember { mutableStateOf(view) }
         var currentQuery by remember { mutableStateOf(query) }
         var currentFilter by remember { mutableStateOf(filter) }
         Column(modifier = Modifier.fillMaxSize()) {
             LearnMonitorTopBar(
-                title = if (currentView == VIEW_CONN) "连接追踪" else "学习记录表",
+                title = "日志与诊断",
                 canClear = currentView == VIEW_CONN,
                 exporting = false,
                 onBack = {},
                 onClear = {},
-                onExport = {}
+                onExport = {},
+                onClearLearned = {}
             )
-            LearnMonitorContent(
-                entries = entries,
-                learned = learned,
-                view = currentView,
-                onView = { currentView = it },
-                query = currentQuery,
-                onQuery = { currentQuery = it },
-                filter = currentFilter,
-                onFilter = { currentFilter = it },
-                labelOf = { appLabels[it].orEmpty() },
-                modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp)
+            LumineSegmentedControl(
+                options = listOf(VIEW_CONN to "连接追踪", VIEW_LOG to "运行日志"),
+                selected = currentView,
+                onSelect = { currentView = it }
             )
+            if (currentView == VIEW_CONN) {
+                LearnMonitorContent(
+                    entries = entries,
+                    query = currentQuery,
+                    onQuery = { currentQuery = it },
+                    filter = currentFilter,
+                    onFilter = { currentFilter = it },
+                    labelOf = { appLabels[it].orEmpty() },
+                    modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp)
+                )
+            } else {
+                LogContent(
+                    entries = logs,
+                    isRunning = true,
+                    onClear = {},
+                    modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp)
+                )
+            }
         }
     }
 
@@ -978,8 +1011,8 @@ class ScreenshotCaptureTest {
     }
 
     @Test
-    fun captureMonitorLearned() {
-        capture("monitor_learned") { MonitorHarness(view = VIEW_LEARN, learned = sampleLearned) }
+    fun captureMonitorLogs() {
+        capture("monitor_logs") { MonitorHarness(view = VIEW_LOG) }
     }
 
     @Test

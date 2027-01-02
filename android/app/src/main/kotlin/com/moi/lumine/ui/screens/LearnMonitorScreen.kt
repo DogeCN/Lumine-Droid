@@ -30,6 +30,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -43,6 +44,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -89,34 +91,12 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import mobile.Mobile
-import org.json.JSONArray
 
 internal const val VIEW_CONN = "conn"
-internal const val VIEW_LEARN = "learn"
+internal const val VIEW_LOG = "log"
 private const val CONN_POLL_MS = 1500L
-private const val LEARN_POLL_MS = 2000L
 
-internal data class LearnedRow(
-    val key: String,
-    val level: Int,
-    val failStreak: Int,
-    val succStreak: Int,
-    val modeShift: Boolean,
-    val uses: Int,
-    val updatedAt: Long
-)
-
-/**
- * 连接追踪与学习监视: what the engine decided for every flow, live, and what
- * it has learned.
- *
- * 连接追踪 lists each flow newest first with the app that opened it, the rule,
- * learned entry or list that decided its exit, the exit it took and how it
- * ended; 漏网 marks the flows nothing decided. 学习监视 is the learned-egress
- * table (direct, NAT64, WARP) with escalated entries first. The top-right
- * icon saves the complete persisted diagnostic history (plus this live state)
- * through the system file picker.
- */
+/** The single diagnostics destination: connection tracking and runtime logs. */
 @Composable
 fun LearnMonitorScreen(navController: NavController, viewModel: ConfigViewModel) {
     val context = LocalContext.current
@@ -125,6 +105,8 @@ fun LearnMonitorScreen(navController: NavController, viewModel: ConfigViewModel)
     val exportEvent by viewModel.logExportEvent.collectAsState()
     val exportMessage by viewModel.logExportMessage.collectAsState()
     val isExporting by viewModel.isExportingLogs.collectAsState()
+    val logSnapshot by viewModel.logSnapshot.collectAsState()
+    val vpnStatus by viewModel.vpnStatus.collectAsState()
 
     var pendingExportUri by remember { mutableStateOf<Uri?>(null) }
     val exportLauncher = rememberLauncherForActivityResult(
@@ -163,11 +145,11 @@ fun LearnMonitorScreen(navController: NavController, viewModel: ConfigViewModel)
     var view by rememberSaveable { mutableStateOf(VIEW_CONN) }
     var query by rememberSaveable { mutableStateOf("") }
     var filter by rememberSaveable { mutableStateOf(ConnFilter.All) }
-
-    // The connection audit is polled by revision, so each poll carries only
-    // what changed since the last one.
+    var confirmClearLearned by remember { mutableStateOf(false) }
     var audit by remember { mutableStateOf(ConnAuditState()) }
-    LaunchedEffect(Unit) {
+
+    LaunchedEffect(view) {
+        if (view != VIEW_CONN) return@LaunchedEffect
         while (true) {
             val rev = audit.rev
             val snapshot = withContext(Dispatchers.IO) {
@@ -175,15 +157,6 @@ fun LearnMonitorScreen(navController: NavController, viewModel: ConfigViewModel)
             }
             if (snapshot != null) audit = audit.merge(snapshot)
             delay(CONN_POLL_MS)
-        }
-    }
-
-    var learned by remember { mutableStateOf<List<LearnedRow>>(emptyList()) }
-    LaunchedEffect(view) {
-        if (view != VIEW_LEARN) return@LaunchedEffect
-        while (true) {
-            learned = withContext(Dispatchers.IO) { loadLearnedRows() }
-            delay(LEARN_POLL_MS)
         }
     }
 
@@ -196,7 +169,7 @@ fun LearnMonitorScreen(navController: NavController, viewModel: ConfigViewModel)
     Scaffold(
         topBar = {
             LearnMonitorTopBar(
-                title = if (view == VIEW_CONN) "连接追踪" else "学习记录表",
+                title = "日志与诊断",
                 canClear = view == VIEW_CONN,
                 exporting = isExporting,
                 onBack = { navController.popBackStack() },
@@ -204,33 +177,78 @@ fun LearnMonitorScreen(navController: NavController, viewModel: ConfigViewModel)
                     audit = ConnAuditState(rev = audit.rev)
                     scope.launch(Dispatchers.IO) { runCatching { Mobile.clearConnAudit() } }
                 },
-                onExport = { viewModel.exportLogs() }
+                onExport = { viewModel.exportLogs() },
+                onClearLearned = { confirmClearLearned = true }
             )
         },
         snackbarHost = { SnackbarHost(snackbarHostState) }
     ) { inner ->
-        LearnMonitorContent(
-            entries = audit.entries,
-            learned = learned,
-            view = view,
-            onView = { view = it },
-            query = query,
-            onQuery = { query = it },
-            filter = filter,
-            onFilter = { filter = it },
-            labelOf = labelOf,
+        Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(inner)
                 .padding(horizontal = 16.dp)
+        ) {
+            Spacer(modifier = Modifier.height(8.dp))
+            LumineSegmentedControl(
+                options = listOf(VIEW_CONN to "连接追踪", VIEW_LOG to "运行日志"),
+                selected = view,
+                onSelect = { view = it }
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            if (view == VIEW_CONN) {
+                LearnMonitorContent(
+                    entries = audit.entries,
+                    query = query,
+                    onQuery = { query = it },
+                    filter = filter,
+                    onFilter = { filter = it },
+                    labelOf = labelOf,
+                    modifier = Modifier.weight(1f).fillMaxWidth()
+                )
+            } else {
+                LogContent(
+                    entries = logSnapshot.entries,
+                    isRunning = vpnStatus.phase == "running" || vpnStatus.phase == "starting",
+                    onClear = viewModel::clearLogs,
+                    modifier = Modifier.weight(1f).fillMaxWidth()
+                )
+            }
+        }
+    }
+
+    if (confirmClearLearned) {
+        AlertDialog(
+            shape = MaterialTheme.shapes.extraLarge,
+            onDismissRequest = { confirmClearLearned = false },
+            title = { Text("清空学习记录") },
+            text = { Text("已学习的出口将被清空。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmClearLearned = false
+                    scope.launch {
+                        val cleared = withContext(Dispatchers.IO) {
+                            runCatching {
+                                Mobile.setWorkingDir(context.filesDir.absolutePath)
+                                Mobile.clearLearnedEntries()
+                            }.getOrNull()
+                        }
+                        snackbarHostState.showSnackbar(
+                            if (cleared == null) "清空失败" else "已清空 $cleared 条"
+                        )
+                    }
+                }) {
+                    Text("清空", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmClearLearned = false }) { Text("取消") }
+            }
         )
     }
 }
 
-/**
- * Top bar: back, clear (connection view only) and, top right, the export of
- * the complete diagnostic log through the system file picker.
- */
+/** Top bar with at most three actions and one SAF export entry point. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun LearnMonitorTopBar(
@@ -239,15 +257,12 @@ internal fun LearnMonitorTopBar(
     exporting: Boolean,
     onBack: () -> Unit,
     onClear: () -> Unit,
-    onExport: () -> Unit
+    onExport: () -> Unit,
+    onClearLearned: () -> Unit = {}
 ) {
     TopAppBar(
         title = {
-            Text(
-                text = title,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            Text(text = title, maxLines = 1, overflow = TextOverflow.Ellipsis)
         },
         navigationIcon = {
             IconButton(onClick = onBack) {
@@ -259,6 +274,9 @@ internal fun LearnMonitorTopBar(
                 IconButton(onClick = onClear) {
                     Icon(Icons.Default.DeleteSweep, contentDescription = "清空连接记录")
                 }
+            }
+            IconButton(onClick = onClearLearned) {
+                Icon(Icons.Default.DeleteSweep, contentDescription = "清空学习记录")
             }
             if (exporting) {
                 Box(modifier = Modifier.size(48.dp), contentAlignment = Alignment.Center) {
@@ -273,17 +291,10 @@ internal fun LearnMonitorTopBar(
     )
 }
 
-/**
- * The page below the top bar: view switch, search, and either the filtered
- * connection list or the learned-egress table. Stateless: the screen owns the
- * polling and the inputs.
- */
+/** Search and filter the connection-audit list; no learned-table UI here. */
 @Composable
 internal fun LearnMonitorContent(
     entries: List<ConnAuditEntry>,
-    learned: List<LearnedRow>,
-    view: String,
-    onView: (String) -> Unit,
     query: String,
     onQuery: (String) -> Unit,
     filter: ConnFilter,
@@ -296,32 +307,14 @@ internal fun LearnMonitorContent(
     }
     val counts = remember(searched) { searched.countByFilter() }
     val visible = remember(searched, filter) { searched.filter { filter.matches(it) } }
-
-    val sortedLearned = remember(learned) {
-        learned.sortedWith(compareByDescending<LearnedRow> { it.level }.thenByDescending { it.updatedAt })
-    }
-    val learnedVisible = remember(sortedLearned, query) {
-        val q = query.trim()
-        if (q.isEmpty()) sortedLearned else sortedLearned.filter { it.key.contains(q, ignoreCase = true) }
-    }
-    val levelCounts = remember(learned) {
-        IntArray(3).also { c -> learned.forEach { if (it.level in 0..2) c[it.level]++ } }
-    }
     val timeFormat = remember { SimpleDateFormat("HH:mm:ss", Locale.getDefault()) }
 
     Column(modifier = modifier) {
-        Spacer(modifier = Modifier.height(8.dp))
-        LumineSegmentedControl(
-            options = listOf(VIEW_CONN to "连接追踪", VIEW_LEARN to "学习记录表"),
-            selected = view,
-            onSelect = onView
-        )
-        Spacer(modifier = Modifier.height(8.dp))
         OutlinedTextField(
             value = query,
             onValueChange = onQuery,
             modifier = Modifier.fillMaxWidth(),
-            placeholder = { Text(if (view == VIEW_CONN) "搜索连接" else "搜索学习条目") },
+            placeholder = { Text("搜索连接") },
             leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
             trailingIcon = {
                 if (query.isNotEmpty()) {
@@ -333,61 +326,28 @@ internal fun LearnMonitorContent(
             singleLine = true,
             shape = MaterialTheme.shapes.extraLarge
         )
-        if (view == VIEW_CONN) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                ConnFilter.entries.forEach { option ->
-                    LumineFilterChip(
-                        selected = filter == option,
-                        onClick = { onFilter(option) },
-                        label = "${filterName(option)} ${counts[option] ?: 0}"
-                    )
-                }
-            }
-            ConnectionList(
-                entries = visible,
-                emptyMessage = if (entries.isEmpty()) "暂无连接" else EMPTY_RESULT_TEXT,
-                ownerOf = { entry -> ownerName(entry.app, labelOf(entry.app)) },
-                timeOf = { entry -> timeFormat.format(Date(entry.ts)) }
-            )
-        } else {
-            Column(
-                modifier = Modifier.padding(vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                Text(
-                    text = "共 ${learned.size} 条学习条目",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            ConnFilter.entries.forEach { option ->
+                LumineFilterChip(
+                    selected = filter == option,
+                    onClick = { onFilter(option) },
+                    label = "${filterName(option)} ${counts[option] ?: 0}"
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text(
-                        text = "直连 ${levelCounts[0]}",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Text(
-                        text = "NAT64 ${levelCounts[1]}",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Text(
-                        text = "WARP ${levelCounts[2]}",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
             }
-            LearnedList(
-                rows = learnedVisible,
-                emptyMessage = if (learned.isEmpty()) "暂无学习条目" else EMPTY_RESULT_TEXT
-            )
         }
+        ConnectionList(
+            entries = visible,
+            emptyMessage = if (entries.isEmpty()) "暂无连接" else EMPTY_RESULT_TEXT,
+            ownerOf = { entry -> ownerName(entry.app, labelOf(entry.app)) },
+            timeOf = { entry -> timeFormat.format(Date(entry.ts)) },
+            modifier = Modifier.weight(1f).fillMaxWidth()
+        )
     }
 }
 
@@ -403,25 +363,6 @@ private fun appLabelOf(packageManager: PackageManager, pkg: String): String = ru
     packageManager.getApplicationLabel(packageManager.getApplicationInfo(pkg, 0)).toString()
 }.getOrDefault("")
 
-private fun loadLearnedRows(): List<LearnedRow> {
-    val text = runCatching { Mobile.getLearnedEntries() }.getOrDefault("[]")
-    return runCatching {
-        val arr = JSONArray(text)
-        (0 until arr.length()).map { i ->
-            val o = arr.getJSONObject(i)
-            LearnedRow(
-                key = o.optString("key"),
-                level = o.optInt("level", 0),
-                failStreak = o.optInt("fail_streak", 0),
-                succStreak = o.optInt("succ_streak", 0),
-                modeShift = o.optBoolean("mode_shift", false),
-                uses = o.optInt("uses", 0),
-                updatedAt = o.optLong("updated_at", 0L)
-            )
-        }
-    }.getOrDefault(emptyList())
-}
-
 /**
  * Newest flow first. While the user sits at the top the list follows new
  * flows; scrolling away pauses that, and scrolling back to the top resumes it.
@@ -431,7 +372,8 @@ private fun ConnectionList(
     entries: List<ConnAuditEntry>,
     emptyMessage: String,
     ownerOf: (ConnAuditEntry) -> String,
-    timeOf: (ConnAuditEntry) -> String
+    timeOf: (ConnAuditEntry) -> String,
+    modifier: Modifier = Modifier.fillMaxSize()
 ) {
     val listState = rememberLazyListState()
     var follow by remember { mutableStateOf(true) }
@@ -440,7 +382,7 @@ private fun ConnectionList(
     }
     LaunchedEffect(listState) {
         snapshotFlow { listState.isScrollInProgress }.collect { scrolling ->
-            if (!scrolling) follow = atTop
+            follow = if (scrolling) false else atTop
         }
     }
     val newestId = entries.firstOrNull()?.id
@@ -449,7 +391,7 @@ private fun ConnectionList(
     }
     LazyColumn(
         state = listState,
-        modifier = Modifier.fillMaxSize(),
+        modifier = modifier,
         contentPadding = PaddingValues(top = 4.dp, bottom = 16.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
@@ -465,23 +407,6 @@ private fun ConnectionList(
                     expanded = expanded,
                     onToggle = { expanded = !expanded }
                 )
-            }
-        }
-    }
-}
-
-@Composable
-private fun LearnedList(rows: List<LearnedRow>, emptyMessage: String) {
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(bottom = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        if (rows.isEmpty()) {
-            emptyStateItem(message = emptyMessage)
-        } else {
-            items(rows, key = { it.key }) { row ->
-                LearnedRowCard(row)
             }
         }
     }
@@ -618,77 +543,5 @@ private fun Pill(text: String, container: Color, content: Color, mono: Boolean =
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
         )
-    }
-}
-
-@Composable
-private fun LearnedRowCard(row: LearnedRow) {
-    val scheme = MaterialTheme.colorScheme
-    val (label, content) = when (row.level) {
-        2 -> "WARP" to scheme.primary
-        1 -> "NAT64" to scheme.secondary
-        else -> "直连" to scheme.onSurfaceVariant
-    }
-    val container = scheme.surfaceContainerHigh
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.extraLarge,
-        colors = CardDefaults.cardColors(containerColor = scheme.surfaceContainer),
-        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
-    ) {
-        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = row.key,
-                    style = MaterialTheme.typography.bodyLarge,
-                    fontFamily = FontFamily.Monospace,
-                    color = scheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Surface(
-                    shape = MaterialTheme.shapes.large,
-                    color = container,
-                    tonalElevation = 0.dp,
-                    shadowElevation = 0.dp
-                ) {
-                    Text(
-                        text = label,
-                        style = MaterialTheme.typography.labelLarge,
-                        color = content,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                    )
-                }
-            }
-            Spacer(modifier = Modifier.height(6.dp))
-            Text(
-                text = "失败连击 ${row.failStreak}，成功连击 ${row.succStreak}",
-                style = MaterialTheme.typography.bodySmall,
-                color = scheme.onSurfaceVariant
-            )
-            Text(
-                text = "累计使用 ${row.uses} 次",
-                style = MaterialTheme.typography.bodySmall,
-                color = scheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 2.dp)
-            )
-            val extra = buildList {
-                if (row.modeShift) add("干扰模式切换中")
-                if (row.updatedAt > 0) {
-                    val fmt = SimpleDateFormat("MM-dd HH:mm", Locale.getDefault())
-                    add("更新 ${fmt.format(Date(row.updatedAt * 1000L))}")
-                }
-            }
-            if (extra.isNotEmpty()) {
-                Text(
-                    text = extra.joinToString("\n"),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = scheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 2.dp)
-                )
-            }
-        }
     }
 }

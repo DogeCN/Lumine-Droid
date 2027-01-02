@@ -118,22 +118,6 @@ private fun sanitizeHost(raw: String): String {
     return if (hasSingleColon) t.substringBefore(':').trim() else t
 }
 
-private fun numberEdit(
-    title: String,
-    value: Int?,
-    allowZero: Boolean = false,
-    max: Int? = null,
-    onValue: (Int?) -> Unit
-) = TextEditRequest(
-    title = title,
-    initial = value?.toString() ?: "",
-    hint = "留空跟随默认",
-    numeric = true,
-    allowZero = allowZero,
-    max = max,
-    onConfirm = { raw -> onValue(raw.toIntOrNull()) }
-)
-
 private fun textEdit(
     title: String,
     value: String?,
@@ -514,11 +498,16 @@ private fun AdvancedParameters(
         }
 
         SectionCaption("端口")
-        PortChips(
-            port = policy.port?.takeIf { it > 0 },
-            onPort = { onPolicyChange(policy.copy(port = it)) },
-            onEdit = onEdit,
-            enabled = gates.network
+        NumericField(
+            label = "端口",
+            value = policy.port,
+            min = 1,
+            max = 65535,
+            defaultValue = 443,
+            presets = PORT_PRESETS,
+            defaultLabel = "全部",
+            enabled = gates.network,
+            onValue = { onPolicyChange(policy.copy(port = it)) }
         )
 
         CardDivider()
@@ -544,10 +533,15 @@ private fun AdvancedParameters(
             enabled = gates.tls
         )
         SectionCaption("HTTP 状态码")
-        HttpStatusChips(
-            status = policy.httpStatus?.takeIf { it > 0 },
-            onStatus = { onPolicyChange(policy.copy(httpStatus = it)) },
-            enabled = gates.network
+        NumericField(
+            label = "HTTP 状态码",
+            value = policy.httpStatus,
+            min = 100,
+            max = 599,
+            defaultValue = 200,
+            presets = HTTP_STATUS_PRESETS,
+            enabled = gates.network,
+            onValue = { onPolicyChange(policy.copy(httpStatus = it)) }
         )
 
         CardDivider()
@@ -561,26 +555,45 @@ private fun AdvancedParameters(
             },
             enabled = gates.fragmentMode
         )
-        ValueRow(label = "记录数", value = policy.numRecords?.toString(), enabled = gates.fragmentDetails) {
-            onEdit(numberEdit("记录数", policy.numRecords) { v -> onPolicyChange(policy.copy(numRecords = v)) })
-        }
-        ValueRow(label = "分段数", value = policy.numSegs?.toString(), enabled = gates.fragmentDetails) {
-            onEdit(numberEdit("分段数", policy.numSegs) { v -> onPolicyChange(policy.copy(numSegs = v)) })
-        }
-        ValueRow(label = "发送间隔", value = policy.sendInterval, enabled = gates.fragmentDetails) {
-            onEdit(
-                textEdit("发送间隔", policy.sendInterval, "例如 10ms，留空跟随默认", DurationRule.NonNegative) { v ->
-                    onPolicyChange(policy.copy(sendInterval = v))
-                }
-            )
-        }
-        ValueRow(label = "记录版本", value = policy.minorVer?.toString(), enabled = gates.fragmentDetails) {
-            onEdit(
-                numberEdit("记录版本", policy.minorVer, allowZero = true, max = 255) { v ->
-                    onPolicyChange(policy.copy(minorVer = v))
-                }
-            )
-        }
+        NumericField(
+            label = "记录数",
+            value = policy.numRecords,
+            min = 1,
+            max = Int.MAX_VALUE,
+            defaultValue = 1,
+            presets = listOf(1, 2, 4, 8),
+            enabled = gates.fragmentDetails,
+            onValue = { onPolicyChange(policy.copy(numRecords = it)) }
+        )
+        NumericField(
+            label = "分段数",
+            value = policy.numSegs,
+            min = -1,
+            max = Int.MAX_VALUE,
+            defaultValue = 1,
+            presets = listOf(-1, 1, 2, 3, 4),
+            enabled = gates.fragmentDetails,
+            skipZero = true,
+            onValue = { onPolicyChange(policy.copy(numSegs = it)) }
+        )
+        DurationField(
+            label = "发送间隔",
+            value = policy.sendInterval,
+            presets = listOf("0", "10ms", "50ms", "100ms", "500ms", "1s"),
+            defaultMillis = 100,
+            enabled = gates.fragmentDetails,
+            onValue = { onPolicyChange(policy.copy(sendInterval = it)) }
+        )
+        NumericField(
+            label = "记录版本",
+            value = policy.minorVer,
+            min = 0,
+            max = 255,
+            defaultValue = 0,
+            enabled = gates.fragmentDetails,
+            useSlider = true,
+            onValue = { onPolicyChange(policy.copy(minorVer = it)) }
+        )
         SwitchRow(
             title = "OOB 分片",
             checked = policy.oob == true,
@@ -602,147 +615,91 @@ private fun AdvancedParameters(
 
         CardDivider()
         SectionCaption("假包")
-        ValueRow(label = "假 TTL", value = policy.fakeTtl?.toString(), enabled = gates.network) {
-            onEdit(numberEdit("假 TTL", policy.fakeTtl, allowZero = true, max = 255) { v -> onPolicyChange(policy.copy(fakeTtl = v)) })
-        }
-        ValueRow(label = "假包休眠", value = policy.fakeSleep, enabled = gates.network) {
-            onEdit(
-                textEdit("假包休眠", policy.fakeSleep, "例如 50ms，留空跟随默认", DurationRule.Positive) { v ->
-                    onPolicyChange(policy.copy(fakeSleep = v))
-                }
-            )
-        }
-        ValueRow(label = "最大 TTL", value = policy.maxTtl?.toString(), enabled = gates.network) {
-            onEdit(numberEdit("最大 TTL", policy.maxTtl, max = 255) { v -> onPolicyChange(policy.copy(maxTtl = v)) })
-        }
+        NumericField(
+            label = "假 TTL",
+            value = policy.fakeTtl,
+            min = 0,
+            max = 255,
+            defaultValue = 0,
+            enabled = gates.network,
+            useSlider = true,
+            onValue = { onPolicyChange(policy.copy(fakeTtl = it)) }
+        )
+        DurationField(
+            label = "假包休眠",
+            value = policy.fakeSleep,
+            presets = listOf("10ms", "50ms", "100ms", "200ms", "500ms"),
+            defaultMillis = 50,
+            positive = true,
+            enabled = gates.network,
+            onValue = { onPolicyChange(policy.copy(fakeSleep = it)) }
+        )
+        NumericField(
+            label = "最大 TTL",
+            value = policy.maxTtl,
+            min = 1,
+            max = 255,
+            defaultValue = 64,
+            enabled = gates.network,
+            useSlider = true,
+            onValue = { onPolicyChange(policy.copy(maxTtl = it)) }
+        )
 
         CardDivider()
         SectionCaption("超时与重试")
-        ValueRow(label = "连接超时", value = policy.connectTimeout, enabled = gates.network) {
-            onEdit(
-                textEdit("连接超时", policy.connectTimeout, "例如 10s，留空跟随默认", DurationRule.Positive) { v ->
-                    onPolicyChange(policy.copy(connectTimeout = v))
-                }
-            )
-        }
-        ValueRow(label = "单次超时", value = policy.singleTimeout, enabled = gates.network) {
-            onEdit(
-                textEdit("单次超时", policy.singleTimeout, "例如 3s，留空跟随默认", DurationRule.Positive) { v ->
-                    onPolicyChange(policy.copy(singleTimeout = v))
-                }
-            )
-        }
-        ValueRow(label = "尝试次数", value = policy.attempts?.toString(), enabled = gates.network) {
-            onEdit(numberEdit("尝试次数", policy.attempts) { v -> onPolicyChange(policy.copy(attempts = v)) })
-        }
+        DurationField(
+            label = "连接超时",
+            value = policy.connectTimeout,
+            presets = listOf("3s", "5s", "10s", "30s", "60s"),
+            defaultMillis = 10_000,
+            positive = true,
+            enabled = gates.network,
+            onValue = { onPolicyChange(policy.copy(connectTimeout = it)) }
+        )
+        DurationField(
+            label = "单次超时",
+            value = policy.singleTimeout,
+            presets = listOf("100ms", "500ms", "1s", "3s", "5s"),
+            defaultMillis = 500,
+            positive = true,
+            enabled = gates.network,
+            onValue = { onPolicyChange(policy.copy(singleTimeout = it)) }
+        )
+        NumericField(
+            label = "尝试次数",
+            value = policy.attempts,
+            min = 1,
+            max = Int.MAX_VALUE,
+            defaultValue = 1,
+            presets = listOf(1, 2, 3, 5),
+            enabled = gates.network,
+            onValue = { onPolicyChange(policy.copy(attempts = it)) }
+        )
 
         CardDivider()
         SectionCaption("缓存")
-        ValueRow(label = "DNS 缓存", value = policy.dnsCacheTtl, enabled = gates.dns) {
-            onEdit(
-                textEdit("DNS 缓存", policy.dnsCacheTtl, "例如 5m，留空跟随默认", DurationRule.NonNegative) { v ->
-                    onPolicyChange(policy.copy(dnsCacheTtl = v))
-                }
-            )
-        }
-        ValueRow(label = "TTL 缓存", value = policy.ttlCacheTtl, enabled = gates.network) {
-            onEdit(
-                textEdit("TTL 缓存", policy.ttlCacheTtl, "例如 5m，留空跟随默认", DurationRule.NonNegative) { v ->
-                    onPolicyChange(policy.copy(ttlCacheTtl = v))
-                }
-            )
-        }
+        DurationField(
+            label = "DNS 缓存",
+            value = policy.dnsCacheTtl,
+            presets = listOf("0", "30s", "1m", "5m", "30m"),
+            defaultMillis = 60_000,
+            enabled = gates.dns,
+            onValue = { onPolicyChange(policy.copy(dnsCacheTtl = it)) }
+        )
+        DurationField(
+            label = "TTL 缓存",
+            value = policy.ttlCacheTtl,
+            presets = listOf("0", "30s", "1m", "5m", "30m"),
+            defaultMillis = 60_000,
+            enabled = gates.network,
+            onValue = { onPolicyChange(policy.copy(ttlCacheTtl = it)) }
+        )
         SwitchRow(
             title = "Reply-First",
             checked = policy.replyFirst == true,
             onCheckedChange = { onPolicyChange(policy.copy(replyFirst = it)) },
             enabled = gates.network
         )
-    }
-}
-
-/** 443 / 80 / 全部 presets plus a custom number; 全部 is no override. */
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun PortChips(
-    port: Int?,
-    onPort: (Int?) -> Unit,
-    onEdit: (TextEditRequest) -> Unit,
-    enabled: Boolean = true
-) {
-    val custom = port != null && port !in PORT_PRESETS
-    FlowRow(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        PORT_PRESETS.forEach { preset ->
-            LumineFilterChip(
-                selected = port == preset,
-                enabled = enabled,
-                onClick = { onPort(preset) },
-                label = preset.toString(),
-                mono = true
-            )
-        }
-        LumineFilterChip(
-            selected = port == null,
-            enabled = enabled,
-            onClick = { onPort(null) },
-            label = "全部"
-        )
-        LumineFilterChip(
-            selected = custom,
-            enabled = enabled,
-            onClick = {
-                onEdit(
-                    TextEditRequest(
-                        title = "端口",
-                        initial = port?.toString() ?: "",
-                        hint = "1 到 65535",
-                        numeric = true,
-                        max = 65535,
-                        onConfirm = { raw -> onPort(raw.toIntOrNull()) }
-                    )
-                )
-            },
-            label = if (custom) port.toString() else "自定义",
-            mono = custom
-        )
-    }
-}
-
-/** 200 / 204 / 302 presets; tapping the selected one clears it. */
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun HttpStatusChips(
-    status: Int?,
-    onStatus: (Int?) -> Unit,
-    enabled: Boolean = true
-) {
-    val codes = if (status != null && status !in HTTP_STATUS_PRESETS) {
-        HTTP_STATUS_PRESETS + status
-    } else {
-        HTTP_STATUS_PRESETS
-    }
-    FlowRow(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        codes.forEach { code ->
-            LumineFilterChip(
-                selected = status == code,
-                enabled = enabled,
-                onClick = { onStatus(if (status == code) null else code) },
-                label = code.toString(),
-                mono = true
-            )
-        }
     }
 }
 

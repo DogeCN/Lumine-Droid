@@ -186,21 +186,16 @@ class ConfigViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     /**
-     * Live state the log files do not hold, appended to every diagnostic
-     * export: the connection audit (which app, which rule, which exit, how
-     * each flow ended) and the learned-egress table. Best effort: a failing
-     * section is left out rather than failing the export.
+     * Live connection decisions are not necessarily in the Go text log.
+     * Append the audit summary only; learned entries retain their normal
+     * internal persistence and are not exposed as a raw JSON export.
      */
     private suspend fun liveDiagnosticSections(): List<Pair<String, String>> =
         withContext(Dispatchers.IO) {
-            buildList<Pair<String, String>> {
-                runCatching { Mobile.connAuditText() }.getOrNull()
-                    ?.takeIf { it.isNotBlank() }
-                    ?.let { add("Connection-Audit" to it) }
-                runCatching { Mobile.getLearnedEntries() }.getOrNull()
-                    ?.takeIf { it.isNotBlank() && it != "[]" }
-                    ?.let { add("Learned-Entries" to it) }
-            }
+            runCatching { Mobile.connAuditText() }.getOrNull()
+                ?.takeIf { it.isNotBlank() }
+                ?.let { listOf("Connection-Audit" to it) }
+                .orEmpty()
         }
 
     fun consumeLogExportEvent() {

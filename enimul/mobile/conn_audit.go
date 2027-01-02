@@ -47,6 +47,10 @@ const (
 	auditEgressDirect = "direct"
 	auditEgressNAT64  = "nat64"
 	auditEgressWarp   = "warp"
+	// No exit was selected (owner resolution or planning failed). This is
+	// deliberately different from direct: the flow was refused, not sent
+	// through an unselected fallback.
+	auditEgressUnknown = "unknown"
 )
 
 // Flow states (connAuditEntry.State).
@@ -278,6 +282,22 @@ func (e *connAuditEntry) end(err error) {
 	defer s.mu.Unlock()
 	if e.State == auditBlocked {
 		return
+	}
+	// Some failures happen before a DialPlan exists (notably owner
+	// resolution and packet-socket creation). Keep the failure useful in
+	// the UI/export by supplying honest fallback decision fields instead of
+	// leaving Src/Egress blank. Never invent a direct exit for those flows.
+	if e.Src == "" {
+		e.Src = auditSrcDefault
+		if e.Rule == "" {
+			e.Leak = true
+		}
+	}
+	if e.Mode == "" {
+		e.Mode = "unresolved"
+	}
+	if e.Egress == "" {
+		e.Egress = auditEgressUnknown
 	}
 	e.State, e.Err = auditFail, text
 	if e.ErrK == "" {

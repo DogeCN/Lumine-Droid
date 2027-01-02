@@ -77,6 +77,7 @@ func (p *LumineProxy) DialContext(ctx context.Context, m *metadata.Metadata) (re
 	route := appRoute(6, m.SrcIP, m.SrcPort, m.DstIP, m.DstPort)
 	if route == appRouteUnknown {
 		logger.Error("Cannot identify app owner for explicit app routing; refusing fallback: ", m.SourceAddress(), " -> ", m.DestinationAddress())
+		aud.decide(auditRouteFailureDecision(auditHostOf(m.DstIP), route))
 		return nil, fmt.Errorf("cannot identify app owner for explicit app routing; refusing fallback")
 	}
 
@@ -88,6 +89,7 @@ func (p *LumineProxy) DialContext(ctx context.Context, m *metadata.Metadata) (re
 	}, logger)
 	if err != nil {
 		logger.Error("Build dial plan:", err)
+		aud.decide(auditRouteFailureDecision(auditHostOf(m.DstIP), route))
 		aud.planFailed(err)
 		return nil, err
 	}
@@ -447,6 +449,7 @@ func (p *LumineProxy) DialUDP(m *metadata.Metadata) (retPC net.PacketConn, retEr
 	}
 	if route == appRouteUnknown {
 		logger.Error("Cannot identify app owner for explicit UDP routing; refusing fallback: ", m.SourceAddress(), " -> ", m.DestinationAddress())
+		aud.decide(auditRouteFailureDecision(auditHostOf(m.DstIP), route))
 		return nil, fmt.Errorf("cannot identify app owner for explicit UDP routing; refusing fallback")
 	}
 	appRouteChoice := route
@@ -461,6 +464,8 @@ func (p *LumineProxy) DialUDP(m *metadata.Metadata) (retPC net.PacketConn, retEr
 			AppRoute: coreAppRoute(appRouteChoice),
 		}, logger)
 		if planErr != nil {
+			aud.decide(auditRouteFailureDecision(auditHostOf(m.DstIP), appRouteChoice))
+			aud.planFailed(planErr)
 			return nil, planErr
 		}
 		if plan.Blocked {
@@ -896,6 +901,7 @@ func (pc *luminePacketConn) planOfAudit(cacheKey, host string, port int, audit b
 	}, pc.logger)
 	if err != nil {
 		if audit {
+			pc.aud.decide(auditRouteFailureDecision(host, pc.appRoute))
 			pc.aud.planFailed(err)
 		}
 		return nil, plan, err
@@ -924,6 +930,12 @@ func (pc *luminePacketConn) planOfAudit(cacheKey, host string, port int, audit b
 	}
 	dst, err := net.ResolveUDPAddr("udp", targetAddr)
 	if err != nil {
+		if audit {
+			explicit := pc.appRoute != appRouteDefault
+			learned := !explicit && learnedLevelForPlan(plan) > levelDirect
+			pc.aud.decide(auditDecisionOf(plan, host, explicit, learned, auditEgressUnknown))
+			pc.aud.planFailed(err)
+		}
 		return nil, plan, err
 	}
 	logDialPlan(pc.logger, "UDP", plan, dst.String())
@@ -989,6 +1001,31 @@ func auditEgressOfRoute(route int32) string {
 	default:
 		return auditEgressDirect
 	}
+}
+
+// auditRouteFailureDecision describes a flow for which no complete DialPlan
+// was produced. An explicit app route still identifies the decision source
+// and requested exit; an unknown owner or default-route planning failure has
+// no truthful exit to report.
+func auditRouteFailureDecision(host string, route int32) auditDecision {
+	d := auditDecision{
+		Host:   host,
+		Src:    auditSrcDefault,
+		Mode:   "unresolved",
+		Egress: auditEgressUnknown,
+		Leak:   true,
+	}
+	if route == appRouteUnknown {
+		d.Src = auditSrcApp
+		d.Leak = false
+		return d
+	}
+	if route != appRouteDefault {
+		d.Src = auditSrcApp
+		d.Egress = auditEgressOfRoute(route)
+		d.Leak = false
+	}
+	return d
 }
 
 func (pc *luminePacketConn) handleDNSQuery(payload []byte, addr *net.UDPAddr) (int, error) {

@@ -27,19 +27,14 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.DarkMode
-import androidx.compose.material.icons.filled.DeleteSweep
-import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Security
-import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -51,7 +46,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -67,7 +61,6 @@ import com.moi.lumine.model.desyncOf
 import com.moi.lumine.model.egressOf
 import com.moi.lumine.model.encodeEgressDesync
 import com.moi.lumine.ui.ConfigViewModel
-import com.moi.lumine.ui.Screen
 import com.moi.lumine.ui.components.CollapsibleSection
 import com.moi.lumine.ui.components.LumineSegmentedControl
 import com.moi.lumine.ui.theme.StatusBadContent
@@ -80,11 +73,9 @@ import com.moi.lumine.ui.theme.ThemeMode
 import com.moi.lumine.ui.theme.ThemePrefs
 import com.moi.lumine.ui.theme.ThemeSettings
 import com.moi.lumine.ui.theme.isDark
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import mobile.Mobile
 
 private val THEME_OPTIONS = listOf(
@@ -107,8 +98,6 @@ private val DEFAULT_DNS_OPTIONS = listOf(
     "ipv6_only" to "仅 IPv6"
 )
 
-private val LOG_LEVELS = listOf("DEBUG", "INFO", "WARN", "ERROR").map { it to it }
-
 // The engine's own default when default_policy.sniff_override is absent.
 private const val DEFAULT_SNIFF = "policy_exists"
 
@@ -130,10 +119,6 @@ fun GlobalSettingsScreen(navController: NavController, viewModel: ConfigViewMode
         }
     }
 
-    var textEditRequest by remember { mutableStateOf<TextEditRequest?>(null) }
-    var confirmClear by remember { mutableStateOf(false) }
-    val snackbar = remember { SnackbarHostState() }
-    val scope = rememberCoroutineScope()
 
     Scaffold(
         topBar = {
@@ -145,8 +130,7 @@ fun GlobalSettingsScreen(navController: NavController, viewModel: ConfigViewMode
                     }
                 }
             )
-        },
-        snackbarHost = { SnackbarHost(snackbar) }
+        }
     ) { innerPadding ->
         SettingsContent(
             config = config,
@@ -164,61 +148,13 @@ fun GlobalSettingsScreen(navController: NavController, viewModel: ConfigViewMode
             },
             onThemeChange = { updated -> ThemePrefs.update { updated } },
             onRetryWarp = { runCatching { Mobile.retryWarpRoute() } },
-            onOpenLearnMonitor = { navController.navigate(Screen.LearnMonitor.route) },
-            onClearLearned = { confirmClear = true },
             onBatteryKeepAlive = { requestBatteryKeepAlive(context, batteryExempt) },
-            onEdit = { textEditRequest = it },
             modifier = Modifier
                 .padding(innerPadding)
                 .padding(horizontal = 16.dp)
         )
     }
 
-    textEditRequest?.let { request ->
-        TextEditDialog(
-            request = request,
-            onDismiss = { textEditRequest = null },
-            onConfirm = { value ->
-                request.onConfirm(value)
-                textEditRequest = null
-            }
-        )
-    }
-
-    if (confirmClear) {
-        AlertDialog(
-            shape = MaterialTheme.shapes.extraLarge,
-            onDismissRequest = { confirmClear = false },
-            title = { Text("清空学习记录") },
-            text = { Text("已学习的出口将被清空。") },
-            confirmButton = {
-                TextButton(onClick = {
-                    confirmClear = false
-                    scope.launch {
-                        val cleared = withContext(Dispatchers.IO) {
-                            runCatching {
-                                // The learned table lives in the service's working
-                                // directory; point the core at it even when the
-                                // proxy is stopped.
-                                Mobile.setWorkingDir(context.filesDir.absolutePath)
-                                Mobile.clearLearnedEntries()
-                            }.getOrNull()
-                        }
-                        snackbar.showSnackbar(
-                            if (cleared == null) "清空失败" else "已清空 $cleared 条"
-                        )
-                    }
-                }) {
-                    Text("清空", color = MaterialTheme.colorScheme.error)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { confirmClear = false }) {
-                    Text("取消")
-                }
-            }
-        )
-    }
 }
 
 /**
@@ -237,10 +173,7 @@ internal fun SettingsContent(
     onConfigChange: (LumineConfig) -> Unit,
     onThemeChange: (ThemeSettings) -> Unit,
     onRetryWarp: () -> Unit,
-    onOpenLearnMonitor: () -> Unit,
-    onClearLearned: () -> Unit,
     onBatteryKeepAlive: () -> Unit,
-    onEdit: (TextEditRequest) -> Unit,
     modifier: Modifier = Modifier,
     scrollState: ScrollState = rememberScrollState(),
     advancedInitiallyExpanded: Boolean = false
@@ -348,61 +281,34 @@ internal fun SettingsContent(
                     title = "高级默认参数",
                     initiallyExpanded = advancedInitiallyExpanded
                 ) {
-                    ValueRow(label = "连接超时", value = defaults.connectTimeout) {
-                        onEdit(
-                            TextEditRequest(
-                                title = "连接超时",
-                                initial = defaults.connectTimeout ?: "",
-                                hint = "例如 10s",
-                                duration = DurationRule.Positive,
-                                onConfirm = { raw ->
-                                    val typed = raw.trim()
-                                    editDefaults { it.copy(connectTimeout = typed.ifEmpty { null }) }
-                                }
-                            )
-                        )
-                    }
-                    ValueRow(label = "尝试次数", value = defaults.attempts?.toString()) {
-                        onEdit(
-                            TextEditRequest(
-                                title = "尝试次数",
-                                initial = defaults.attempts?.toString() ?: "",
-                                hint = "正整数",
-                                numeric = true,
-                                onConfirm = { raw ->
-                                    val parsed = raw.toIntOrNull()?.takeIf { it > 0 }
-                                    editDefaults { it.copy(attempts = parsed) }
-                                }
-                            )
-                        )
-                    }
+                    DurationField(
+                        label = "连接超时",
+                        value = defaults.connectTimeout,
+                        presets = listOf("3s", "5s", "10s", "30s", "60s"),
+                        defaultMillis = 10_000,
+                        positive = true,
+                        onValue = { typed -> editDefaults { it.copy(connectTimeout = typed) } }
+                    )
+                    NumericField(
+                        label = "尝试次数",
+                        value = defaults.attempts,
+                        min = 1,
+                        max = Int.MAX_VALUE,
+                        defaultValue = 1,
+                        presets = listOf(1, 2, 3, 5),
+                        onValue = { parsed -> editDefaults { it.copy(attempts = parsed) } }
+                    )
                 }
             }
         }
 
         SettingsCard {
             Column(modifier = Modifier.padding(16.dp)) {
-                CardTitle("学习与诊断")
-                SettingRow(
-                    icon = Icons.Default.Visibility,
-                    title = "连接追踪与学习监视",
-                    onClick = onOpenLearnMonitor
-                ) {
-                    Icon(
-                        Icons.Default.KeyboardArrowRight,
-                        contentDescription = "打开",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                SettingRow(
-                    icon = Icons.Default.DeleteSweep,
-                    title = "清空学习记录",
-                    onClick = onClearLearned
-                ) {}
+                CardTitle("运行")
                 SectionCaption("日志级别")
                 OptionChips(
-                    options = LOG_LEVELS,
-                    selected = config.logLevel,
+                    options = listOf("DEBUG", "INFO", "WARN", "ERROR").map { it to it },
+                    selected = config.logLevel ?: "DEBUG",
                     onSelect = { level -> onConfigChange(config.copy(logLevel = level)) }
                 )
                 SettingRow(icon = Icons.Default.BatteryChargingFull, title = "后台保活") {

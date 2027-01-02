@@ -380,7 +380,7 @@ internal fun RuleCard(
                 text = ruleKey,
                 style = MaterialTheme.typography.bodyLarge,
                 color = if (enabled) scheme.onSurface else scheme.onSurfaceVariant.copy(alpha = 0.6f),
-                maxLines = 1,
+                maxLines = 5,
                 overflow = TextOverflow.Ellipsis
             )
         }

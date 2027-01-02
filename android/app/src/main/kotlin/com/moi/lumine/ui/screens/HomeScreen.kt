@@ -191,8 +191,8 @@ fun HomeScreen(
 }
 
 /**
- * The home entries, two to a row. Seven entries leave the last one alone, so
- * it spans the row instead of sitting in the left half beside a gap.
+ * The home entries, two to a row; diagnostics and settings use full-width
+ * cards so there is only one route into connection tracking and run logs.
  */
 @Composable
 internal fun HomeMenuGrid(onOpen: (Screen) -> Unit) {
@@ -205,10 +205,12 @@ internal fun HomeMenuGrid(onOpen: (Screen) -> Unit) {
             MenuCard(Icons.Default.Dns, "DNS 设置", Modifier.weight(1f)) { onOpen(Screen.Dns) }
             MenuCard(Icons.Default.Language, "NAT64 设置", Modifier.weight(1f)) { onOpen(Screen.Nat64) }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            MenuCard(Icons.AutoMirrored.Filled.Assignment, "实时日志", Modifier.weight(1f)) { onOpen(Screen.Logs) }
-            MenuCard(Icons.Default.Visibility, "学习与诊断", Modifier.weight(1f)) { onOpen(Screen.LearnMonitor) }
-        }
+        MenuCard(
+            Icons.AutoMirrored.Filled.Assignment,
+            "日志与诊断",
+            Modifier.fillMaxWidth(),
+            wide = true
+        ) { onOpen(Screen.LearnMonitor) }
         MenuCard(Icons.Default.Settings, "系统设置", Modifier.fillMaxWidth(), wide = true) { onOpen(Screen.Settings) }
     }
 }

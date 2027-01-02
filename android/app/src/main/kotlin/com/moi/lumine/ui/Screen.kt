@@ -7,7 +7,6 @@ sealed class Screen(val route: String) {
         fun createRoute(type: String) = "rule_detail/$type"
     }
     object Settings : Screen("settings")
-    object Logs : Screen("logs")
     object Nat64 : Screen("nat64")
     object AppRouting : Screen("app_routing")
     object Dns : Screen("dns")

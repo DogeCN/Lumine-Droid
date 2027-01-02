@@ -24,6 +24,8 @@ import okio.buffer
 import okio.source
 import com.moi.lumine.model.DnsConfig
 import com.moi.lumine.model.DnsUpstream
+import com.moi.lumine.chronologicalLogLines
+import com.moi.lumine.mergeLogHistory
 
 class ConfigRepository private constructor(private val context: Context) {
 
@@ -339,10 +341,9 @@ class ConfigRepository private constructor(private val context: Context) {
     }
 
     /**
-     * Writes the full persisted diagnostic history (every session log, the
-     * crash and fd reports) and, after it, each of [extraSections] (a title
-     * and its text): live state that never reaches the log files, such as the
-     * connection audit.
+     * Writes the persisted diagnostic history once, in chronological order,
+     * with a compact header. [extraSections] is reserved for live connection
+     * audit data; the learned table is deliberately not serialized as JSON.
      */
     suspend fun exportLogs(
         logs: List<String>,
@@ -364,7 +365,7 @@ class ConfigRepository private constructor(private val context: Context) {
         val logsDir = File(context.filesDir, "logs")
         val sessionLogFiles = logsDir.listFiles()
             ?.filter { it.isFile && it.name.matches(Regex("lumine(?:\\.\\d+)?\\.log")) }
-            ?.sortedByDescending { it.name.removePrefix("lumine.").removeSuffix(".log").toIntOrNull() ?: 0 }
+            ?.sortedBy { logSequence(it.name) }
             .orEmpty()
         val diagnostics = logsDir.listFiles().orEmpty().filter { it.isFile }
         val diagnosticFiles = (
@@ -377,11 +378,19 @@ class ConfigRepository private constructor(private val context: Context) {
                 diagnostics.filter { it.name == "process_starts.log" }
             ).distinctBy { it.absolutePath }
             .sortedBy { it.name }
-        val persistedLineCount = sessionLogFiles.sumOf { logFile ->
-            logFile.useLines { lines -> lines.count().toLong() }
+        val inMemoryLines = logs.map { it.trimEnd() }.filter { it.isNotBlank() }
+        val persistedLines = mutableListOf<String>()
+        sessionLogFiles.forEach { logFile ->
+            logFile.bufferedReader().useLines { lines ->
+                lines.map { it.trimEnd() }.filter { it.isNotBlank() }.forEach { persistedLines.add(it) }
+            }
         }
-        val linesToExport = if (sessionLogFiles.isEmpty()) logs.size.toLong() else persistedLineCount
 
+        // High-density export: one chronological body, preserving continuation
+        // and stack-trace lines instead of turning each into a table row. Live
+        // lines are merged with disk history so a just-written record is not
+        // lost merely because the Go file handle has not flushed yet.
+        val bodyLines = chronologicalLogLines(mergeLogHistory(persistedLines, inMemoryLines))
         file.bufferedWriter().use { writer ->
             writer.appendLine("Lumine Diagnostic Log Export")
             writer.appendLine("Exported-At: $exportedAt")
@@ -389,24 +398,11 @@ class ConfigRepository private constructor(private val context: Context) {
             writer.appendLine("VPN-Phase: ${status.phase}")
             writer.appendLine("VPN-Message: ${status.message}")
             writer.appendLine("Log-Files: ${sessionLogFiles.size}")
-            writer.appendLine("Log-Lines: $linesToExport")
+            writer.appendLine("Log-Lines: ${bodyLines.size.toLong()}")
             writer.appendLine("Diagnostic-Files: ${diagnosticFiles.size}")
-            writer.appendLine("Persistence: append-only since this app installation; retained across app/VPN restarts")
+            writer.appendLine("Order: oldest to newest")
             writer.appendLine()
-            if (sessionLogFiles.isEmpty()) {
-                if (logs.isEmpty()) {
-                    writer.appendLine("[no logs captured]")
-                } else {
-                    logs.forEach { writer.appendLine(it) }
-                }
-            } else {
-                sessionLogFiles.forEach { logFile ->
-                    writer.appendLine("===== ${logFile.name} =====")
-                    logFile.bufferedReader().useLines { lines ->
-                        lines.forEach { writer.appendLine(it) }
-                    }
-                }
-            }
+            bodyLines.forEach { writer.appendLine(it) }
             diagnosticFiles.forEach { diagnosticFile ->
                 writer.appendLine()
                 writer.appendLine("===== ${diagnosticFile.name} =====")
@@ -427,6 +423,12 @@ class ConfigRepository private constructor(private val context: Context) {
             file
         )
         ExportedLogFile(uri = uri, fileName = fileName)
+    }
+
+    /** Rotation counters are increasing; the unsuffixed current file is newest. */
+    private fun logSequence(name: String): Int = when (name) {
+        "lumine.log" -> Int.MAX_VALUE
+        else -> name.removePrefix("lumine.").removeSuffix(".log").toIntOrNull() ?: 0
     }
 
     suspend fun exportConfigJson(name: String, config: LumineConfig): ExportedLogFile = withContext(Dispatchers.IO) {

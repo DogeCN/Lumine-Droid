@@ -22,6 +22,7 @@ internal fun egressLabel(egress: String): String = when (egress) {
     "direct" -> "直连"
     "nat64" -> "NAT64"
     "warp" -> "WARP"
+    "unknown" -> "未确定"
     else -> ""
 }
 

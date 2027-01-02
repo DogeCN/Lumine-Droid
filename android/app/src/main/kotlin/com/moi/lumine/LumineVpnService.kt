@@ -59,6 +59,8 @@ class LumineVpnService : VpnService() {
     @Volatile private var logPumpJob: Job? = null
     @Volatile private var watchdogJob: Job? = null
     @Volatile private var notificationJob: Job? = null
+    @Volatile private var crashRestartRecorded = false
+    @Volatile private var logsRestored = false
     @Volatile private var isStarting = false
     @Volatile private var isStopping = false
     @Volatile private var coreStarted = false
@@ -87,24 +89,33 @@ class LumineVpnService : VpnService() {
                 }
             }
         }
-        val crashRestarts = repository.recordCrashRestart()
-        if (crashRestarts >= 2) {
-            Log.w("LumineVpn", "Service (re)created after abnormal exit; crash-restart count within window: $crashRestarts")
-            serviceScope.launch {
-                FdDiag.dump(filesDir, "restart", "abnormal restart count=$crashRestarts")
-            }
-        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // Android requires foreground promotion promptly. Do it before any
+        // config, permission, Mobile, or file I/O so startup cannot be killed
+        // for a missing foreground notification.
+        startForeground(NOTIFICATION_ID, buildNotification("正在启动代理"))
+        restorePersistedLogs()
         val action = intent?.action
         if (action == ACTION_STOP) {
-            startForeground(NOTIFICATION_ID, buildNotification("正在停止代理"))
+            updateNotification("正在停止代理")
             repository.resetCrashCounter()
             repository.setVpnShouldRun(false)
             VpnRuntimeState.setStatus("stopping", "正在停止代理")
             stopVpn()
             return START_NOT_STICKY
+        }
+
+        if (!crashRestartRecorded) {
+            crashRestartRecorded = true
+            val crashRestarts = repository.recordCrashRestart()
+            if (crashRestarts >= 2) {
+                Log.w("LumineVpn", "Service (re)created after abnormal exit; crash-restart count within window: $crashRestarts")
+                serviceScope.launch {
+                    FdDiag.dump(filesDir, "restart", "abnormal restart count=$crashRestarts")
+                }
+            }
         }
 
         val requestedConfig = intent?.getStringExtra(EXTRA_CONFIG_NAME)?.takeIf { it.isNotBlank() }
@@ -117,7 +128,7 @@ class LumineVpnService : VpnService() {
 
         if (shouldRecover && VpnService.prepare(this) != null) {
             Log.i("LumineVpn", "VPN permission lost, requesting re-authorization")
-            startForeground(NOTIFICATION_ID, buildNotification("等待 VPN 授权"))
+            updateNotification("等待 VPN 授权")
             VpnRuntimeState.setStatus("authorizing", "需要重新授权 VPN 权限")
             requestVpnPermissionFromUi()
             return START_STICKY
@@ -125,7 +136,7 @@ class LumineVpnService : VpnService() {
 
         if (targetConfig == null) {
             Log.i("LumineVpn", "Ignoring sticky restart without persisted running state")
-            startForeground(NOTIFICATION_ID, buildNotification("待机"))
+            updateNotification("待机")
             if (!Mobile.isRunning() && VpnRuntimeState.status.value.phase != "error") {
                 VpnRuntimeState.setActive(false)
                 VpnRuntimeState.setStatus("idle", "点此启动服务")
@@ -170,7 +181,7 @@ class LumineVpnService : VpnService() {
         try {
             VpnRuntimeState.setActive(false)
             VpnRuntimeState.setStatus("starting", "正在建立 VPN")
-            startForeground(NOTIFICATION_ID, buildNotification("正在启动代理"))
+            updateNotification("正在启动代理")
 
             val builder = Builder()
                 .setSession("Lumine")
@@ -469,6 +480,39 @@ class LumineVpnService : VpnService() {
         throw IllegalStateException("Config file not found: $name.json")
     }
 
+    /** Restore a bounded recent suffix without blocking the UI thread. */
+    private fun restorePersistedLogs() {
+        if (logsRestored) return
+        logsRestored = true
+        serviceScope.launch {
+            val lines = withContext(Dispatchers.IO) {
+                val dir = File(filesDir, "logs")
+                val files = dir.listFiles().orEmpty()
+                    .filter { it.isFile && it.name.matches(Regex("lumine(?:\\.\\d+)?\\.log")) }
+                    .sortedBy { file ->
+                        if (file.name == "lumine.log") Int.MAX_VALUE
+                        else file.name.removePrefix("lumine.").removeSuffix(".log").toIntOrNull() ?: 0
+                    }
+                val recent = ArrayDeque<String>(1000)
+                files.forEach { file ->
+                    runCatching {
+                        file.useLines { sequence ->
+                            sequence.forEach { line ->
+                                val clean = line.trimEnd()
+                                if (clean.isNotBlank()) {
+                                    if (recent.size == 1000) recent.removeFirst()
+                                    recent.addLast(clean)
+                                }
+                            }
+                        }
+                    }
+                }
+                recent.toList()
+            }
+            VpnRuntimeState.restoreLogs(lines)
+        }
+    }
+
     private fun startLogPump() {
         if (logPumpJob?.isActive == true) {
             return
@@ -622,6 +666,22 @@ class LumineVpnService : VpnService() {
         }
     }
 
+    /** Both notification sizes share the same two-column RemoteViews skeleton. */
+    private fun notificationSkeleton(status: String): Pair<RemoteViews, RemoteViews> {
+        val collapsed = RemoteViews(packageName, R.layout.notification_collapsed)
+        val expanded = RemoteViews(packageName, R.layout.notification_expanded)
+        listOf(collapsed, expanded).forEach { views ->
+            views.setTextViewText(R.id.notif_status, status)
+            views.setTextViewText(R.id.notif_down, "—")
+            views.setTextViewText(R.id.notif_up, "—")
+        }
+        expanded.setTextViewText(R.id.notif_tcp, "—")
+        expanded.setTextViewText(R.id.notif_udp, "—")
+        expanded.setTextViewText(R.id.notif_ipv6, "—")
+        expanded.setTextViewText(R.id.notif_warp, "—")
+        return collapsed to expanded
+    }
+
     @Suppress("DEPRECATION")
     private fun buildNotification(
         contentText: String,
@@ -645,22 +705,21 @@ class LumineVpnService : VpnService() {
             },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
+        // Even the initial startup notification is a RemoteViews skeleton;
+        // no Mobile.getStats call is needed to show it.
+        val skeleton = notificationSkeleton(contentText)
+        val collapsed = collapsedViews ?: skeleton.first
+        val expanded = expandedViews ?: skeleton.second
 
         return builder
             .setContentTitle("Lumine")
-            .setContentText(contentText)
+            .setContentText(bigText ?: contentText)
             .setSmallIcon(R.drawable.ic_notification_diamond)
             .setContentIntent(openApp)
             .setOngoing(true)
-            .apply {
-                if (collapsedViews != null && expandedViews != null) {
-                    setStyle(Notification.DecoratedCustomViewStyle())
-                    setCustomContentView(collapsedViews)
-                    setCustomBigContentView(expandedViews)
-                } else if (bigText != null) {
-                    setStyle(Notification.BigTextStyle().bigText(bigText))
-                }
-            }
+            .setStyle(Notification.DecoratedCustomViewStyle())
+            .setCustomContentView(collapsed)
+            .setCustomBigContentView(expanded)
             .build()
     }
 
@@ -728,10 +787,11 @@ class LumineVpnService : VpnService() {
                         "UDP $udp\n" +
                         ipv6Text + "\n" +
                         warpText
-                    val collapsedViews = RemoteViews(packageName, R.layout.notification_collapsed)
+                    val notificationViews = notificationSkeleton("代理运行中")
+                    val collapsedViews = notificationViews.first
+                    val expandedViews = notificationViews.second
                     collapsedViews.setTextViewText(R.id.notif_down, down)
                     collapsedViews.setTextViewText(R.id.notif_up, up)
-                    val expandedViews = RemoteViews(packageName, R.layout.notification_expanded)
                     expandedViews.setTextViewText(R.id.notif_down, down)
                     expandedViews.setTextViewText(R.id.notif_up, up)
                     expandedViews.setTextViewText(R.id.notif_tcp, tcp.toString())
@@ -754,10 +814,12 @@ class LumineVpnService : VpnService() {
                             theme
                         )
                         listOf(
+                            R.id.notif_status,
                             R.id.notif_down_label, R.id.notif_down,
                             R.id.notif_up_label, R.id.notif_up
                         ).forEach { collapsedViews.setTextColor(it, textColor) }
                         listOf(
+                            R.id.notif_status,
                             R.id.notif_down_label, R.id.notif_down,
                             R.id.notif_up_label, R.id.notif_up,
                             R.id.notif_tcp_label, R.id.notif_tcp,
