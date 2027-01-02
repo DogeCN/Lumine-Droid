@@ -170,7 +170,8 @@ class ConfigViewModel(application: Application) : AndroidViewModel(application) 
                 val exported: ExportedLogFile = repository.exportLogs(
                     logs = logSnapshot.value.entries.map { it.raw },
                     status = vpnStatus.value,
-                    selectedConfigName = _selectedConfigName.value
+                    selectedConfigName = _selectedConfigName.value,
+                    extraSections = liveDiagnosticSections()
                 )
                 _logExportEvent.value = LogExportEvent(
                     uri = exported.uri,
@@ -183,6 +184,24 @@ class ConfigViewModel(application: Application) : AndroidViewModel(application) 
             }
         }
     }
+
+    /**
+     * Live state the log files do not hold, appended to every diagnostic
+     * export: the connection audit (which app, which rule, which exit, how
+     * each flow ended) and the learned-egress table. Best effort: a failing
+     * section is left out rather than failing the export.
+     */
+    private suspend fun liveDiagnosticSections(): List<Pair<String, String>> =
+        withContext(Dispatchers.IO) {
+            buildList<Pair<String, String>> {
+                runCatching { Mobile.connAuditText() }.getOrNull()
+                    ?.takeIf { it.isNotBlank() }
+                    ?.let { add("Connection-Audit" to it) }
+                runCatching { Mobile.getLearnedEntries() }.getOrNull()
+                    ?.takeIf { it.isNotBlank() && it != "[]" }
+                    ?.let { add("Learned-Entries" to it) }
+            }
+        }
 
     fun consumeLogExportEvent() {
         _logExportEvent.value = null

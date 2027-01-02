@@ -59,6 +59,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.ui.draw.clip
+import com.moi.lumine.ui.components.SelectAllAction
+import com.moi.lumine.ui.components.isAllSelected
+import com.moi.lumine.ui.components.toggleSelectAll
 import sh.calvin.reorderable.rememberReorderableLazyListState
 import sh.calvin.reorderable.ReorderableItem
 import mobile.Mobile
@@ -171,6 +174,11 @@ fun DnsScreen(navController: NavController, viewModel: ConfigViewModel) {
                 },
                 actions = {
                     if (sel != null) {
+                        val allIds = entries.map { it.id }
+                        SelectAllAction(
+                            allSelected = isAllSelected(sel, allIds),
+                            onClick = { selectedIds = toggleSelectAll(sel, allIds) }
+                        )
                         IconButton(onClick = { showDeleteSelected = true }) {
                             Icon(
                                 Icons.Default.Delete,

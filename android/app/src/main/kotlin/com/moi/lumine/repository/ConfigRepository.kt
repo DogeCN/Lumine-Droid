@@ -338,10 +338,17 @@ class ConfigRepository private constructor(private val context: Context) {
         }
     }
 
+    /**
+     * Writes the full persisted diagnostic history (every session log, the
+     * crash and fd reports) and, after it, each of [extraSections] (a title
+     * and its text): live state that never reaches the log files, such as the
+     * connection audit.
+     */
     suspend fun exportLogs(
         logs: List<String>,
         status: VpnStatus,
-        selectedConfigName: String
+        selectedConfigName: String,
+        extraSections: List<Pair<String, String>> = emptyList()
     ): ExportedLogFile = withContext(Dispatchers.IO) {
         val exportDir = File(context.cacheDir, "exports").apply { mkdirs() }
         exportDir.listFiles()
@@ -406,6 +413,11 @@ class ConfigRepository private constructor(private val context: Context) {
                 diagnosticFile.bufferedReader().useLines { lines ->
                     lines.forEach { writer.appendLine(it) }
                 }
+            }
+            extraSections.forEach { (title, body) ->
+                writer.appendLine()
+                writer.appendLine("===== $title =====")
+                writer.appendLine(body.trimEnd())
             }
         }
 

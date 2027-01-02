@@ -525,6 +525,13 @@ func mergePolicies(policies ...*Policy) *Policy {
 		if merged.NAT64.IsUnset() && !p.NAT64.IsUnset() {
 			merged.NAT64 = p.NAT64
 		}
+		// The per-rule UDP/443 override must survive the merge: the plan
+		// carries the merged policy, and the UDP path reads the override
+		// from it. Without this line a rule's block_udp_443 never reached
+		// the flow and only the global switch ever applied.
+		if merged.BlockUDP443.IsUnset() && !p.BlockUDP443.IsUnset() {
+			merged.BlockUDP443 = p.BlockUDP443
+		}
 		if merged.ConnectTimeout == unsetInt && p.ConnectTimeout != unsetInt {
 			merged.ConnectTimeout = p.ConnectTimeout
 		}

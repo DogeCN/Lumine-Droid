@@ -385,7 +385,7 @@ internal fun SettingsContent(
                 CardTitle("学习与诊断")
                 SettingRow(
                     icon = Icons.Default.Visibility,
-                    title = "学习监视",
+                    title = "连接追踪与学习监视",
                     onClick = onOpenLearnMonitor
                 ) {
                     Icon(

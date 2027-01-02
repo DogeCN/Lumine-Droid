@@ -148,6 +148,8 @@ func StartLumine(fd int, configName string) (ret string) {
 	logMu.Unlock()
 
 	lumine.ResetStats()
+	// Every session starts with a fresh connection audit.
+	connAudit.clear()
 
 	configPath := filepath.Join(getWorkingDir(), configName+".json")
 

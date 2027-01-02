@@ -3,6 +3,7 @@ package com.moi.lumine
 import android.app.Application
 import android.util.Log
 import com.moi.lumine.keepalive.KeepAlive
+import com.moi.lumine.network.ConnectionOwnerResolver
 import com.moi.lumine.network.NetworkMonitor
 import java.io.File
 import java.text.SimpleDateFormat
@@ -26,6 +27,21 @@ class LumineApp : Application() {
         }
 
         NetworkMonitor.start(this)
+        installConnectionOwnerResolver()
+    }
+
+    /**
+     * Lets the connection audit name the app behind every flow. Installed once
+     * for the life of the process (it is not the per-app routing resolver the
+     * VPN service owns, so stopping the tunnel never clears it), off the main
+     * thread because the first touch of the native library initializes Go.
+     */
+    private fun installConnectionOwnerResolver() {
+        val resolver = ConnectionOwnerResolver(this)
+        Thread({
+            runCatching { Mobile.setConnOwnerResolver(resolver) }
+                .onFailure { Log.w("LumineApp", "connection owner resolver not installed: ${it.message}") }
+        }, "lumine-owner-resolver").start()
     }
 
     private fun enableFdsanWarnIfFlagged() {

@@ -11,6 +11,7 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -60,6 +61,12 @@ import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
 import com.moi.lumine.ui.ConfigViewModel
 import com.moi.lumine.ui.Screen
+import com.moi.lumine.ui.components.EMPTY_RESULT_TEXT
+import com.moi.lumine.ui.components.SelectAllAction
+import com.moi.lumine.ui.components.emptyStateItem
+import com.moi.lumine.ui.components.emptyViewport
+import com.moi.lumine.ui.components.isAllSelected
+import com.moi.lumine.ui.components.toggleSelectAll
 
 private fun ruleKeyOf(composite: String): String = when {
     composite.startsWith("domain:") -> composite.removePrefix("domain:")
@@ -82,6 +89,10 @@ fun RuleListScreen(navController: NavController, viewModel: ConfigViewModel) {
 
     val domainRules = ruleList.domainRules
     val ipRules = ruleList.ipRules
+    // Select-all acts on the list on screen: the active tab, after the search.
+    val visibleComposites = remember(tab, domainRules, ipRules) {
+        (if (tab == "domain") domainRules else ipRules).map { "$tab:$it" }
+    }
 
     Scaffold(
         topBar = {
@@ -102,6 +113,10 @@ fun RuleListScreen(navController: NavController, viewModel: ConfigViewModel) {
                     val sel = selected
                     if (sel != null) {
                         val keys = sel.map(::ruleKeyOf)
+                        SelectAllAction(
+                            allSelected = isAllSelected(sel, visibleComposites),
+                            onClick = { selected = toggleSelectAll(sel, visibleComposites) }
+                        )
                         IconButton(onClick = {
                             viewModel.setRulesEnabled(keys, true)
                             selected = null
@@ -355,7 +370,7 @@ private fun RulePageTabs(
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun RulePage(
+internal fun RulePage(
     tab: String,
     rules: List<String>,
     searchActive: Boolean,
@@ -364,63 +379,65 @@ private fun RulePage(
     onOpenRule: (String) -> Unit,
     rulePolicyOf: (String) -> com.moi.lumine.model.Policy?
 ) {
-    if (rules.isEmpty()) {
-        Text(
-            text = if (searchActive) "未找到结果" else "暂无规则",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(16.dp)
-        )
-        return
-    }
-
     val currentSelected by rememberUpdatedState(selected)
     val currentOnSelectedChange by rememberUpdatedState(onSelectedChange)
     val currentOnOpenRule by rememberUpdatedState(onOpenRule)
     val gridState = rememberLazyStaggeredGridState()
 
-    LazyVerticalStaggeredGrid(
-        state = gridState,
-        columns = StaggeredGridCells.Fixed(2),
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalItemSpacing = 8.dp
-    ) {
-        items(rules, key = { "$tab:$it" }) { key ->
-            val composite = "$tab:$key"
-            // Stable per-key callbacks: fresh lambdas every recompose
-            // would defeat RuleCard skipping and re-measure the whole
-            // page on each search keystroke / selection change.
-            val onRuleClick = remember(composite) {
-                {
-                    val cur = currentSelected
-                    if (cur != null) {
-                        val next = if (composite in cur) cur - composite else cur + composite
-                        currentOnSelectedChange(next.takeIf { it.isNotEmpty() })
-                    } else {
-                        currentOnOpenRule(key)
+    // The viewport height sizes the empty state's full-line item, so it sits
+    // in the middle of the visible page instead of in the first column.
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val viewport = maxHeight
+        LazyVerticalStaggeredGrid(
+            state = gridState,
+            columns = StaggeredGridCells.Fixed(2),
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(16.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalItemSpacing = 8.dp
+        ) {
+            if (rules.isEmpty()) {
+                emptyStateItem(
+                    viewportHeight = viewport.emptyViewport(32.dp),
+                    message = if (searchActive) EMPTY_RESULT_TEXT else "暂无规则"
+                )
+            } else {
+                items(rules, key = { "$tab:$it" }) { key ->
+                    val composite = "$tab:$key"
+                    // Stable per-key callbacks: fresh lambdas every recompose
+                    // would defeat RuleCard skipping and re-measure the whole
+                    // page on each search keystroke / selection change.
+                    val onRuleClick = remember(composite) {
+                        {
+                            val cur = currentSelected
+                            if (cur != null) {
+                                val next = if (composite in cur) cur - composite else cur + composite
+                                currentOnSelectedChange(next.takeIf { it.isNotEmpty() })
+                            } else {
+                                currentOnOpenRule(key)
+                            }
+                        }
                     }
+                    val onRuleLongClick = remember(composite) {
+                        {
+                            val cur = currentSelected
+                            val next = when {
+                                cur == null -> setOf(composite)
+                                composite in cur -> cur - composite
+                                else -> cur + composite
+                            }
+                            currentOnSelectedChange(next.takeIf { it.isNotEmpty() })
+                        }
+                    }
+                    RuleCard(
+                        ruleKey = key,
+                        enabled = rulePolicyOf(key)?.enabled != false,
+                        selected = currentSelected?.contains(composite) == true,
+                        onClick = onRuleClick,
+                        onLongClick = onRuleLongClick
+                    )
                 }
             }
-            val onRuleLongClick = remember(composite) {
-                {
-                    val cur = currentSelected
-                    val next = when {
-                        cur == null -> setOf(composite)
-                        composite in cur -> cur - composite
-                        else -> cur + composite
-                    }
-                    currentOnSelectedChange(next.takeIf { it.isNotEmpty() })
-                }
-            }
-            RuleCard(
-                ruleKey = key,
-                enabled = rulePolicyOf(key)?.enabled != false,
-                selected = currentSelected?.contains(composite) == true,
-                onClick = onRuleClick,
-                onLongClick = onRuleLongClick
-            )
         }
     }
 }

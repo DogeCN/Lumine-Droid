@@ -207,6 +207,7 @@ func LoadConfig(filePath string) (string, string, error) {
 		return a.source < b.source
 	})
 	slots := make(map[string]string)
+	labels := addrtrie.NewDomainMatcher[string]()
 	for _, e := range entries {
 		name := strings.TrimPrefix(strings.TrimPrefix(e.pattern, "*"), ".")
 		kinds := []string{"exact"}
@@ -226,9 +227,11 @@ func LoadConfig(filePath string) (string, string, error) {
 		if err := dm.Add(e.pattern, &policy); err != nil {
 			return "", "", err
 		}
+		_ = labels.Add(e.pattern, e.pattern)
 	}
 
 	domainMatcher.Store(dm)
+	domainLabelMatcher.Store(labels)
 
 	if err := loadBuiltinGFWList(); err != nil {
 		return "", "", err
@@ -236,6 +239,8 @@ func LoadConfig(filePath string) (string, string, error) {
 
 	ipv4Trie := addrtrie.NewIPv4Trie[*Policy]()
 	ipv6Trie := addrtrie.NewIPv6Trie[*Policy]()
+	ipv4Labels := addrtrie.NewIPv4Trie[string]()
+	ipv6Labels := addrtrie.NewIPv6Trie[string]()
 	for patterns, policy := range conf.IpPolicies {
 		if policy.Enabled == BoolFalse {
 			continue
@@ -244,14 +249,18 @@ func LoadConfig(filePath string) (string, string, error) {
 			for _, ipOrNet := range expandPattern(elem) {
 				if isIPv6(ipOrNet) {
 					ipv6Trie.Insert(ipOrNet, &policy)
+					_ = ipv6Labels.Insert(ipOrNet, ipOrNet)
 				} else {
 					ipv4Trie.Insert(ipOrNet, &policy)
+					_ = ipv4Labels.Insert(ipOrNet, ipOrNet)
 				}
 			}
 		}
 	}
 	ipMatcher.Store(ipv4Trie)
 	ipv6Matcher.Store(ipv6Trie)
+	ipv4LabelMatcher.Store(ipv4Labels)
+	ipv6LabelMatcher.Store(ipv6Labels)
 
 	if err = setDNS(conf.DNSConfig); err != nil {
 		return "", "", err

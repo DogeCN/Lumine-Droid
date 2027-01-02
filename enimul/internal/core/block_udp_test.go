@@ -2,6 +2,7 @@ package core
 
 import (
 	"encoding/json"
+	"net"
 	"testing"
 )
 
@@ -105,5 +106,69 @@ func TestWarpSwitchFollowsLoadedConfig(t *testing.T) {
 	load(`{}`)
 	if !WarpEnabled() {
 		t.Fatal("an absent warp_enabled must keep WARP on")
+	}
+}
+
+// The per-rule override has to survive mergePolicies: the dial plan carries
+// the merged policy and the UDP path reads the override from it. The first
+// explicit value wins, in merge order (rule, then IP policy, then default).
+func TestMergePoliciesCarriesBlockUDP443(t *testing.T) {
+	allow := &Policy{BlockUDP443: BoolFalse}
+	block := &Policy{BlockUDP443: BoolTrue}
+	unset := &Policy{}
+	for _, tc := range []struct {
+		name     string
+		policies []*Policy
+		want     TriBool
+	}{
+		{"rule allows over default", []*Policy{allow, unset}, BoolFalse},
+		{"rule blocks over default", []*Policy{block, unset}, BoolTrue},
+		{"rule allow beats a later block", []*Policy{allow, block}, BoolFalse},
+		{"rule block beats a later allow", []*Policy{block, allow}, BoolTrue},
+		{"unset rule inherits the next explicit value", []*Policy{unset, allow}, BoolFalse},
+		{"nothing set stays unset", []*Policy{unset, unset}, BoolUnset},
+	} {
+		if got := mergePolicies(tc.policies...).BlockUDP443; got != tc.want {
+			t.Errorf("%s: merged BlockUDP443 = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+// End to end through PlanRequest: an allow rule must reach the plan even
+// while the global switch drops UDP/443, and an unruled host keeps following
+// the global switch.
+func TestPlanRequestCarriesRuleBlockUDP443(t *testing.T) {
+	withDialPlanFixtures(t)
+	oldGlobal := globalBlockUDP443.Load()
+	t.Cleanup(func() { globalBlockUDP443.Store(oldGlobal) })
+	globalBlockUDP443.Store(true)
+
+	domainMatcher.Load().Add("quic.example", &Policy{
+		Mode: ModeWarp, BlockUDP443: BoolFalse, Host: unsetString, MapTo: unsetString, Port: unsetInt,
+	})
+	domainMatcher.Load().Add("strict.example", &Policy{
+		Mode: ModeDirect, BlockUDP443: BoolTrue, Host: unsetString, MapTo: unsetString, Port: unsetInt,
+	})
+	domainMatcher.Load().Add("plain.example", &Policy{
+		Mode: ModeDirect, Host: unsetString, MapTo: unsetString, Port: unsetInt,
+	})
+	stubDNSExchangeA(net.IPv4(203, 0, 113, 80))
+
+	for _, tc := range []struct {
+		host      string
+		wantBlock bool
+	}{
+		{"quic.example", false},
+		{"strict.example", true},
+		{"plain.example", true},
+	} {
+		plan, err := PlanRequest(RequestContext{Host: tc.host, Port: 443}, testLogger)
+		if err != nil {
+			t.Fatalf("PlanRequest(%s): %v", tc.host, err)
+		}
+		if got := plan.Policy.BlockUDP443Effective(ShouldBlockUDP443()); got != tc.wantBlock {
+			t.Errorf("%s: effective UDP/443 block = %v, want %v (policy value %v)",
+				tc.host, got, tc.wantBlock, plan.Policy.BlockUDP443)
+		}
 	}
 }

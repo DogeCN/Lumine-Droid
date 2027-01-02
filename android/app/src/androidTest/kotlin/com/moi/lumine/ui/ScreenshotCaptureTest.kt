@@ -4,7 +4,9 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
@@ -22,10 +24,19 @@ import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
 import androidx.compose.foundation.lazy.staggeredgrid.items as staggeredItems
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Block
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.ColorScheme
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -38,23 +49,34 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.moi.lumine.model.DnsUpstream
+import com.moi.lumine.model.ConnAuditEntry
+import com.moi.lumine.model.ConnFilter
 import com.moi.lumine.model.LumineConfig
 import com.moi.lumine.model.Policy
 import com.moi.lumine.ui.screens.AppExitState
 import com.moi.lumine.ui.screens.DnsNodeCard
+import com.moi.lumine.ui.screens.HomeMenuGrid
+import com.moi.lumine.ui.screens.LearnMonitorContent
+import com.moi.lumine.ui.screens.LearnMonitorTopBar
+import com.moi.lumine.ui.screens.LearnedRow
 import com.moi.lumine.ui.screens.Nat64Profile
 import com.moi.lumine.ui.screens.Nat64ProfileCard
 import com.moi.lumine.ui.screens.OptionChips
+import com.moi.lumine.ui.screens.RoutingAppGrid
 import com.moi.lumine.ui.screens.RoutingAppCard
 import com.moi.lumine.ui.screens.RoutingAppInfo
 import com.moi.lumine.ui.screens.RuleCard
 import com.moi.lumine.ui.screens.RuleEditorContent
+import com.moi.lumine.ui.screens.RulePage
 import com.moi.lumine.ui.screens.SectionCaption
 import com.moi.lumine.ui.screens.SettingsCard
 import com.moi.lumine.ui.screens.SettingsContent
 import com.moi.lumine.ui.screens.StatusCard
 import com.moi.lumine.ui.screens.SwitchRow
 import com.moi.lumine.ui.screens.ValueRow
+import com.moi.lumine.ui.screens.VIEW_CONN
+import com.moi.lumine.ui.screens.VIEW_LEARN
+import com.moi.lumine.ui.components.SelectAllAction
 import com.moi.lumine.ui.theme.LumineTheme
 import com.moi.lumine.ui.theme.ThemeMode
 import com.moi.lumine.ui.theme.ThemeSettings
@@ -736,6 +758,255 @@ class ScreenshotCaptureTest {
                 scrollPx = 300,
                 initial = shippedConfig.copy(warpEnabled = false)
             )
+        }
+    }
+
+    // ---- add-ons: shared empty state, select-all bar, monitor page, home cards ----
+
+    /** A bordered list area, so the captures show the empty state centred in it. */
+    @Composable
+    private fun ListArea(content: @Composable () -> Unit) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(480.dp)
+                .border(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        ) {
+            content()
+        }
+    }
+
+    @Composable
+    private fun EmptyRulesHarness(searching: Boolean) {
+        ListArea {
+            RulePage(
+                tab = "domain",
+                rules = emptyList(),
+                searchActive = searching,
+                selected = null,
+                onSelectedChange = {},
+                onOpenRule = {},
+                rulePolicyOf = { null }
+            )
+        }
+    }
+
+    @Test
+    fun captureEmptyStateRules() {
+        capture("empty_state_rules") { EmptyRulesHarness(searching = true) }
+    }
+
+    @Test
+    fun captureEmptyStateRulesDynamicDark() {
+        capture("empty_state_rules_dynamic_dark", dark = true, dynamicColor = true) {
+            EmptyRulesHarness(searching = true)
+        }
+    }
+
+    @Test
+    fun captureEmptyStateRulesNoRules() {
+        capture("empty_state_rules_none") { EmptyRulesHarness(searching = false) }
+    }
+
+    @Test
+    fun captureEmptyStateRouting() {
+        capture("empty_state_routing") {
+            ListArea {
+                RoutingAppGrid(
+                    apps = emptyList(),
+                    exitOf = { AppExitState.FOLLOW },
+                    selected = null,
+                    onCycle = {},
+                    onClick = {},
+                    onLongClick = {},
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+        }
+    }
+
+    @OptIn(ExperimentalMaterial3Api::class)
+    @Composable
+    private fun SelectAllHarness(all: Boolean) {
+        val rules = listOf("*.example.com", "very.long.domain.name.that.keeps.going.example.com", "*.github.com", "api.example.org")
+        val composites = rules.map { "domain:$it" }.toSet()
+        Column(modifier = Modifier.fillMaxWidth().height(520.dp)) {
+            TopAppBar(
+                title = { Text("分流规则") },
+                navigationIcon = {
+                    IconButton(onClick = {}) { Icon(Icons.Default.Close, contentDescription = "退出选择") }
+                },
+                actions = {
+                    SelectAllAction(allSelected = all, onClick = {})
+                    IconButton(onClick = {}) { Icon(Icons.Default.CheckCircle, contentDescription = "启用选中") }
+                    IconButton(onClick = {}) { Icon(Icons.Default.Block, contentDescription = "禁用选中") }
+                    IconButton(onClick = {}) {
+                        Icon(
+                            Icons.Default.Delete,
+                            contentDescription = "删除选中",
+                            tint = MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
+            )
+            RulePage(
+                tab = "domain",
+                rules = rules,
+                searchActive = false,
+                selected = if (all) composites else setOf(composites.first()),
+                onSelectedChange = {},
+                onOpenRule = {},
+                rulePolicyOf = { null }
+            )
+        }
+    }
+
+    @Test
+    fun captureSelectBarOne() {
+        capture("select_bar_one") { SelectAllHarness(all = false) }
+    }
+
+    @Test
+    fun captureSelectBarAll() {
+        capture("select_bar_all") { SelectAllHarness(all = true) }
+    }
+
+    @Test
+    fun captureSelectBarAllDynamicDark() {
+        capture("select_bar_all_dynamic_dark", dark = true, dynamicColor = true) {
+            SelectAllHarness(all = true)
+        }
+    }
+
+    private val appLabels = mapOf(
+        "org.telegram.messenger" to "Telegram",
+        "com.google.android.youtube" to "YouTube",
+        "com.twitter.android" to "X",
+        "com.example.news" to "新闻",
+        "jp.pxv.android" to "pixiv"
+    )
+
+    private fun sampleAudit(): List<ConnAuditEntry> {
+        val now = System.currentTimeMillis()
+        return listOf(
+            ConnAuditEntry(
+                id = 7, ts = now - 1_000, proto = "tcp", app = "org.telegram.messenger",
+                host = "api.telegram.org", port = 443, src = "rule", rule = "*.telegram.org",
+                mode = "warp", egress = "warp", target = "149.154.167.220", state = "answered"
+            ),
+            ConnAuditEntry(
+                id = 6, ts = now - 4_000, proto = "udp", app = "com.google.android.youtube",
+                host = "rr3---sn-abc.googlevideo.com", port = 443, src = "rule",
+                rule = "*.googlevideo.com", mode = "warp", egress = "warp", state = "ok"
+            ),
+            ConnAuditEntry(
+                id = 5, ts = now - 9_000, proto = "tcp", app = "com.twitter.android",
+                host = "abs.twimg.com", port = 443, src = "learned", egress = "nat64",
+                target = "64:ff9b::6814:1", state = "answered"
+            ),
+            ConnAuditEntry(
+                id = 4, ts = now - 15_000, proto = "tcp", app = "com.example.news",
+                host = "cdn.example-news.com", port = 443, src = "default", leak = true,
+                egress = "direct", state = "reset",
+                err = "read tcp 10.0.0.2:41234: connection reset by peer", errKind = "reset"
+            ),
+            ConnAuditEntry(
+                id = 3, ts = now - 21_000, proto = "tcp", app = "jp.pxv.android",
+                host = "www.pixiv.net", port = 443, src = "rule", rule = "*.pixiv.net",
+                mode = "warp", egress = "warp", state = "pending"
+            ),
+            ConnAuditEntry(
+                id = 2, ts = now - 30_000, proto = "tcp", app = "com.example.news",
+                host = "ads.tracker.example", port = 443, src = "block", rule = "*.tracker.example",
+                state = "blocked"
+            ),
+            ConnAuditEntry(
+                id = 1, ts = now - 41_000, proto = "udp", app = "com.google.android.youtube",
+                host = "www.youtube.com", port = 443, src = "rule", rule = "*.youtube.com",
+                state = "dropped", drops = 3
+            )
+        )
+    }
+
+    private val sampleLearned = listOf(
+        LearnedRow("abs.twimg.com", 1, 0, 6, false, 42, 1_700_000_000L),
+        LearnedRow("cdn.example-news.com", 2, 3, 0, true, 9, 1_700_000_500L),
+        LearnedRow("static.example.org", 0, 0, 12, false, 120, 1_700_000_900L)
+    )
+
+    @Composable
+    private fun MonitorHarness(
+        view: String = VIEW_CONN,
+        query: String = "",
+        filter: ConnFilter = ConnFilter.All,
+        entries: List<ConnAuditEntry> = sampleAudit(),
+        learned: List<LearnedRow> = emptyList()
+    ) {
+        var currentView by remember { mutableStateOf(view) }
+        var currentQuery by remember { mutableStateOf(query) }
+        var currentFilter by remember { mutableStateOf(filter) }
+        Column(modifier = Modifier.fillMaxSize()) {
+            LearnMonitorTopBar(
+                canClear = currentView == VIEW_CONN,
+                exporting = false,
+                onBack = {},
+                onClear = {},
+                onExport = {}
+            )
+            LearnMonitorContent(
+                entries = entries,
+                learned = learned,
+                view = currentView,
+                onView = { currentView = it },
+                query = currentQuery,
+                onQuery = { currentQuery = it },
+                filter = currentFilter,
+                onFilter = { currentFilter = it },
+                labelOf = { appLabels[it].orEmpty() },
+                modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp)
+            )
+        }
+    }
+
+    @Test
+    fun captureMonitorConnections() {
+        capture("monitor_connections") { MonitorHarness() }
+    }
+
+    @Test
+    fun captureMonitorConnectionsDynamicDark() {
+        capture("monitor_connections_dynamic_dark", dark = true, dynamicColor = true) { MonitorHarness() }
+    }
+
+    @Test
+    fun captureMonitorLeakFilter() {
+        capture("monitor_leak_filter") { MonitorHarness(filter = ConnFilter.Leak) }
+    }
+
+    @Test
+    fun captureMonitorNoMatch() {
+        capture("monitor_no_match") { MonitorHarness(query = "no-such-host") }
+    }
+
+    @Test
+    fun captureMonitorNoConnections() {
+        capture("monitor_no_connections") { MonitorHarness(entries = emptyList()) }
+    }
+
+    @Test
+    fun captureMonitorLearned() {
+        capture("monitor_learned") { MonitorHarness(view = VIEW_LEARN, learned = sampleLearned) }
+    }
+
+    @Test
+    fun captureHomeMenuGrid() {
+        capture("home_menu_grid") { HomeMenuGrid(onOpen = {}) }
+    }
+
+    @Test
+    fun captureHomeMenuGridDynamicDark() {
+        capture("home_menu_grid_dynamic_dark", dark = true, dynamicColor = true) {
+            HomeMenuGrid(onOpen = {})
         }
     }
 

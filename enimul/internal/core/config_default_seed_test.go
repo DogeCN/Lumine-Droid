@@ -204,6 +204,127 @@ func TestConfigDefaultSeedCriticalRoutes(t *testing.T) {
 	}
 }
 
+// seedWarpFamilies are the hostname families the seed sends through WARP. Each
+// family lists the suffixes that belong to it (a rule pattern ending in one of
+// them is family traffic) and concrete hostnames the apps really connect to.
+// udp443 families also carry QUIC, so their rules must allow UDP/443 outright.
+var seedWarpFamilies = []struct {
+	name     string
+	suffixes []string
+	hosts    []string
+	udp443   bool
+}{
+	{
+		name:     "pixiv",
+		suffixes: []string{"pixiv.net", "pximg.net", "pixiv.org"},
+		hosts: []string{
+			"pixiv.net", "www.pixiv.net", "accounts.pixiv.net", "app-api.pixiv.net",
+			"imp.pixiv.net", "sketch.pixiv.net", "pximg.net", "i.pximg.net", "s.pximg.net",
+			"i-cf.pximg.net", "a.pixiv.org", "d.pixiv.org",
+		},
+	},
+	{
+		name: "youtube",
+		suffixes: []string{
+			"youtube.com", "youtu.be", "youtube-nocookie.com", "googlevideo.com",
+			"ytimg.com", "youtubei.googleapis.com", "youtube.googleapis.com",
+			"youtubeembeddedplayer.googleapis.com", "clients6.google.com",
+			"yt3.ggpht.com", "yt4.ggpht.com", "yt3.googleusercontent.com",
+		},
+		hosts: []string{
+			"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com",
+			"youtu.be", "www.youtu.be", "youtube-nocookie.com", "www.youtube-nocookie.com",
+			"googlevideo.com", "rr1---sn-abcd.googlevideo.com", "ytimg.com", "i.ytimg.com",
+			"s.ytimg.com", "youtubei.googleapis.com", "youtube.googleapis.com",
+			"youtubeembeddedplayer.googleapis.com", "clients6.google.com",
+			"x.clients6.google.com", "content.clients6.google.com",
+			"yt3.ggpht.com", "yt4.ggpht.com", "yt3.googleusercontent.com",
+		},
+		udp443: true,
+	},
+}
+
+func seedPatternInFamily(pattern string, suffixes []string) bool {
+	pattern = strings.TrimPrefix(strings.TrimPrefix(pattern, "*"), ".")
+	for _, suffix := range suffixes {
+		if pattern == suffix || strings.HasSuffix(pattern, "."+suffix) {
+			return true
+		}
+	}
+	return false
+}
+
+func requireSeedWarpPolicy(t *testing.T, what string, policy *Policy, defaults *Policy, udp443 bool, globalBlockUDP443 bool) {
+	t.Helper()
+	merged := mergePolicies(policy, defaults)
+	if merged.Mode != ModeWarp {
+		t.Errorf("%s: mode = %s, want warp", what, merged.Mode)
+	}
+	if merged.NAT64.IsTrue() {
+		t.Errorf("%s: NAT64 must not be opted in (WARP is the whole exit)", what)
+	}
+	if merged.Host != unsetString && merged.Host != "" {
+		t.Errorf("%s: old relay host %q survived", what, merged.Host)
+	}
+	if merged.MapTo != unsetString && merged.MapTo != "" {
+		t.Errorf("%s: old relay map_to %q survived", what, merged.MapTo)
+	}
+	if udp443 && merged.BlockUDP443Effective(globalBlockUDP443) {
+		t.Errorf("%s: UDP/443 must be allowed (QUIC), effective block = true", what)
+	}
+}
+
+// TestConfigDefaultSeedWarpFamilies audits the Pixiv and YouTube families in
+// the shipped seed: every concrete host resolves, through the real matcher
+// precedence (so the broad Google relay wildcard cannot steal one), to an
+// explicit WARP rule that is neither NAT64 nor a relay pin, and the YouTube
+// rules allow UDP/443 explicitly.
+func TestConfigDefaultSeedWarpFamilies(t *testing.T) {
+	conf := loadRawDefaultConfig(t)
+	matcher := buildDomainMatcherFrom(t, conf)
+
+	for _, family := range seedWarpFamilies {
+		for _, host := range family.hosts {
+			policy, found := matcher.Find(host)
+			if !found {
+				t.Errorf("%s host %q matches no seed rule", family.name, host)
+				continue
+			}
+			requireSeedWarpPolicy(t, family.name+" host "+host, policy, &conf.DefaultPolicy, family.udp443, conf.BlockUDP443)
+		}
+
+		// Rule-level audit: whatever rule carries a family pattern, today or
+		// after a future edit, must itself be the WARP rule. A shadowed
+		// relay/NAT64 duplicate would pass the host probes above.
+		for patterns, policy := range conf.DomainPolicies {
+			for elem := range strings.SplitSeq(patterns, ";") {
+				for _, pattern := range expandPattern(elem) {
+					if !seedPatternInFamily(pattern, family.suffixes) {
+						continue
+					}
+					policy := policy
+					requireSeedWarpPolicy(t, family.name+" pattern "+pattern, &policy, &conf.DefaultPolicy, family.udp443, conf.BlockUDP443)
+					if family.udp443 && policy.BlockUDP443 != BoolFalse {
+						t.Errorf("%s pattern %q: block_udp_443 must be explicitly false in the rule, got %v", family.name, pattern, policy.BlockUDP443)
+					}
+				}
+			}
+		}
+	}
+
+	// Sanity: the broad Google relay wildcards exist and are not WARP, so the
+	// precedence assertions above are meaningful, and the shared hosts next
+	// to the YouTube ones keep their own (non-WARP) rule.
+	for _, host := range []string{
+		"www.google.com", "lh3.ggpht.com", "lh3.googleusercontent.com", "www.googleapis.com",
+	} {
+		relay, found := matcher.Find(host)
+		if !found || relay.Mode == ModeWarp {
+			t.Errorf("%s policy=%+v found=%v, want the non-WARP Google rule", host, relay, found)
+		}
+	}
+}
+
 // TestDomainMatcherPrecedenceSynthetic pins matcher precedence with
 // synthetic patterns (Host doubles as the identity marker): exact rules
 // beat wildcards, and the deepest wildcard wins.

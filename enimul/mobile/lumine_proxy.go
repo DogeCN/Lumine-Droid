@@ -51,6 +51,11 @@ func (p *LumineProxy) Proto() proto.Proto {
 }
 
 func (p *LumineProxy) DialContext(ctx context.Context, m *metadata.Metadata) (retConn net.Conn, retErr error) {
+	// aud is the connection-audit entry of this flow (nil until the flow
+	// is known to be worth auditing; every method is nil-safe). It is
+	// finalized after the recover below has turned a panic into retErr.
+	var aud *connAuditEntry
+	defer func() { aud.end(retErr) }()
 	defer func() {
 		if r := recover(); r != nil {
 			recoverPanicLog("TCP DialContext")
@@ -68,6 +73,7 @@ func (p *LumineProxy) DialContext(ctx context.Context, m *metadata.Metadata) (re
 		return newLocalDNSTCPConn(logger)
 	}
 
+	aud = auditStart("tcp", netip.AddrPortFrom(m.SrcIP, m.SrcPort), netip.AddrPortFrom(m.DstIP, m.DstPort))
 	route := appRoute(6, m.SrcIP, m.SrcPort, m.DstIP, m.DstPort)
 	if route == appRouteUnknown {
 		logger.Error("Cannot identify app owner for explicit app routing; refusing fallback: ", m.SourceAddress(), " -> ", m.DestinationAddress())
@@ -82,11 +88,13 @@ func (p *LumineProxy) DialContext(ctx context.Context, m *metadata.Metadata) (re
 	}, logger)
 	if err != nil {
 		logger.Error("Build dial plan:", err)
+		aud.planFailed(err)
 		return nil, err
 	}
 	if plan.Blocked {
 		lumine.AddBlockedConn()
 		logger.Info("Connection blocked:", originHost)
+		aud.decide(auditDecisionOf(plan, auditHostOf(m.DstIP), route != appRouteDefault, false, ""))
 		return nil, fmt.Errorf("blocked by policy: %s", originHost)
 	}
 	// Learned egress escalation (see exit_learn.go) fills the exit
@@ -118,6 +126,9 @@ func (p *LumineProxy) DialContext(ctx context.Context, m *metadata.Metadata) (re
 		learnedMode = true
 		logger.Info("Learned fragmentation: ttl-d for ", domainKey)
 	}
+	aud.decide(auditDecisionOf(plan, auditHostOf(m.DstIP), explicitAppRoute,
+		learningEligible && (level > levelDirect || learnedMode),
+		auditExpectedEgress(plan, level, forcedNAT64)))
 	recordDialFailure := func(err error) {
 		if !learningEligible || !isDialBlockError(err) || isNetworkTransitionError(err) {
 			return
@@ -162,8 +173,12 @@ func (p *LumineProxy) DialContext(ctx context.Context, m *metadata.Metadata) (re
 	finish := func(conn net.Conn, usedLevel exitLevel, viaWarp bool, dialTarget string) (net.Conn, error) {
 		lumine.IncTCPConn()
 		logDialPlan(logger, "TCP", plan, dialTarget)
+		aud.connected(auditEgressOfLevel(usedLevel, viaWarp), dialTarget)
 		var winSeen atomic.Bool
 		sc := lumine.NewSessionConnFull(conn, logger, dialTarget, func(terr error) {
+			if !winSeen.Load() && isTransferFailureError(terr) {
+				aud.resetBeforeResponse(terr)
+			}
 			if !learningEligible || !isTransferFailureError(terr) {
 				return
 			}
@@ -178,6 +193,7 @@ func (p *LumineProxy) DialContext(ctx context.Context, m *metadata.Metadata) (re
 			}
 		}, func() {
 			winSeen.Store(true)
+			aud.answered()
 			if !learningEligible {
 				return
 			}
@@ -406,6 +422,9 @@ func (p *LumineProxy) DialContext(ctx context.Context, m *metadata.Metadata) (re
 }
 
 func (p *LumineProxy) DialUDP(m *metadata.Metadata) (retPC net.PacketConn, retErr error) {
+	// Connection-audit entry of this flow; see DialContext.
+	var aud *connAuditEntry
+	defer func() { aud.end(retErr) }()
 	defer func() {
 		if r := recover(); r != nil {
 			recoverPanicLog("UDP DialUDP")
@@ -422,6 +441,8 @@ func (p *LumineProxy) DialUDP(m *metadata.Metadata) (retPC net.PacketConn, retEr
 	route := appRouteDefault
 	isDNS := lumine.IsVPNDNSAddress(m.DstIP.String(), int(m.DstPort))
 	if !isDNS {
+		// Hijacked DNS queries are plumbing, not connections worth auditing.
+		aud = auditStart("udp", netip.AddrPortFrom(m.SrcIP, m.SrcPort), netip.AddrPortFrom(m.DstIP, m.DstPort))
 		route = appRoute(17, m.SrcIP, m.SrcPort, m.DstIP, m.DstPort)
 	}
 	if route == appRouteUnknown {
@@ -444,8 +465,13 @@ func (p *LumineProxy) DialUDP(m *metadata.Metadata) (retPC net.PacketConn, retEr
 		}
 		if plan.Blocked {
 			lumine.AddBlockedConn()
+			aud.decide(auditDecisionOf(plan, auditHostOf(m.DstIP), true, false, ""))
 			return nil, fmt.Errorf("blocked by policy: %s", m.DstIP.String())
 		}
+		// Explicit app egress never plans again on the packet path for a
+		// WARP passthrough, so the decision is complete right here.
+		aud.decide(auditDecisionOf(plan, auditHostOf(m.DstIP), true, false, auditEgressOfRoute(appRouteChoice)))
+		aud.connected(auditEgressOfRoute(appRouteChoice), "")
 	}
 
 	switch route {
@@ -470,6 +496,9 @@ func (p *LumineProxy) DialUDP(m *metadata.Metadata) (retPC net.PacketConn, retEr
 			}, logger); perr == nil && !plan.Blocked && (plan.Policy.Mode == lumine.ModeWarp || (!plan.RuleMatched && learnedLevelForPlan(plan) >= levelWarp)) {
 				logger.Info("Policy route: WARP UDP ->", m.DestinationAddress())
 				route = appRouteWarp
+				aud.decide(auditDecisionOf(plan, auditHostOf(m.DstIP), false,
+					!plan.RuleMatched && plan.Policy.Mode != lumine.ModeWarp, auditEgressWarp))
+				aud.connected(auditEgressWarp, "")
 				packetConn, err = newWarpPacketConn()
 			} else {
 				packetConn, err = lumine.NewDirectPacketConn(30 * time.Second)
@@ -491,6 +520,7 @@ func (p *LumineProxy) DialUDP(m *metadata.Metadata) (retPC net.PacketConn, retEr
 		logger:     logger,
 		appRoute:   appRouteChoice,
 		forceNAT64: appRouteChoice == appRouteNAT64,
+		aud:        aud,
 	}
 	lpc.warpBypass.Store(route == appRouteWarp)
 	// Only an explicit per-app WARP choice bypasses the default UDP/443
@@ -511,6 +541,10 @@ type luminePacketConn struct {
 	// forceNAT64 is the per-app NAT64 egress choice (route 2):
 	// planOf synthesizes NAT64 candidates for every destination.
 	forceNAT64 bool
+
+	// aud is this flow's connection-audit entry (nil-safe). planOf fills in
+	// the routing decision the first time a destination is planned.
+	aud *connAuditEntry
 
 	// planCache memoizes the dial plan per destination IP. Without it,
 	// every UDP packet pays a full PlanRequest plus a logDialPlan line
@@ -554,6 +588,8 @@ type luminePacketConn struct {
 type cachedUDPPlan struct {
 	dst  *net.UDPAddr
 	plan lumine.DialPlan
+	// audited is set once the plan's decision reached the audit entry.
+	audited bool
 }
 
 func (pc *luminePacketConn) WriteTo(b []byte, addr net.Addr) (written int, err error) {
@@ -590,6 +626,7 @@ func (pc *luminePacketConn) WriteTo(b []byte, addr net.Addr) (written int, err e
 				if pc.logger != nil {
 					pc.logger.Info("Drop UDP 443 (", scope, "): ", udpAddr)
 				}
+				pc.aud.drop()
 				return len(b), nil
 			}
 		}
@@ -714,7 +751,9 @@ func (pc *luminePacketConn) sniffStep(payload []byte, dstIP string, port int) (b
 		// domain may override routing. Unset/Off keeps IP routing.
 		// Done outside sniffMu: planning may resolve over the network.
 		mode := lumine.SniffOverrideUnset
-		if _, basePlan, perr := pc.planOf("i:"+dstIP, dstIP, port); perr == nil {
+		// The IP plan only supplies sniff_override here; the flow is audited
+		// by the plan that actually carries its packets.
+		if _, basePlan, perr := pc.planOfAudit("i:"+dstIP, dstIP, port, false); perr == nil {
 			mode = basePlan.Policy.SniffOverrideMode
 		}
 		pc.sniffMu.Lock()
@@ -772,6 +811,7 @@ func (pc *luminePacketConn) writePlanned(payload []byte, dstIP string, port int)
 		} else if plan.MatchedDomain || force {
 			if blocked, scope := pc.udp443Blocked(plan, port); blocked {
 				pc.logger.Info("Drop UDP 443 (", scope, "): ", domain)
+				pc.aud.drop()
 				return len(payload), nil
 			}
 			if plan.Policy.Mode == lumine.ModeWarp {
@@ -801,6 +841,7 @@ func (pc *luminePacketConn) writePlanned(payload []byte, dstIP string, port int)
 	}
 	if blocked, scope := pc.udp443Blocked(plan, port); blocked {
 		pc.logger.Info("Drop UDP 443 (", scope, "): ", dstIP)
+		pc.aud.drop()
 		return len(payload), nil
 	}
 	if plan.Policy.Mode == lumine.ModeWarp && !pc.warpBypass.Load() {
@@ -822,6 +863,12 @@ func (pc *luminePacketConn) writePlanned(payload []byte, dstIP string, port int)
 // (and logging) on first use. Blocked plans are returned without a
 // cached destination; resolving failures are returned as errors.
 func (pc *luminePacketConn) planOf(cacheKey, host string, port int) (*net.UDPAddr, lumine.DialPlan, error) {
+	return pc.planOfAudit(cacheKey, host, port, true)
+}
+
+// planOfAudit is planOf with control over whether the plan feeds the
+// connection audit (false for lookups that only read a policy value).
+func (pc *luminePacketConn) planOfAudit(cacheKey, host string, port int, audit bool) (*net.UDPAddr, lumine.DialPlan, error) {
 	pc.planMu.Lock()
 	if pc.planCache == nil {
 		pc.planCache = make(map[string]cachedUDPPlan)
@@ -829,6 +876,15 @@ func (pc *luminePacketConn) planOf(cacheKey, host string, port int) (*net.UDPAdd
 	cached, hit := pc.planCache[cacheKey]
 	pc.planMu.Unlock()
 	if hit {
+		if audit && !cached.audited {
+			pc.auditPlanned(host, cached.dst, cached.plan)
+			pc.planMu.Lock()
+			if c, ok := pc.planCache[cacheKey]; ok {
+				c.audited = true
+				pc.planCache[cacheKey] = c
+			}
+			pc.planMu.Unlock()
+		}
 		return cached.dst, cached.plan, nil
 	}
 
@@ -839,9 +895,15 @@ func (pc *luminePacketConn) planOf(cacheKey, host string, port int) (*net.UDPAdd
 		AppRoute: coreAppRoute(pc.appRoute),
 	}, pc.logger)
 	if err != nil {
+		if audit {
+			pc.aud.planFailed(err)
+		}
 		return nil, plan, err
 	}
 	if plan.Blocked {
+		if audit {
+			pc.auditPlanned(host, nil, plan)
+		}
 		return nil, plan, nil
 	}
 	targetAddr := plan.TargetAddress()
@@ -866,14 +928,67 @@ func (pc *luminePacketConn) planOf(cacheKey, host string, port int) (*net.UDPAdd
 	}
 	logDialPlan(pc.logger, "UDP", plan, dst.String())
 
+	if audit {
+		pc.auditPlanned(host, dst, plan)
+	}
 	pc.planMu.Lock()
 	if len(pc.planCache) >= 64 {
 		pc.planCache = make(map[string]cachedUDPPlan)
 	}
-	pc.planCache[cacheKey] = cachedUDPPlan{dst: dst, plan: plan}
+	pc.planCache[cacheKey] = cachedUDPPlan{dst: dst, plan: plan, audited: audit}
 	pc.planMu.Unlock()
 
 	return dst, plan, nil
+}
+
+// auditPlanned hands a freshly built (or first-used) destination plan to
+// the flow's audit entry: who decided, which exit, and that the flow is live.
+func (pc *luminePacketConn) auditPlanned(host string, dst *net.UDPAddr, plan lumine.DialPlan) {
+	if pc.aud == nil {
+		return
+	}
+	explicit := pc.appRoute != appRouteDefault
+	learned := false
+	if !plan.Blocked && !explicit {
+		learned = learnedLevelForPlan(plan) > levelDirect
+	}
+	egress := ""
+	if !plan.Blocked {
+		egress = pc.udpEgress(plan)
+	}
+	pc.aud.decide(auditDecisionOf(plan, host, explicit, learned, egress))
+	if !plan.Blocked {
+		target := ""
+		if dst != nil {
+			target = dst.String()
+		}
+		pc.aud.connected(egress, target)
+	}
+}
+
+// udpEgress is the exit a planned UDP destination uses (mirrors planOf's
+// target choice).
+func (pc *luminePacketConn) udpEgress(plan lumine.DialPlan) string {
+	switch {
+	case pc.warpBypass.Load() || plan.Policy.Mode == lumine.ModeWarp:
+		return auditEgressWarp
+	case pc.forceNAT64 || len(plan.NAT64Prefixes) > 0 ||
+		(pc.appRoute == appRouteDefault && !plan.RuleMatched && learnedLevelForPlan(plan) == levelNAT64):
+		return auditEgressNAT64
+	default:
+		return auditEgressDirect
+	}
+}
+
+func auditEgressOfRoute(route int32) string {
+	switch route {
+	case appRouteWarp:
+		return auditEgressWarp
+	case appRouteNAT64:
+		return auditEgressNAT64
+	default:
+		return auditEgressDirect
+	}
 }
 
 func (pc *luminePacketConn) handleDNSQuery(payload []byte, addr *net.UDPAddr) (int, error) {

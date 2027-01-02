@@ -14,6 +14,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -79,6 +80,12 @@ import androidx.compose.ui.unit.dp
 import androidx.core.graphics.drawable.toBitmap
 import androidx.navigation.NavController
 import com.moi.lumine.ui.ConfigViewModel
+import com.moi.lumine.ui.components.EMPTY_RESULT_TEXT
+import com.moi.lumine.ui.components.SelectAllAction
+import com.moi.lumine.ui.components.emptyStateItem
+import com.moi.lumine.ui.components.emptyViewport
+import com.moi.lumine.ui.components.isAllSelected
+import com.moi.lumine.ui.components.toggleSelectAll
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -187,6 +194,12 @@ fun AppRoutingScreen(navController: NavController, viewModel: ConfigViewModel) {
                 actions = {
                     val sel = selected
                     if (sel != null) {
+                        // Select-all acts on the apps on screen: the search result.
+                        val visiblePackages = filtered.map { it.packageName }
+                        SelectAllAction(
+                            allSelected = isAllSelected(sel, visiblePackages),
+                            onClick = { selected = toggleSelectAll(sel, visiblePackages) }
+                        )
                         IconButton(onClick = { routeMenuExpanded = true }) {
                             Icon(Icons.Default.Cloud, contentDescription = "批量设出口")
                         }
@@ -247,55 +260,40 @@ fun AppRoutingScreen(navController: NavController, viewModel: ConfigViewModel) {
                 // Long press enters native multi-select; a tap toggles
                 // selection while selection is active. The capsule keeps
                 // its own exit-cycle action.
-                val gridState = rememberLazyGridState()
-                Box(modifier = Modifier.weight(1f)) {
-                    LazyVerticalGrid(
-                        columns = GridCells.Fixed(2),
-                        state = gridState,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(top = 10.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                        contentPadding = PaddingValues(bottom = 16.dp)
-                    ) {
-                        items(items = filtered, key = { it.packageName }) { app ->
-                            RoutingAppCard(
-                                app = app,
-                                state = exitStateOf(app.packageName, routing),
-                                selected = sel?.contains(app.packageName) == true,
-                                onCycle = {
-                                    setExitStates(
-                                        listOf(app.packageName),
-                                        nextState(exitStateOf(app.packageName, routing))
-                                    )
-                                },
-                                onClick = {
-                                    val cur = selected
-                                    if (cur != null) {
-                                        val next = if (app.packageName in cur) {
-                                            cur - app.packageName
-                                        } else {
-                                            cur + app.packageName
-                                        }
-                                        selected = next.takeIf { it.isNotEmpty() }
-                                    } else {
-                                        detailApp = app
-                                    }
-                                },
-                                onLongClick = {
-                                    val cur = selected
-                                    val next = when {
-                                        cur == null -> setOf(app.packageName)
-                                        app.packageName in cur -> cur - app.packageName
-                                        else -> cur + app.packageName
-                                    }
-                                    selected = next.takeIf { it.isNotEmpty() }
-                                }
-                            )
+                RoutingAppGrid(
+                    apps = filtered,
+                    exitOf = { pkg -> exitStateOf(pkg, routing) },
+                    selected = sel,
+                    onCycle = { app ->
+                        setExitStates(
+                            listOf(app.packageName),
+                            nextState(exitStateOf(app.packageName, routing))
+                        )
+                    },
+                    onClick = { app ->
+                        val cur = selected
+                        if (cur != null) {
+                            val next = if (app.packageName in cur) {
+                                cur - app.packageName
+                            } else {
+                                cur + app.packageName
+                            }
+                            selected = next.takeIf { it.isNotEmpty() }
+                        } else {
+                            detailApp = app
                         }
-                    }
-                }
+                    },
+                    onLongClick = { app ->
+                        val cur = selected
+                        val next = when {
+                            cur == null -> setOf(app.packageName)
+                            app.packageName in cur -> cur - app.packageName
+                            else -> cur + app.packageName
+                        }
+                        selected = next.takeIf { it.isNotEmpty() }
+                    },
+                    modifier = Modifier.weight(1f)
+                )
             }
         }
     }
@@ -306,6 +304,58 @@ fun AppRoutingScreen(navController: NavController, viewModel: ConfigViewModel) {
             state = exitStateOf(app.packageName, routing),
             onDismiss = { detailApp = null }
         )
+    }
+}
+
+/**
+ * The two-column app grid. Long press enters native multi-select; a tap
+ * toggles selection while selecting. An empty [apps] (a search with no hit)
+ * shows the shared empty state as one full-line item as tall as the grid's
+ * viewport, so it is centred in the visible area rather than in a cell.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+internal fun RoutingAppGrid(
+    apps: List<RoutingAppInfo>,
+    exitOf: (String) -> AppExitState,
+    selected: Set<String>?,
+    onCycle: (RoutingAppInfo) -> Unit,
+    onClick: (RoutingAppInfo) -> Unit,
+    onLongClick: (RoutingAppInfo) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val gridState = rememberLazyGridState()
+    // 10dp sits above the grid and 16dp below its content: the empty item
+    // takes what is left of the viewport.
+    BoxWithConstraints(modifier = modifier) {
+        val viewport = maxHeight
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(2),
+            state = gridState,
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(top = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            contentPadding = PaddingValues(bottom = 16.dp)
+        ) {
+            if (apps.isEmpty()) {
+                emptyStateItem(
+                    viewportHeight = viewport.emptyViewport(26.dp),
+                    message = EMPTY_RESULT_TEXT
+                )
+            }
+            items(items = apps, key = { it.packageName }) { app ->
+                RoutingAppCard(
+                    app = app,
+                    state = exitOf(app.packageName),
+                    selected = selected?.contains(app.packageName) == true,
+                    onCycle = { onCycle(app) },
+                    onClick = { onClick(app) },
+                    onLongClick = { onLongClick(app) }
+                )
+            }
+        }
     }
 }
 

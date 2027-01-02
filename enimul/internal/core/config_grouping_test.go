@@ -31,7 +31,12 @@ func TestDefaultConfigRuleGroupingPreservesPolicyMap(t *testing.T) {
 		maxKeyBytes     int
 		wantFingerprint string
 	}{
-		{"domain_policies", 92, 609, 400, "fd3c1539146b5080be55936b1e1894e86ba0406deacb30660555eb3305925a2a"},
+		// 78-2 seed audit: *.clients6.google.com/clients6.google.com moved from
+		// the old tls-rf relay pin to WARP with UDP/443 allowed, and the
+		// YouTube-only API/avatar hosts (youtube.googleapis.com,
+		// youtubeembeddedplayer.googleapis.com, yt3/yt4.ggpht.com,
+		// yt3.googleusercontent.com) joined the YouTube WARP rule.
+		{"domain_policies", 92, 614, 400, "c86cfc7821e6bb81d39e0a96b3b4a282e9a64e4a0606523a0a90a420da5dd03b"},
 		{"ip_policies", 7, 165, 1400, "a7bc4592397645674bacc6d389c39bdc51e126825607b05de7d17eb56fcdb0a5"},
 	}
 

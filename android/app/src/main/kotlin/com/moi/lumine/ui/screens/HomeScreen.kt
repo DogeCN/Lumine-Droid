@@ -47,6 +47,7 @@ import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
@@ -184,33 +185,31 @@ fun HomeScreen(
         }
 
         item {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    MenuCard(Icons.Default.Tune, "分流规则", Modifier.weight(1f)) {
-                        navController.navigate(Screen.Rules.route)
-                    }
-                    MenuCard(Icons.Default.PhoneAndroid, "分应用路由", Modifier.weight(1f)) {
-                        navController.navigate(Screen.AppRouting.route)
-                    }
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    MenuCard(Icons.Default.Dns, "DNS 设置", Modifier.weight(1f)) {
-                        navController.navigate(Screen.Dns.route)
-                    }
-                    MenuCard(Icons.Default.Language, "NAT64 设置", Modifier.weight(1f)) {
-                        navController.navigate(Screen.Nat64.route)
-                    }
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    MenuCard(Icons.AutoMirrored.Filled.Assignment, "实时日志", Modifier.weight(1f)) {
-                        navController.navigate(Screen.Logs.route)
-                    }
-                    MenuCard(Icons.Default.Settings, "系统设置", Modifier.weight(1f)) {
-                        navController.navigate(Screen.Settings.route)
-                    }
-                }
-            }
+            HomeMenuGrid(onOpen = { screen -> navController.navigate(screen.route) })
         }
+    }
+}
+
+/**
+ * The home entries, two to a row. Seven entries leave the last one alone, so
+ * it spans the row instead of sitting in the left half beside a gap.
+ */
+@Composable
+internal fun HomeMenuGrid(onOpen: (Screen) -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            MenuCard(Icons.Default.Tune, "分流规则", Modifier.weight(1f)) { onOpen(Screen.Rules) }
+            MenuCard(Icons.Default.PhoneAndroid, "分应用路由", Modifier.weight(1f)) { onOpen(Screen.AppRouting) }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            MenuCard(Icons.Default.Dns, "DNS 设置", Modifier.weight(1f)) { onOpen(Screen.Dns) }
+            MenuCard(Icons.Default.Language, "NAT64 设置", Modifier.weight(1f)) { onOpen(Screen.Nat64) }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            MenuCard(Icons.AutoMirrored.Filled.Assignment, "实时日志", Modifier.weight(1f)) { onOpen(Screen.Logs) }
+            MenuCard(Icons.Default.Visibility, "学习与诊断", Modifier.weight(1f)) { onOpen(Screen.LearnMonitor) }
+        }
+        MenuCard(Icons.Default.Settings, "系统设置", Modifier.fillMaxWidth(), wide = true) { onOpen(Screen.Settings) }
     }
 }
 
@@ -527,6 +526,7 @@ private fun MenuCard(
     icon: ImageVector,
     title: String,
     modifier: Modifier = Modifier,
+    wide: Boolean = false,
     onClick: () -> Unit
 ) {
     Card(
@@ -538,30 +538,52 @@ private fun MenuCard(
         ),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
     ) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Surface(
-                modifier = Modifier.size(40.dp),
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.surfaceContainerHigh
+        if (wide) {
+            Row(
+                modifier = Modifier.padding(16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = null,
-                        modifier = Modifier.size(20.dp),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
+                MenuIconBadge(icon)
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
-            Text(
-                text = title,
-                style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+        } else {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                MenuIconBadge(icon)
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MenuIconBadge(icon: ImageVector) {
+    Surface(
+        modifier = Modifier.size(40.dp),
+        shape = CircleShape,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                modifier = Modifier.size(20.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
     }

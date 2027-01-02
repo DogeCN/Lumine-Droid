@@ -66,6 +66,7 @@ import androidx.navigation.NavController
 import com.moi.lumine.RuntimeLogEntry
 import com.moi.lumine.RuntimeLogLevel
 import com.moi.lumine.ui.ConfigViewModel
+import com.moi.lumine.ui.components.emptyStateItem
 
 private val LogCanvasColor = Color(0xFF07090E)
 private val LogTimeColor = Color(0xFF5C6779)
@@ -270,11 +271,16 @@ fun LogScreen(navController: NavController, viewModel: ConfigViewModel) {
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     if (displayLogs.isEmpty()) {
-                        item {
-                            EmptyLogState(
-                                hasAnyLogs = allLogs.isNotEmpty(),
-                                isRunning = vpnStatus.phase == "running" || vpnStatus.phase == "starting"
-                            )
+                        if (allLogs.isNotEmpty()) {
+                            // Logs exist but the search or level hides them all:
+                            // the shared empty state, in the canvas's own tones.
+                            emptyStateItem(tint = LogDebugColor)
+                        } else {
+                            item {
+                                EmptyLogState(
+                                    isRunning = vpnStatus.phase == "running" || vpnStatus.phase == "starting"
+                                )
+                            }
                         }
                     } else {
                         items(displayLogs, key = { it.id }) { log ->
@@ -289,7 +295,7 @@ fun LogScreen(navController: NavController, viewModel: ConfigViewModel) {
 }
 
 @Composable
-private fun EmptyLogState(hasAnyLogs: Boolean, isRunning: Boolean) {
+private fun EmptyLogState(isRunning: Boolean) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -312,7 +318,7 @@ private fun EmptyLogState(hasAnyLogs: Boolean, isRunning: Boolean) {
             )
         }
         Text(
-            text = if (hasAnyLogs) "无匹配" else "暂无日志",
+            text = "暂无日志",
             style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
             color = LogDebugColor
         )

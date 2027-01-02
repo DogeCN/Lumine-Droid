@@ -147,10 +147,10 @@
       "mode": "tls-rf"
     },
     "*.clients6.google.com;clients6.google.com": {
-      "host": "47.102.115.14,8.137.102.117",
-      "mode": "tls-rf"
+      "mode": "warp",
+      "block_udp_443": false
     },
-    "*.youtu.be;*.youtube-nocookie.com;*.youtube.com;*.ytimg.com;youtu.be;youtube-nocookie.com;youtube.com;youtubei.googleapis.com;ytimg.com": {
+    "*.youtu.be;*.youtube-nocookie.com;*.youtube.com;*.ytimg.com;youtu.be;youtube-nocookie.com;youtube.com;youtube.googleapis.com;youtubeembeddedplayer.googleapis.com;youtubei.googleapis.com;yt3.ggpht.com;yt3.googleusercontent.com;yt4.ggpht.com;ytimg.com": {
       "mode": "warp",
       "block_udp_443": false
     },

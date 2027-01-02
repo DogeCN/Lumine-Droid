@@ -6,10 +6,11 @@ import (
 	"testing"
 )
 
-// A rule with enabled=false stays in the config file (so the editor
-// can round-trip it) but must not enter any matcher: the engine
-// falls through to the default policy instead.
-func TestLoadConfigSkipsDisabledRules(t *testing.T) {
+// withLoadConfigFixtures isolates a test that calls LoadConfig: the dial-plan
+// fixtures plus the DNS runtime state and rule-label matchers LoadConfig
+// republishes, all restored afterwards so later tests keep their stubs.
+func withLoadConfigFixtures(t *testing.T) {
+	t.Helper()
 	withDialPlanFixtures(t)
 	// LoadConfig also republishes DNS runtime state; snapshot and
 	// restore it so later tests keep their stubbed exchange.
@@ -31,6 +32,20 @@ func TestLoadConfigSkipsDisabledRules(t *testing.T) {
 		ipDomainCache, dnsCacheMinTTL, dnsCacheStaleTTL = savedIPCache, savedMinTTL, savedStaleTTL
 		edns0SubnetOpt, lastDNSConfig = savedEDNS0, savedLast
 	})
+	savedDomainLabels := domainLabelMatcher.Load()
+	savedV4Labels, savedV6Labels := ipv4LabelMatcher.Load(), ipv6LabelMatcher.Load()
+	t.Cleanup(func() {
+		domainLabelMatcher.Store(savedDomainLabels)
+		ipv4LabelMatcher.Store(savedV4Labels)
+		ipv6LabelMatcher.Store(savedV6Labels)
+	})
+}
+
+// A rule with enabled=false stays in the config file (so the editor
+// can round-trip it) but must not enter any matcher: the engine
+// falls through to the default policy instead.
+func TestLoadConfigSkipsDisabledRules(t *testing.T) {
+	withLoadConfigFixtures(t)
 	path := filepath.Join(t.TempDir(), "config.json")
 	body := `{
 		"dns": {"upstreams": [{"type": "udp", "addr": "127.0.0.1:53"}]},

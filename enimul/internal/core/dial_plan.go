@@ -46,6 +46,18 @@ type RequestContext struct {
 	AppRoute         AppRoute
 }
 
+// RouteFallback names the engine fallback (never a user rule) that shaped a
+// plan. It exists for diagnostics: the connection audit tells "the built-in
+// GFW list decided" and "a plain domain went out unchanged" apart from "nothing
+// knew this flow".
+type RouteFallback uint8
+
+const (
+	FallbackNone  RouteFallback = iota
+	FallbackGFW                 // built-in GFW list: tls-rf
+	FallbackPlain               // domain not on the list: raw direct
+)
+
 type DialPlan struct {
 	Source          RequestSource
 	OriginHost      string
@@ -60,8 +72,10 @@ type DialPlan struct {
 	// fallback is engine synthesis, not a user decision, so
 	// learning still applies below it.
 	RuleMatched bool
-	TargetHost  string
-	TargetPort  int
+	// Fallback is the engine fallback applied when no user rule matched.
+	Fallback   RouteFallback
+	TargetHost string
+	TargetPort int
 	// TargetCandidates lists full host:port dial targets in failover order
 	// (NAT64 pool); empty for non-NAT64 plans. NAT64Prefixes is the parallel
 	// list of pool prefixes for TargetCandidates, for failure reporting.
@@ -353,13 +367,16 @@ func PlanRequest(req RequestContext, logger log.Logger) (DialPlan, error) {
 		policy = &defaultPolicy
 	}
 
+	fallback := FallbackNone
 	if !isIP && !matchedDomain && defaultPolicy.Mode != ModeWarp {
 		switch classifyDomainRoute(planningHost) {
 		case domainRouteGFW:
 			policy = mergePolicies(&gfwFallbackPolicy, &defaultPolicy)
 			matchedDomain = true
+			fallback = FallbackGFW
 		case domainRoutePlain:
 			policy = mergePolicies(&plainFallbackPolicy, &defaultPolicy)
+			fallback = FallbackPlain
 		}
 	}
 
@@ -419,6 +436,7 @@ func PlanRequest(req RequestContext, logger log.Logger) (DialPlan, error) {
 		MatchedDomain:    matchedDomain,
 		MatchedIP:        matchedIP,
 		RuleMatched:      ruleMatched,
+		Fallback:         fallback,
 		TargetHost:       dstHost,
 		TargetPort:       targetPort,
 		TargetCandidates: targetCandidates,
