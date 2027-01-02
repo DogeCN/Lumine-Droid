@@ -25,18 +25,11 @@ import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
 import androidx.compose.foundation.lazy.staggeredgrid.items as staggeredItems
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Block
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.ColorScheme
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -68,6 +61,7 @@ import com.moi.lumine.ui.screens.RoutingAppInfo
 import com.moi.lumine.ui.screens.RuleCard
 import com.moi.lumine.ui.screens.RuleEditorContent
 import com.moi.lumine.ui.screens.RulePage
+import com.moi.lumine.ui.screens.RuleSelectionTopBar
 import com.moi.lumine.ui.screens.SectionCaption
 import com.moi.lumine.ui.screens.SettingsCard
 import com.moi.lumine.ui.screens.SettingsContent
@@ -76,7 +70,6 @@ import com.moi.lumine.ui.screens.SwitchRow
 import com.moi.lumine.ui.screens.ValueRow
 import com.moi.lumine.ui.screens.VIEW_CONN
 import com.moi.lumine.ui.screens.VIEW_LEARN
-import com.moi.lumine.ui.components.SelectAllAction
 import com.moi.lumine.ui.theme.LumineTheme
 import com.moi.lumine.ui.theme.ThemeMode
 import com.moi.lumine.ui.theme.ThemeSettings
@@ -825,29 +818,19 @@ class ScreenshotCaptureTest {
         }
     }
 
-    @OptIn(ExperimentalMaterial3Api::class)
     @Composable
     private fun SelectAllHarness(all: Boolean) {
         val rules = listOf("*.example.com", "very.long.domain.name.that.keeps.going.example.com", "*.github.com", "api.example.org")
         val composites = rules.map { "domain:$it" }.toSet()
         Column(modifier = Modifier.fillMaxWidth().height(520.dp)) {
-            TopAppBar(
-                title = { Text("分流规则") },
-                navigationIcon = {
-                    IconButton(onClick = {}) { Icon(Icons.Default.Close, contentDescription = "退出选择") }
-                },
-                actions = {
-                    SelectAllAction(allSelected = all, onClick = {})
-                    IconButton(onClick = {}) { Icon(Icons.Default.CheckCircle, contentDescription = "启用选中") }
-                    IconButton(onClick = {}) { Icon(Icons.Default.Block, contentDescription = "禁用选中") }
-                    IconButton(onClick = {}) {
-                        Icon(
-                            Icons.Default.Delete,
-                            contentDescription = "删除选中",
-                            tint = MaterialTheme.colorScheme.error
-                        )
-                    }
-                }
+            RuleSelectionTopBar(
+                count = if (all) composites.size else 1,
+                allSelected = all,
+                onExit = {},
+                onSelectAll = {},
+                onEnable = {},
+                onDisable = {},
+                onDelete = {}
             )
             RulePage(
                 tab = "domain",
@@ -947,6 +930,7 @@ class ScreenshotCaptureTest {
         var currentFilter by remember { mutableStateOf(filter) }
         Column(modifier = Modifier.fillMaxSize()) {
             LearnMonitorTopBar(
+                title = if (currentView == VIEW_CONN) "连接追踪" else "学习记录表",
                 canClear = currentView == VIEW_CONN,
                 exporting = false,
                 onBack = {},

@@ -196,6 +196,7 @@ fun LearnMonitorScreen(navController: NavController, viewModel: ConfigViewModel)
     Scaffold(
         topBar = {
             LearnMonitorTopBar(
+                title = if (view == VIEW_CONN) "连接追踪" else "学习记录表",
                 canClear = view == VIEW_CONN,
                 exporting = isExporting,
                 onBack = { navController.popBackStack() },
@@ -233,6 +234,7 @@ fun LearnMonitorScreen(navController: NavController, viewModel: ConfigViewModel)
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun LearnMonitorTopBar(
+    title: String,
     canClear: Boolean,
     exporting: Boolean,
     onBack: () -> Unit,
@@ -242,7 +244,7 @@ internal fun LearnMonitorTopBar(
     TopAppBar(
         title = {
             Text(
-                text = "连接追踪与学习监视",
+                text = title,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -310,7 +312,7 @@ internal fun LearnMonitorContent(
     Column(modifier = modifier) {
         Spacer(modifier = Modifier.height(8.dp))
         LumineSegmentedControl(
-            options = listOf(VIEW_CONN to "连接追踪", VIEW_LEARN to "学习监视"),
+            options = listOf(VIEW_CONN to "连接追踪", VIEW_LEARN to "学习记录表"),
             selected = view,
             onSelect = onView
         )
@@ -354,12 +356,33 @@ internal fun LearnMonitorContent(
                 timeOf = { entry -> timeFormat.format(Date(entry.ts)) }
             )
         } else {
-            Text(
-                text = "共 ${learned.size} 条学习条目  直连 ${levelCounts[0]}  NAT64 ${levelCounts[1]}  WARP ${levelCounts[2]}",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(vertical = 12.dp)
-            )
+            Column(
+                modifier = Modifier.padding(vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = "共 ${learned.size} 条学习条目",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(
+                        text = "直连 ${levelCounts[0]}",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = "NAT64 ${levelCounts[1]}",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = "WARP ${levelCounts[2]}",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
             LearnedList(
                 rows = learnedVisible,
                 emptyMessage = if (learned.isEmpty()) "暂无学习条目" else EMPTY_RESULT_TEXT

@@ -30,10 +30,13 @@ import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -74,6 +77,82 @@ private fun ruleKeyOf(composite: String): String = when {
     else -> composite
 }
 
+/**
+ * Compact selection-mode top bar. The three bulk operations live in an
+ * overflow menu so the title and select-all action remain readable on a
+ * narrow phone instead of being squeezed by five consecutive icons.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun RuleSelectionTopBar(
+    count: Int,
+    allSelected: Boolean,
+    onExit: () -> Unit,
+    onSelectAll: () -> Unit,
+    onEnable: () -> Unit,
+    onDisable: () -> Unit,
+    onDelete: () -> Unit
+) {
+    var menuExpanded by remember { mutableStateOf(false) }
+    TopAppBar(
+        title = {
+            Text(
+                text = "已选 $count 项",
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        },
+        navigationIcon = {
+            IconButton(onClick = onExit) {
+                Icon(Icons.Default.Close, contentDescription = "退出选择")
+            }
+        },
+        actions = {
+            SelectAllAction(allSelected = allSelected, onClick = onSelectAll)
+            Box {
+                IconButton(onClick = { menuExpanded = true }) {
+                    Icon(Icons.Default.MoreVert, contentDescription = "更多批量操作")
+                }
+                DropdownMenu(
+                    expanded = menuExpanded,
+                    onDismissRequest = { menuExpanded = false }
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("启用选中") },
+                        leadingIcon = { Icon(Icons.Default.CheckCircle, contentDescription = null) },
+                        onClick = {
+                            menuExpanded = false
+                            onEnable()
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("禁用选中") },
+                        leadingIcon = { Icon(Icons.Default.Block, contentDescription = null) },
+                        onClick = {
+                            menuExpanded = false
+                            onDisable()
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("删除选中", color = MaterialTheme.colorScheme.error) },
+                        leadingIcon = {
+                            Icon(
+                                Icons.Default.Delete,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.error
+                            )
+                        },
+                        onClick = {
+                            menuExpanded = false
+                            onDelete()
+                        }
+                    )
+                }
+            }
+        }
+    )
+}
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun RuleListScreen(navController: NavController, viewModel: ConfigViewModel) {
@@ -96,53 +175,38 @@ fun RuleListScreen(navController: NavController, viewModel: ConfigViewModel) {
 
     Scaffold(
         topBar = {
-            TopAppBar(
-                title = { Text("分流规则") },
-                navigationIcon = {
-                    if (selected != null) {
-                        IconButton(onClick = { selected = null }) {
-                            Icon(Icons.Default.Close, contentDescription = "退出选择")
-                        }
-                    } else {
+            val sel = selected
+            if (sel != null) {
+                RuleSelectionTopBar(
+                    count = sel.size,
+                    allSelected = isAllSelected(sel, visibleComposites),
+                    onExit = { selected = null },
+                    onSelectAll = { selected = toggleSelectAll(sel, visibleComposites) },
+                    onEnable = {
+                        viewModel.setRulesEnabled(sel.map(::ruleKeyOf), true)
+                        selected = null
+                    },
+                    onDisable = {
+                        viewModel.setRulesEnabled(sel.map(::ruleKeyOf), false)
+                        selected = null
+                    },
+                    onDelete = { showDeleteSelected = true }
+                )
+            } else {
+                TopAppBar(
+                    title = { Text("分流规则") },
+                    navigationIcon = {
                         IconButton(onClick = { navController.popBackStack() }) {
                             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                         }
-                    }
-                },
-                actions = {
-                    val sel = selected
-                    if (sel != null) {
-                        val keys = sel.map(::ruleKeyOf)
-                        SelectAllAction(
-                            allSelected = isAllSelected(sel, visibleComposites),
-                            onClick = { selected = toggleSelectAll(sel, visibleComposites) }
-                        )
-                        IconButton(onClick = {
-                            viewModel.setRulesEnabled(keys, true)
-                            selected = null
-                        }) {
-                            Icon(Icons.Default.CheckCircle, contentDescription = "启用选中")
-                        }
-                        IconButton(onClick = {
-                            viewModel.setRulesEnabled(keys, false)
-                            selected = null
-                        }) {
-                            Icon(Icons.Default.Block, contentDescription = "禁用选中")
-                        }
-                        IconButton(onClick = { showDeleteSelected = true }) {
-                            Icon(
-                                Icons.Default.Delete,
-                                contentDescription = "删除选中",
-                                tint = MaterialTheme.colorScheme.error
-                            )
-                        }
-                    } else {
+                    },
+                    actions = {
                         IconButton(onClick = { showCreateDialog = true }) {
                             Icon(Icons.Default.Add, contentDescription = "新建规则")
                         }
                     }
-                }
-            )
+                )
+            }
         }
     ) { innerPadding ->
         Column(
@@ -316,7 +380,7 @@ internal fun RuleCard(
                 text = ruleKey,
                 style = MaterialTheme.typography.bodyLarge,
                 color = if (enabled) scheme.onSurface else scheme.onSurfaceVariant.copy(alpha = 0.6f),
-                maxLines = 2,
+                maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
         }

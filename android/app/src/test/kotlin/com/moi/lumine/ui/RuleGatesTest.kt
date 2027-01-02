@@ -24,8 +24,8 @@ class RuleGatesTest {
         assertFalse(g.network)
         assertFalse(g.fragmentMode)
         assertFalse(g.fragmentDetails)
-        // Pinning and mapping are not part of the block gating.
-        assertTrue(g.mapping)
+        // No field that can affect a dialed connection remains live.
+        assertFalse(g.mapping)
     }
 
     @Test

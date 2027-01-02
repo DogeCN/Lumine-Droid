@@ -192,7 +192,7 @@ internal fun ruleGates(policy: Policy, defaultEgress: String, defaultDesync: Str
         network = !blocked,
         fragmentMode = fragmentMode,
         fragmentDetails = fragmenting,
-        mapping = !warp
+        mapping = !warp && !blocked
     )
 }
 
@@ -426,7 +426,8 @@ internal fun RuleEditorContent(
                                 }
                             )
                         )
-                    }
+                    },
+                    enabled = gates.network
                 )
 
                 SectionCaption("解析")
@@ -472,7 +473,8 @@ private fun AdvancedParameters(
             options = listOf("" to "跟随默认") + SNIFF_OPTIONS,
             selected = policy.sniffOverride ?: "",
             onSelect = { id -> onPolicyChange(policy.copy(sniffOverride = id.ifEmpty { null })) },
-            mono = false
+            mono = false,
+            enabled = gates.network
         )
 
         CardDivider()
@@ -515,7 +517,8 @@ private fun AdvancedParameters(
         PortChips(
             port = policy.port?.takeIf { it > 0 },
             onPort = { onPolicyChange(policy.copy(port = it)) },
-            onEdit = onEdit
+            onEdit = onEdit,
+            enabled = gates.network
         )
 
         CardDivider()
@@ -543,7 +546,8 @@ private fun AdvancedParameters(
         SectionCaption("HTTP 状态码")
         HttpStatusChips(
             status = policy.httpStatus?.takeIf { it > 0 },
-            onStatus = { onPolicyChange(policy.copy(httpStatus = it)) }
+            onStatus = { onPolicyChange(policy.copy(httpStatus = it)) },
+            enabled = gates.network
         )
 
         CardDivider()
@@ -660,7 +664,12 @@ private fun AdvancedParameters(
 /** 443 / 80 / 全部 presets plus a custom number; 全部 is no override. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun PortChips(port: Int?, onPort: (Int?) -> Unit, onEdit: (TextEditRequest) -> Unit) {
+private fun PortChips(
+    port: Int?,
+    onPort: (Int?) -> Unit,
+    onEdit: (TextEditRequest) -> Unit,
+    enabled: Boolean = true
+) {
     val custom = port != null && port !in PORT_PRESETS
     FlowRow(
         modifier = Modifier
@@ -672,6 +681,7 @@ private fun PortChips(port: Int?, onPort: (Int?) -> Unit, onEdit: (TextEditReque
         PORT_PRESETS.forEach { preset ->
             LumineFilterChip(
                 selected = port == preset,
+                enabled = enabled,
                 onClick = { onPort(preset) },
                 label = preset.toString(),
                 mono = true
@@ -679,11 +689,13 @@ private fun PortChips(port: Int?, onPort: (Int?) -> Unit, onEdit: (TextEditReque
         }
         LumineFilterChip(
             selected = port == null,
+            enabled = enabled,
             onClick = { onPort(null) },
             label = "全部"
         )
         LumineFilterChip(
             selected = custom,
+            enabled = enabled,
             onClick = {
                 onEdit(
                     TextEditRequest(
@@ -705,7 +717,11 @@ private fun PortChips(port: Int?, onPort: (Int?) -> Unit, onEdit: (TextEditReque
 /** 200 / 204 / 302 presets; tapping the selected one clears it. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun HttpStatusChips(status: Int?, onStatus: (Int?) -> Unit) {
+private fun HttpStatusChips(
+    status: Int?,
+    onStatus: (Int?) -> Unit,
+    enabled: Boolean = true
+) {
     val codes = if (status != null && status !in HTTP_STATUS_PRESETS) {
         HTTP_STATUS_PRESETS + status
     } else {
@@ -721,6 +737,7 @@ private fun HttpStatusChips(status: Int?, onStatus: (Int?) -> Unit) {
         codes.forEach { code ->
             LumineFilterChip(
                 selected = status == code,
+                enabled = enabled,
                 onClick = { onStatus(if (status == code) null else code) },
                 label = code.toString(),
                 mono = true
